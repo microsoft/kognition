@@ -53,6 +53,8 @@ different observations.
 
 A reference does not automatically grant access. Runtime authentication,
 capability scope and provider credential isolation remain separate concerns.
+Who may create, read and run these resources in Kubernetes mode is decided by
+Kubernetes RBAC; see [Access control](access-control.md).
 
 ## Reconciliation and status
 

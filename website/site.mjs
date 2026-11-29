@@ -18,6 +18,7 @@ export const pages = [
   { source: 'getting-started/aks.md', id: 'getting-started/aks' },
   { source: 'getting-started/first-agent.md', id: 'getting-started/first-agent' },
   { source: 'concepts/resource-model.md', id: 'concepts/resource-model' },
+  { source: 'concepts/access-control.md', id: 'concepts/access-control' },
   { source: 'guides/README.md', id: 'guides' },
   { source: 'guides/video-tutorial.md', id: 'guides/video-tutorial' },
   { source: 'operations/README.md', id: 'operations' },

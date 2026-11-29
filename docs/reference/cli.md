@@ -93,6 +93,7 @@ import workflow. The resource's embedded namespace matters.
 | `dashboard` | Open the local operations interface. |
 | `studio` | Open resource authoring and inspection tools. |
 | `version` | Inspect version information. |
+| `auth can-i`, `auth list` | Check what the current Kubernetes identity may do with Kognition resources. Kubernetes mode only; see [Access control](../concepts/access-control.md#verify-access). |
 
 Discover exact arguments and additional commands with
 `kognitionctl <command> --help`. Do not infer that every operation is supported

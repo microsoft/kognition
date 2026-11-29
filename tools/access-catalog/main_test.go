@@ -25,7 +25,7 @@ func expectedTemplate(t *testing.T) []byte {
 func TestRunWritesTheGeneratedTemplate(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "human-roles.yaml")
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"--out", path}, &stdout, &stderr); code != 0 {
+	if code := run([]string{"--out", path, "--docs", docsFixture(t, "")}, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d, stderr: %s", code, stderr.String())
 	}
 	got, err := os.ReadFile(path)
@@ -44,7 +44,7 @@ func TestRunCheckPassesOnACleanFileAndDoesNotModifyIt(t *testing.T) {
 	}
 	info, _ := os.Stat(path)
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"--check", "--out", path}, &stdout, &stderr); code != 0 {
+	if code := run([]string{"--check", "--out", path, "--docs", currentDocs(t)}, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d, stderr: %s", code, stderr.String())
 	}
 	after, _ := os.Stat(path)
@@ -60,7 +60,7 @@ func TestRunCheckFailsOnDriftAndLeavesTheFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"--check", "--out", path}, &stdout, &stderr); code != 1 {
+	if code := run([]string{"--check", "--out", path, "--docs", currentDocs(t)}, &stdout, &stderr); code != 1 {
 		t.Fatalf("exit %d, want 1 for a drifted file", code)
 	}
 	if !strings.Contains(stderr.String(), "out of date") || !strings.Contains(stderr.String(), "access-catalog") {
@@ -79,16 +79,29 @@ func TestRunCheckAcceptsAWindowsCheckoutOfACleanFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"--check", "--out", path}, &stdout, &stderr); code != 0 {
+	if code := run([]string{"--check", "--out", path, "--docs", currentDocs(t)}, &stdout, &stderr); code != 0 {
 		t.Fatalf("a CRLF checkout of an unmodified file must pass --check; exit %d, stderr: %s", code, stderr.String())
 	}
 }
 
 func TestRunCheckFailsWhenTheFileIsMissing(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"--check", "--out", filepath.Join(t.TempDir(), "absent.yaml")}, &stdout, &stderr); code != 1 {
+	if code := run([]string{"--check", "--out", filepath.Join(t.TempDir(), "absent.yaml"), "--docs", currentDocs(t)}, &stdout, &stderr); code != 1 {
 		t.Fatalf("exit %d, want 1 for a missing file", code)
 	}
+	stderr.Reset()
+	if code := run([]string{"--check", "--out", filepath.Join(t.TempDir(), "absent.yaml"), "--docs", filepath.Join(t.TempDir(), "absent.md")}, &stdout, &stderr); code != 1 {
+		t.Fatalf("exit %d, want 1 for a missing docs page", code)
+	}
+}
+
+func currentDocs(t *testing.T) string {
+	t.Helper()
+	page, err := replaceRegion([]byte(docsPage), accesscatalog.Default().RenderReferenceMarkdown())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return docsFixture(t, string(page))
 }
 
 func TestRunRejectsUnknownFlagsAndUnwritablePaths(t *testing.T) {
@@ -97,7 +110,100 @@ func TestRunRejectsUnknownFlagsAndUnwritablePaths(t *testing.T) {
 		t.Fatalf("exit %d, want 2 for an unknown flag", code)
 	}
 	stderr.Reset()
-	if code := run([]string{"--out", t.TempDir()}, &stdout, &stderr); code != 1 {
+	if code := run([]string{"--out", t.TempDir(), "--docs", docsFixture(t, "")}, &stdout, &stderr); code != 1 {
 		t.Fatalf("exit %d, want 1 when the output path is a directory", code)
 	}
 }
+
+const docsPage = "---\ntitle: T\n---\n\n# Access control\n\nIntro prose.\n\n" +
+	beginMarker + "\nstale\n" + endMarker + "\n\nClosing prose.\n"
+
+func docsFixture(t *testing.T, content string) string {
+	t.Helper()
+	if content == "" {
+		content = docsPage
+	}
+	path := filepath.Join(t.TempDir(), "access-control.md")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestRunReplacesOnlyTheGeneratedRegionOfTheDocsPage(t *testing.T) {
+	docs := docsFixture(t, "")
+	out := filepath.Join(t.TempDir(), "human-roles.yaml")
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--out", out, "--docs", docs}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d, stderr: %s", code, stderr.String())
+	}
+	got, _ := os.ReadFile(docs)
+	text := string(got)
+	if !strings.HasPrefix(text, "---\ntitle: T\n---\n\n# Access control\n\nIntro prose.\n\n") ||
+		!strings.HasSuffix(text, "\n\nClosing prose.\n") {
+		t.Fatalf("prose outside the markers must be preserved:\n%s", text)
+	}
+	if strings.Contains(text, "stale") || !strings.Contains(text, "`kognition-viewer`") {
+		t.Fatalf("the generated region must be replaced with the catalog reference:\n%s", text)
+	}
+}
+
+func TestRunCheckFailsWhenTheDocsRegionDrifted(t *testing.T) {
+	docs := docsFixture(t, "")
+	out := filepath.Join(t.TempDir(), "human-roles.yaml")
+	if err := os.WriteFile(out, expectedTemplate(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--check", "--out", out, "--docs", docs}, &stdout, &stderr); code != 1 {
+		t.Fatalf("exit %d, want 1 for a stale docs region", code)
+	}
+	if !strings.Contains(stderr.String(), docs) || !strings.Contains(stderr.String(), "out of date") {
+		t.Errorf("stderr should name the stale docs page, got %q", stderr.String())
+	}
+	if got, _ := os.ReadFile(docs); string(got) != docsPage {
+		t.Fatal("--check must not modify the docs page")
+	}
+}
+
+func TestRunCheckPassesAfterWritingAndOnACRLFCheckout(t *testing.T) {
+	docs := docsFixture(t, "")
+	out := filepath.Join(t.TempDir(), "human-roles.yaml")
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--out", out, "--docs", docs}, &stdout, &stderr); code != 0 {
+		t.Fatalf("write exit %d, stderr: %s", code, stderr.String())
+	}
+	if code := run([]string{"--check", "--out", out, "--docs", docs}, &stdout, &stderr); code != 0 {
+		t.Fatalf("check exit %d, stderr: %s", code, stderr.String())
+	}
+	written, _ := os.ReadFile(docs)
+	crlf := bytes.ReplaceAll(written, []byte("\n"), []byte("\r\n"))
+	if err := os.WriteFile(docs, crlf, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := run([]string{"--check", "--out", out, "--docs", docs}, &stdout, &stderr); code != 0 {
+		t.Fatalf("a CRLF checkout must pass --check; exit %d, stderr: %s", code, stderr.String())
+	}
+}
+
+func TestRunFailsWhenTheDocsMarkersAreMissingOrMisordered(t *testing.T) {
+	for name, content := range map[string]string{
+		"missing":  "# Access control\n",
+		"no end":   "# x\n" + beginMarker + "\n",
+		"reversed": "# x\n" + endMarker + "\n" + beginMarker + "\n",
+		"twice":    docsPage + beginMarker + "\n" + endMarker + "\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			docs := docsFixture(t, content)
+			out := filepath.Join(t.TempDir(), "human-roles.yaml")
+			var stdout, stderr bytes.Buffer
+			if code := run([]string{"--out", out, "--docs", docs}, &stdout, &stderr); code != 1 {
+				t.Fatalf("exit %d, want 1; stderr: %s", code, stderr.String())
+			}
+			if got, _ := os.ReadFile(docs); string(got) != content {
+				t.Fatal("a page with bad markers must not be modified")
+			}
+		})
+	}
+}
+

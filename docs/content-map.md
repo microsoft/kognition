@@ -16,6 +16,7 @@ repository documents until individually integrated.
 | [Home](README.md) and [Overview](overview.md) | New readers | Purpose, maturity and deployment boundaries. |
 | [Get started](getting-started/README.md) | Developers and operators | Local, Kubernetes and AKS installation paths, followed by a first-agent walkthrough. |
 | [Resource model](concepts/resource-model.md) | Agent authors and integrators | Configuration, execution, authorization and observed state. |
+| [Access control](concepts/access-control.md) | Cluster operators and platform engineers | Kubernetes roles for people and automation, how to bind them, custom actions, verification and limitations. |
 | [Guides](guides/README.md) | Capability users | Curated links to maintained subsystem guides and samples. |
 | [Video tutorial](guides/video-tutorial.md) | Agent authors | Dated Studio walkthrough with captions, chapter navigation and a searchable transcript. Current operational contracts remain authoritative. |
 | [Operations](operations/README.md) | Operators | Index of current installation, activation, recovery and diagnostic contracts. |
