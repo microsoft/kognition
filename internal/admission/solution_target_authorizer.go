@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/kognition-ai/kognition/api/v1alpha1"
@@ -153,6 +154,9 @@ func (a *SolutionTargetAuthorizer) agentBehindService(ctx context.Context, names
 }
 
 // sameExecution reports whether two specs start the same work with the same input.
+// An AgentService target is resolved to its Agent by the controller on every
+// recompile, and any spec change recompiles, so for that kind only an identical
+// spec counts as unchanged.
 func sameExecution(previous, current v1alpha1.SolutionSpec) bool {
 	if previous.Goal != current.Goal {
 		return false
@@ -160,7 +164,13 @@ func sameExecution(previous, current v1alpha1.SolutionSpec) bool {
 	if previous.Target == nil || current.Target == nil {
 		return previous.Target == current.Target
 	}
-	return previous.Target.Kind == current.Target.Kind && previous.Target.Ref.Name == current.Target.Ref.Name
+	if previous.Target.Kind != current.Target.Kind || previous.Target.Ref.Name != current.Target.Ref.Name {
+		return false
+	}
+	if current.Target.Kind == "AgentService" {
+		return reflect.DeepEqual(previous, current)
+	}
+	return true
 }
 
 func namedSuffix(name string) string {

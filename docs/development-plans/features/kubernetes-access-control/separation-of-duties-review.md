@@ -83,6 +83,21 @@ the shipped builder is denied, the shipped consumer is allowed in its own namesp
 and denied in another, and `resourceNames` limits the workflow. The kind tier
 (T-0459) exercises the deployed webhook.
 
+**AgentService targets (found by the independent code review of the stack).** The
+hook resolves an `AgentService` to its Agent when the `Solution` is admitted, but
+the controller resolves it again from the live service on every recompile, and any
+`Solution` spec change recompiles. Reviewing only a changed target or goal would let
+an author who can edit the service repoint it and then edit an unrelated `Solution`
+field. For an `AgentService` target the hook now treats any spec change as needing a
+fresh review against the Agent the service reaches now; an identical spec (a
+metadata-only update) is still not reviewed, and other target kinds keep the narrower
+comparison.
+
+Residual (T-0474): repointing the `AgentService` itself is not re-authorized against
+the `Solution`s that already target it until one of them is next edited.
+`AgentService.spec.agentRef` is not immutable. Treat editing a service as granting
+its callers' Solutions the Agent it now names, or make the field immutable.
+
 ### T-0470 AgentJob submission authorization
 
 The validating webhook now asks the cluster, for the requesting user, whether that
