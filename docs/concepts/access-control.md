@@ -12,7 +12,7 @@ decides who may read, change and run them. The chart ships a set of
 users, groups and service accounts that your cluster already authenticates.
 
 This page covers Kubernetes mode. Standalone mode has its own authentication
-and role model; see [Securing a Kognition deployment](security.md).
+and role model; see [Securing a Kognition deployment](../security.md).
 
 ## Who is responsible for what
 

@@ -206,4 +206,3 @@ func TestRunFailsWhenTheDocsMarkersAreMissingOrMisordered(t *testing.T) {
 		})
 	}
 }
-

@@ -125,7 +125,6 @@ func replaceRegion(page, reference []byte) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-
 // normalizeLineEndings makes the drift check independent of checkout settings:
 // git on Windows can check out text files with CRLF line endings.
 func normalizeLineEndings(content []byte) []byte {
