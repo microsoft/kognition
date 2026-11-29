@@ -193,6 +193,57 @@ func TestSolutionTargetAuthorizerScope(t *testing.T) {
 	})
 }
 
+func TestSolutionTargetAuthorizerRechecksAnAgentServiceTargetOnAnySpecChange(t *testing.T) {
+	// The controller resolves the AgentService live on every recompile, and any
+	// Solution spec change recompiles. An author who repoints the service and then
+	// edits an unrelated field must be reviewed against the Agent it now reaches.
+	serviceFor := func(agent string) []byte {
+		raw, err := json.Marshal(v1alpha1.AgentService{Spec: v1alpha1.AgentServiceSpec{AgentRef: v1alpha1.LocalObjectReference{Name: agent}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	memory := newMemStore()
+	if err := memory.Create(context.Background(), "AgentService", "team-a", "svc", serviceFor("other")); err != nil {
+		t.Fatal(err)
+	}
+	before, after := targetSpec("AgentService", "svc"), targetSpec("AgentService", "svc")
+	after.Constraints = []string{"budget under 5 dollars"}
+
+	reviewer := &recordingAccessReviewer{allow: map[AccessAttributes]bool{
+		attrs("agentjobs", "create", ""):       true,
+		attrs("agents", "invoke", "analyst"):   true,
+		attrs("agents", "invoke", "other"):     false,
+		attrs("workflowruns", "create", ""):    true,
+		attrs("workflows", "use", "flow"):      true,
+		attrs("agents", "invoke", "unrelated"): true,
+	}}
+	hook := NewSolutionTargetAuthorizer(reviewer, memory)
+	if response := hook.Validate(context.Background(), solutionRequest(t, OperationUpdate, "alice", after, before)); response.Allowed {
+		t.Fatal("an unrelated spec edit let the controller run an Agent the author may not invoke through a repointed AgentService")
+	}
+	if len(reviewer.calls) == 0 || reviewer.calls[len(reviewer.calls)-1] != attrs("agents", "invoke", "other") {
+		t.Fatalf("the Agent the service now reaches was not reviewed: %v", reviewer.calls)
+	}
+
+	t.Run("an identical spec (a metadata-only update) is still not reviewed", func(t *testing.T) {
+		reviewer := &recordingAccessReviewer{}
+		if response := NewSolutionTargetAuthorizer(reviewer, memory).Validate(context.Background(), solutionRequest(t, OperationUpdate, "system:serviceaccount:kognition-system:kognition-controller", before, before)); !response.Allowed || len(reviewer.calls) != 0 {
+			t.Fatalf("a finalizer-style update was reviewed: %+v %v", response, reviewer.calls)
+		}
+	})
+
+	t.Run("other target kinds keep the narrower comparison", func(t *testing.T) {
+		reviewer := &recordingAccessReviewer{}
+		workflowBefore, workflowAfter := targetSpec("Workflow", "flow"), targetSpec("Workflow", "flow")
+		workflowAfter.Constraints = []string{"budget under 5 dollars"}
+		if response := NewSolutionTargetAuthorizer(reviewer, memory).Validate(context.Background(), solutionRequest(t, OperationUpdate, "alice", workflowAfter, workflowBefore)); !response.Allowed || len(reviewer.calls) != 0 {
+			t.Fatalf("a constraint edit on a Workflow target was reviewed: %+v %v", response, reviewer.calls)
+		}
+	})
+}
+
 func TestSolutionTargetAuthorizerExemptsOnlyConfiguredOperatorIdentities(t *testing.T) {
 	reviewer := &recordingAccessReviewer{}
 	const gateway = "system:serviceaccount:kognition-system:kognition-intent-gateway"
