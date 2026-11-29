@@ -220,7 +220,7 @@ func shippedKinds() []Kind {
 // namespace administrator delegate platform-owned rights.
 var namespaceRoleNames = []string{
 	"kognition-viewer", "kognition-run-viewer", "kognition-data-reader", "kognition-builder",
-	"kognition-curator", "kognition-consumer", "kognition-operator", "kognition-approver",
+	"kognition-curator", "kognition-consumer", "kognition-chat", "kognition-operator", "kognition-approver",
 	"kognition-autonomy-reviewer", "kognition-policy-admin", "kognition-grant-admin",
 	"kognition-access-admin", "kognition-auditor",
 }
@@ -264,6 +264,11 @@ func shippedRoles() []Role {
 				{Kinds: []string{"Workflow"}, Verbs: []string{"use"}},
 				{Kinds: []string{"Agent"}, Verbs: []string{"invoke"}},
 			},
+		},
+		{
+			Name: "kognition-chat", Binding: BindingNamespace,
+			Summary: "Chat with agents the caller may invoke. Holders can read every chat result in the namespace.",
+			Grants:  []Grant{{Kinds: []string{"AgentInstance"}, Verbs: []string{"create", "get"}}},
 		},
 		{
 			Name: "kognition-operator", Binding: BindingNamespace,

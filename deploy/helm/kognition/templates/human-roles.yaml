@@ -197,6 +197,22 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
+  name: kognition-chat
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+    kognition.dev/access-role: chat
+rules:
+  - apiGroups:
+    - kognition.dev
+    resources:
+    - agentinstances
+    verbs:
+    - create
+    - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
   name: kognition-operator
   labels:
     {{- include "kognition.labels" . | nindent 4 }}
@@ -380,6 +396,7 @@ rules:
     - kognition-auditor
     - kognition-autonomy-reviewer
     - kognition-builder
+    - kognition-chat
     - kognition-consumer
     - kognition-curator
     - kognition-data-reader

@@ -54,15 +54,15 @@ authenticator produces; this plan uses neutral examples.
 | `runtimeapprovals/decision` with verbs `approve` or `reject`, and `runtimeapprovals/reconcile` with verb `reconcile`, are authorized by `TokenReview` + `SubjectAccessReview`. | [runtime_approval_decision.go](../../../../internal/k8s/webhook/runtime_approval_decision.go), [runtime_approval_reconciliation.go](../../../../internal/k8s/webhook/runtime_approval_reconciliation.go) |
 | `ApprovalDecision.spec.approver` must equal the requesting user; `spec` is immutable. | [approval_decision_validator.go](../../../../internal/admission/approval_decision_validator.go) |
 | An `AutonomyReview` decision requires `status.decidedBy` to equal the requesting user. | [autonomy_review_validator.go](../../../../internal/admission/autonomy_review_validator.go) |
-| CLI and Studio chat in Kubernetes mode reads the `Agent`, then creates an `AgentInstance` and polls it (`get`). It does not read Secrets or use `pods/portforward`. No shipped human role can `create` an `AgentInstance` (it is a `runtime` kind), and `invoke` is not checked for people on this path. The `pods`, `pods/portforward` and `secrets` helpers in `k8sclient.go` serve a runtime-direct variant that no active command or Studio route calls. | [agent_instance_invoke.go](../../../../cmd/kognitionctl/cmd/agent_instance_invoke.go), [chat.go](../../../../cmd/kognitionctl/cmd/chat.go), [k8sclient.go](../../../../cmd/kognitionctl/cmd/k8sclient.go) |
+| CLI and Studio chat in Kubernetes mode reads the `Agent`, then creates an `AgentInstance` and polls it (`get`). It does not read Secrets or use `pods/portforward`. Before T-0468 no shipped human role could `create` an `AgentInstance` (it is a `runtime` kind) and `invoke` was not checked for people on this path; now admission checks `invoke` and the opt-in `kognition-chat` role holds `create` and `get`. The `pods`, `pods/portforward` and `secrets` helpers in `k8sclient.go` serve a runtime-direct variant that no active command or Studio route calls. | [agent_instance_invoke.go](../../../../cmd/kognitionctl/cmd/agent_instance_invoke.go), [chat.go](../../../../cmd/kognitionctl/cmd/chat.go), [k8sclient.go](../../../../cmd/kognitionctl/cmd/k8sclient.go) |
 | An `AgentJob` is expanded by its reconciler without any check on who created it: `spec.agentSpec` is copied into a new `Agent` (authoring), and `spec.agentRef` is turned into an `AgentInstance` (invocation). `create` on `agentjobs` therefore carries authoring and invocation authority (G9). | [agent_job_reconciler.go](../../../../internal/controller/agent_job_reconciler.go) |
 | `SecretRef` with the `internal` backend carries the credential value in an object annotation, so reading the object reads the credential. | [secret_ref.go](../../../../internal/gateway/secret_ref.go) |
 | The Kubernetes-mode CLI resolves the caller with `SelfSubjectReview`. | [k8sclient.go](../../../../cmd/kognitionctl/cmd/k8sclient.go) |
 
-Two rows matter most. Interactive chat is not a least-privilege action today
-because no human role can create an `AgentInstance` and no check binds `invoke` to
-that creation (G1). And `SecretRef` must not be readable through broad read roles
-(section 5).
+Two rows matter most. Interactive chat was not a least-privilege action because no
+human role could create an `AgentInstance` and no check bound `invoke` to that creation
+(G1; closed for authority by T-0468, with namespace-wide visibility accepted). And
+`SecretRef` must not be readable through broad read roles (section 5).
 
 ## 4. Principles
 
@@ -146,6 +146,7 @@ means the kinds in section 5.
 | `kognition-builder` | RoleBinding | W on `config`; R, `create` and `delete` on `evaluationruns` |
 | `kognition-curator` | RoleBinding | W on `knowledge` |
 | `kognition-consumer` | RoleBinding | `create` on `workflowruns` and `agentjobs`; verb `use` on `workflows`; verb `invoke` on `agents` |
+| `kognition-chat` | RoleBinding | `create`, `get` on `agentinstances` (T-0468). Opt-in and separate from the consumer: every holder can read every chat result in the namespace |
 | `kognition-operator` | RoleBinding | everything in `kognition-run-viewer`; verb `reconcile` on `runtimeapprovals/reconcile` |
 | `kognition-approver` | RoleBinding | R on `runtimeapprovals`; R and `create` on `approvaldecisions`; verbs `approve`, `reject` on `runtimeapprovals/decision` |
 | `kognition-autonomy-reviewer` | RoleBinding | R on `autonomyreviews`, `trustprofiles`; `update`, `patch` on `autonomyreviews/status` |
@@ -216,6 +217,7 @@ Rules about the catalog:
 | Knowledge engineer (Karim) | viewer, curator, class-viewer |
 | Business approver | approver, run-viewer |
 | Application user | consumer, run-viewer |
+| Agent chat user | chat, consumer, viewer |
 
 These are examples for documentation. They are not roles.
 
@@ -245,7 +247,7 @@ subjects:
 | Action | RBAC rule | Checked by |
 | --- | --- | --- |
 | Use a workflow | resource `workflows`, verb `use`, name = workflow | admission, with the submitter's identity, for every `WorkflowRun` creation (T-0467); the protected path adds its own revision-exact check |
-| Invoke an agent | resource `agents`, verb `invoke`, name = agent | workflow executor target authorization, for the executor identity only; not checked for a person creating an `AgentInstance` (G1). Required for `AgentJob` submission by admission (T-0470, G9) |
+| Invoke an agent | resource `agents`, verb `invoke`, name = agent | workflow executor target authorization, for the executor identity only. Required for `AgentJob` submission (T-0470, G9) and, for the person, when creating an `AgentInstance` (T-0468, G1) |
 | Author through a job | resource `agents`, verb `create`, for an inline `AgentJob.spec.agentSpec` | admission (T-0470, G9) |
 | Approve or reject a runtime approval | resource `runtimeapprovals/decision`, verbs `approve`, `reject`, name = approval | decision endpoint (`TokenReview` + `SubjectAccessReview`) |
 | Reconcile a runtime approval | resource `runtimeapprovals/reconcile`, verb `reconcile` | reconciliation endpoint |
@@ -259,9 +261,11 @@ the cluster a `SubjectAccessReview` about a name it defines. That is a valid use
 RBAC, but it means a bare `kubectl` user cannot "do" these verbs: a Kognition
 component must expose the operation and perform the check.
 
-The `invoke` verb in `kognition-consumer` is granted for the executor-targeted check
-and for `AgentJob` submission (T-0470); it does not by itself let a person chat with
-an Agent. Chat creates an `AgentInstance`, which no shipped human role can do (G1).
+The `invoke` verb in `kognition-consumer` is granted for the executor-targeted check,
+for `AgentJob` submission (T-0470) and for starting a conversation: admission checks
+`invoke` on the Agent for the person who creates an `AgentInstance` (T-0468). Creating
+and reading an instance is the separate, opt-in `kognition-chat` role, so a consumer
+alone cannot chat and a chat holder alone cannot reach an Agent it may not invoke.
 
 The decision and reconcile endpoints treat a `SubjectAccessReview` evaluation error as
 "authorization unavailable" and never as an allow, even when the review also says
@@ -294,7 +298,7 @@ by that path; closing this is the purpose of the later aggregated action API.
 
 | ID | Gap | Treatment |
 | --- | --- | --- |
-| G1 | Chat creates an `AgentInstance` and polls it, and no shipped human role can create one. Granting `create` and `get` on `agentinstances` would not be least privilege: `invoke` is not checked for people on that path, and `get` exposes every caller's prompts and results in the namespace because RBAC cannot scope to the creator. | No chat role is shipped. Fix by checking `invoke` with the caller's identity on `AgentInstance` creation and scoping result visibility, or by the action API (FR-0416); both need separate approval. |
+| G1 | Chat creates an `AgentInstance` and polls it. `get` exposes every caller's prompts, outputs and tool-call details in the namespace because RBAC cannot scope a reader to the creator. | **Closed for authority, accepted for visibility (T-0468, OD-1 option C).** Admission requires `invoke` on the Agent for the requesting person on `AgentInstance` creation, and the separate opt-in `kognition-chat` role holds `create` and `get`. Per-person isolation needs namespace separation until option D (the action API, FR-0416) or E exists, which need separate approval. |
 | G2 | Approval decisions accept bearer tokens only. | Documented. Action API stack. |
 | G3 | Audit and trust evidence in ConfigMaps or an HTTP query API is not governed by CRD RBAC. | `kognition-auditor` covers CRD evidence only. Design later (OD-5). |
 | G4 | No deny and no field-level RBAC. | Mitigated by classes, subresource actions and admission. |

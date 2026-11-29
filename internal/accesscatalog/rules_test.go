@@ -98,6 +98,9 @@ func expectedRoles() []expectedRole {
 			{kinds: []string{"Workflow"}, verbs: []string{"use"}},
 			{kinds: []string{"Agent"}, verbs: []string{"invoke"}},
 		}},
+		{name: "kognition-chat", binding: BindingNamespace, grants: []expectedGrant{
+			{kinds: []string{"AgentInstance"}, verbs: []string{"create", "get"}},
+		}},
 		{name: "kognition-operator", binding: BindingNamespace, grants: append(append([]expectedGrant{}, runViewer...),
 			expectedGrant{kinds: []string{"RuntimeApproval"}, sub: "reconcile", verbs: []string{"reconcile"}})},
 		{name: "kognition-approver", binding: BindingNamespace, grants: []expectedGrant{

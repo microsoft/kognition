@@ -90,6 +90,7 @@ These combinations are examples. They are not roles.
 | Knowledge engineer | `kognition-viewer`, `kognition-curator`, `kognition-class-viewer` |
 | Business approver | `kognition-approver`, `kognition-run-viewer` |
 | Application user | `kognition-consumer`, `kognition-run-viewer` |
+| Agent chat user | `kognition-chat`, `kognition-consumer`, `kognition-viewer` (see the chat limitation below) |
 
 Bind `kognition-consumer` and `kognition-approver` to different subjects when
 the person who starts a run must not approve it. See
@@ -103,7 +104,7 @@ RBAC verbs for them and asks the cluster whether the caller holds the verb.
 | Action | RBAC rule | Checked |
 | --- | --- | --- |
 | Use a workflow | `workflows`, verb `use`, optionally by name | At admission, for every `WorkflowRun` creation |
-| Invoke an agent | `agents`, verb `invoke`, optionally by name | At admission for an `AgentJob` that names an agent, for a `Solution` target, and when `agentRef` of a service that a `Solution` targets is changed |
+| Invoke an agent | `agents`, verb `invoke`, optionally by name | At admission for an `AgentJob` that names an agent, for a `Solution` target, for a new `AgentInstance` (chat), and when `agentRef` of a service that a `Solution` targets is changed |
 | Author through a job | `agents`, verb `create` | At admission, for an `AgentJob` with an inline agent spec |
 | Approve or reject a runtime approval | `runtimeapprovals/decision`, verbs `approve` and `reject` | By the decision endpoint |
 | Reconcile a runtime approval | `runtimeapprovals/reconcile`, verb `reconcile` | By the reconciliation endpoint |
@@ -172,12 +173,19 @@ checks that it can.
 
 Read these before you depend on the roles.
 
-- **Chat needs rights no role grants.** Chatting with an agent creates and reads
-  an `AgentInstance`. No shipped human role holds those rights, because RBAC
-  cannot limit reading to the caller's own conversations. A role that did would
-  show every user's prompts and results in the namespace. The `invoke` verb in
-  `kognition-consumer` supports `AgentJob` submission and workflow checks. It
-  does not make chat work by itself. A decision on how to grant chat is pending.
+- **Chat shows every conversation in the namespace.** Chatting with an agent
+  creates an `AgentInstance` and reads its result. `kognition-chat` holds
+  `create` and `get` on `agentinstances`, and admission requires the person to
+  hold `invoke` on the agent they talk to, the same right that running an
+  `AgentJob` needs. RBAC cannot limit a reader to the instances they created, so
+  every holder of `kognition-chat`, `kognition-run-viewer` and
+  `kognition-auditor` can read the prompts, outputs and tool-call details of
+  every chat in that namespace. `kognition-chat` is a separate role, and is not
+  part of `kognition-consumer`, so that exposure is an explicit binding. Give
+  people who must not see each other's conversations their own namespaces. The
+  chat command also reads the agent, so bind `kognition-viewer` (or `get` on
+  `agents`) with it. Per-person isolation inside one namespace needs a later,
+  separately approved design.
 - **Visibility is per namespace.** RBAC cannot scope reads to the creator.
   `kognition-run-viewer` shows every run and result in the namespace.
   `kognition-data-reader` shows stored memory content. Bind them narrowly and
@@ -240,12 +248,13 @@ Access shows what each role grants. `read` is `get`, `list` and `watch`. `manage
 | `kognition-builder` | RoleBinding | Create and change agent, workflow, prompt, model and tool definitions, and run evaluations. | `config`: manage; `EvaluationRun`: get, list, watch, create, delete |
 | `kognition-curator` | RoleBinding | Manage knowledge bases and their indexing. | `knowledge`: manage |
 | `kognition-consumer` | RoleBinding | Submit workflow runs and agent jobs and use authorized workflows and agents. | `WorkflowRun`, `AgentJob`: create; `Workflow`: use; `Agent`: invoke |
+| `kognition-chat` | RoleBinding | Chat with agents the caller may invoke. Holders can read every chat result in the namespace. | `AgentInstance`: create, get |
 | `kognition-operator` | RoleBinding | Inspect runs and reconcile runtime approvals. | `submit`, `runtime`, `decision`: read; `RuntimeApproval/reconcile`: reconcile |
 | `kognition-approver` | RoleBinding | Approve or reject runtime approvals and vote on workflow approval gates. | `RuntimeApproval`: read; `ApprovalDecision`: get, list, watch, create; `RuntimeApproval/decision`: approve, reject |
 | `kognition-autonomy-reviewer` | RoleBinding | Decide autonomy reviews. | `AutonomyReview`, `TrustProfile`: read; `AutonomyReview/status`: update, patch |
 | `kognition-policy-admin` | RoleBinding | Manage policy, quota, limit and trust configuration. | `governance`: manage |
 | `kognition-grant-admin` | RoleBinding | Manage grants, agent roles and secret references, and delegate the definitions they share. | `grant`, `credential`: manage; `config`, `knowledge`, `Memory`, `ExternalAgent`, `AgentRole`: grant |
-| `kognition-access-admin` | RoleBinding | Bind the Kognition roles to users, groups and service accounts in a namespace. | `rbac.authorization.k8s.io roles`, `rbac.authorization.k8s.io rolebindings`: read; `rbac.authorization.k8s.io rolebindings`: create, update, patch, delete; `rbac.authorization.k8s.io clusterroles`: bind (limited to 13 named resources) |
+| `kognition-access-admin` | RoleBinding | Bind the Kognition roles to users, groups and service accounts in a namespace. | `rbac.authorization.k8s.io roles`, `rbac.authorization.k8s.io rolebindings`: read; `rbac.authorization.k8s.io rolebindings`: create, update, patch, delete; `rbac.authorization.k8s.io clusterroles`: bind (limited to 14 named resources) |
 | `kognition-auditor` | RoleBinding | Read all namespaced resources except stored memory content. | `config`, `knowledge`, `submit`, `runtime`, `grant`, `governance`, `decision`, `platform`, `system`: read |
 | `kognition-class-viewer` | ClusterRoleBinding | Read the cluster-scoped classes that definitions refer to. | `class`: read |
 | `kognition-platform-admin` | ClusterRoleBinding | Manage cluster-scoped classes and platform resources, and read internal controller state. | `class`, `platform`: manage; `system`: read |

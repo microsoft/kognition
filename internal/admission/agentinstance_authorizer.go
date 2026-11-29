@@ -1,0 +1,82 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+package admission
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+
+	"github.com/kognition-ai/kognition/api/v1alpha1"
+)
+
+// AgentInstanceAuthorizer authorizes the person who starts a conversation with an
+// Agent (T-0468, OD-1). Chat creates an AgentInstance, and the controller then runs
+// the Agent on that person's behalf, so the person must hold `invoke` on the Agent,
+// the same right AgentJob submission needs. Without this check the create right on
+// agentinstances would let a holder run any Agent in the namespace.
+//
+// The check runs on creation and when an update retargets agentRef. It fails closed
+// on an anonymous user, a missing reviewer, a review error and an unnamed Agent. The
+// controller's own service account, which creates instances for replicas and jobs
+// after their own checks, is the only exemption, and only when configured.
+type AgentInstanceAuthorizer struct {
+	reviewer AccessReviewer
+	exempt   map[string]struct{}
+}
+
+// NewAgentInstanceAuthorizer creates the hook.
+func NewAgentInstanceAuthorizer(reviewer AccessReviewer, exemptUsernames ...string) *AgentInstanceAuthorizer {
+	exempt := make(map[string]struct{}, len(exemptUsernames))
+	for _, username := range exemptUsernames {
+		if username = strings.TrimSpace(username); username != "" {
+			exempt[username] = struct{}{}
+		}
+	}
+	return &AgentInstanceAuthorizer{reviewer: reviewer, exempt: exempt}
+}
+
+func (a *AgentInstanceAuthorizer) Name() string { return "agentinstance-authorizer" }
+
+func (a *AgentInstanceAuthorizer) Handles(kind string, op Operation) bool {
+	return kind == "AgentInstance" && (op == OperationCreate || op == OperationUpdate)
+}
+
+func (a *AgentInstanceAuthorizer) Validate(ctx context.Context, req *Request) *Response {
+	var instance v1alpha1.AgentInstance
+	if err := json.Unmarshal(req.Object, &instance); err != nil {
+		return solutionDenied("invalid agent instance JSON: %v", err)
+	}
+	if req.Operation == OperationUpdate && len(req.OldObject) > 0 {
+		var previous v1alpha1.AgentInstance
+		if err := json.Unmarshal(req.OldObject, &previous); err != nil {
+			return solutionDenied("invalid previous agent instance JSON: %v", err)
+		}
+		if previous.Spec.AgentRef.Name == instance.Spec.AgentRef.Name {
+			return &Response{Allowed: true}
+		}
+	}
+	if _, exempt := a.exempt[req.UserInfo.Username]; exempt {
+		return &Response{Allowed: true}
+	}
+	if req.UserInfo.Username == "" || req.UserInfo.Username == "system:anonymous" {
+		return solutionDenied("starting a conversation with an Agent requires an authenticated user")
+	}
+	agent := strings.TrimSpace(instance.Spec.AgentRef.Name)
+	if agent == "" {
+		return solutionDenied("spec.agentRef must name the Agent to talk to")
+	}
+	if a.reviewer == nil {
+		return solutionDenied("agent invocation authorization is unavailable")
+	}
+	attributes := AccessAttributes{Namespace: req.Namespace, Group: kognitionAPIGroup, Resource: "agents", Verb: "invoke", Name: agent}
+	allowed, err := a.reviewer.Allowed(ctx, req.UserInfo, attributes)
+	if err != nil {
+		return solutionDenied("agent invocation authorization is unavailable")
+	}
+	if !allowed {
+		return solutionDenied("%s may not invoke agents %s, so it may not start a conversation with it", req.UserInfo.Username, agent)
+	}
+	return &Response{Allowed: true}
+}
