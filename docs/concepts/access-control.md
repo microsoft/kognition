@@ -103,7 +103,7 @@ RBAC verbs for them and asks the cluster whether the caller holds the verb.
 | Action | RBAC rule | Checked |
 | --- | --- | --- |
 | Use a workflow | `workflows`, verb `use`, optionally by name | At admission, for every `WorkflowRun` creation |
-| Invoke an agent | `agents`, verb `invoke`, optionally by name | At admission for an `AgentJob` that names an agent, and for a `Solution` target |
+| Invoke an agent | `agents`, verb `invoke`, optionally by name | At admission for an `AgentJob` that names an agent, for a `Solution` target, and when `agentRef` of a service that a `Solution` targets is changed |
 | Author through a job | `agents`, verb `create` | At admission, for an `AgentJob` with an inline agent spec |
 | Approve or reject a runtime approval | `runtimeapprovals/decision`, verbs `approve` and `reject` | By the decision endpoint |
 | Reconcile a runtime approval | `runtimeapprovals/reconcile`, verb `reconcile` | By the reconciliation endpoint |

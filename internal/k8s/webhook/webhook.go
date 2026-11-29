@@ -673,6 +673,12 @@ func (h *Handler) convertToInternal(kind string, raw []byte) (json.RawMessage, e
 			return nil, fmt.Errorf("unmarshal %s: %w", kind, err)
 		}
 		return json.Marshal(convert.AgentJobFromK8s(&obj))
+	case "AgentService":
+		var obj k8s.AgentService
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			return nil, fmt.Errorf("unmarshal %s: %w", kind, err)
+		}
+		return json.Marshal(convert.AgentServiceFromK8s(&obj))
 	case "Solution":
 		var obj k8s.Solution
 		if err := json.Unmarshal(raw, &obj); err != nil {

@@ -93,10 +93,21 @@ fresh review against the Agent the service reaches now; an identical spec (a
 metadata-only update) is still not reviewed, and other target kinds keep the narrower
 comparison.
 
-Residual (T-0474): repointing the `AgentService` itself is not re-authorized against
-the `Solution`s that already target it until one of them is next edited.
-`AgentService.spec.agentRef` is not immutable. Treat editing a service as granting
-its callers' Solutions the Agent it now names, or make the field immutable.
+**Closed (T-0474).** Repointing the `AgentService` is now authorized at the moment it
+happens. The validating webhook handles `AgentService` updates: when `agentRef`
+changes and at least one `Solution` in the namespace targets the service, the
+requester must hold `invoke` on the new Agent. The reasoning is the confused-deputy
+rule used throughout this review: whoever causes the work to run must be allowed to
+run it. Updates that keep `agentRef` and services that no `Solution` targets are not
+reviewed. It fails closed on an anonymous user, a review error, a missing reviewer or
+store, an unreadable `Solution` list, or an empty new Agent name. Immutability was
+not chosen, because it would break the common practice of repointing a service to a
+new Agent. Limits: only `Solution` targets are covered (an `AgentJob` names an Agent
+directly), and the check authorizes the person who repoints, not each `Solution`
+author again. A repointer who may invoke the new Agent can therefore expose it to the
+authors of the `Solution`s that target the service; that follows from granting
+`update agentservices`, which the builder holds, so bind it with the same care as
+`invoke`.
 
 ### T-0470 AgentJob submission authorization
 

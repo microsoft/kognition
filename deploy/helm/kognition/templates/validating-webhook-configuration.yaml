@@ -70,6 +70,7 @@ webhooks:
           - knowledgebaseindexruns
           - knowledgebaseindexschedules
           - solutions
+          - agentservices
         scope: Namespaced
       - apiGroups: ["kognition.dev"]
         apiVersions: ["v1alpha1"]
