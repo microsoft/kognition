@@ -396,6 +396,7 @@ func TestAccessAdminCanBindOnlyNamespaceBoundKognitionRoles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cluster := 0
 	for _, role := range catalog.Roles {
 		got := ruleAllows(rules, rbacGroup, "clusterroles", "bind", role.Name)
 		switch role.Binding {
@@ -404,12 +405,16 @@ func TestAccessAdminCanBindOnlyNamespaceBoundKognitionRoles(t *testing.T) {
 				t.Errorf("access-admin cannot bind the namespace role %s", role.Name)
 			}
 		case BindingCluster:
+			cluster++
 			// A RoleBinding to a cluster-bound role would still grant its namespaced
 			// rules, letting a namespace administrator delegate platform-owned rights.
 			if got {
 				t.Errorf("access-admin must not bind %s: it is bound cluster-wide", role.Name)
 			}
 		}
+	}
+	if cluster == 0 {
+		t.Fatal("the catalog has no cluster-bound role, so the allowlist check would pass vacuously")
 	}
 	denied := []struct{ resource, verb, name string }{
 		{"clusterroles", "bind", "cluster-admin"},
