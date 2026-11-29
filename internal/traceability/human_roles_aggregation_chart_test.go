@@ -131,10 +131,10 @@ func TestAggregatedRolesNeverGainSecretsWildcardsOrCustomVerbs(test *testing.T) 
 func TestAggregationTargetsAreValidated(test *testing.T) {
 	for name, values := range map[string]string{
 		"admin is not a target (edit flows into admin)": `["admin"]`,
-		"unknown target":                                `["cluster-admin"]`,
-		"duplicate target":                              `["view","view"]`,
-		"not a list":                                    `"view"`,
-		"empty target":                                  `[""]`,
+		"unknown target":   `["cluster-admin"]`,
+		"duplicate target": `["view","view"]`,
+		"not a list":       `"view"`,
+		"empty target":     `[""]`,
 	} {
 		if output, err := runHelmTemplate(test, "--set", "mode=kubernetes", "--set-json", "rbac.humanRoles.aggregateToBuiltIn="+values); err == nil {
 			test.Errorf("%s: the schema accepted it\n%s", name, output)
