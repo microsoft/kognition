@@ -93,6 +93,22 @@ without this field have no implicit legacy allowance. Finish active runs before
 upgrading, explicitly add the field to each Workflow, update the CRDs, and create
 new runs. Studio leaves this required field blank until the author chooses it.
 
+### Choose invalid-reply correction limits
+
+`limits.maxInvalidPayloadRetries` optionally allows a user-selected number of
+correction turns **per member task**. Omitted or zero retains immediate failure;
+the Supervisor sample explicitly selects `2`. Each correction is a new governed
+dispatch using the same goal, released child results and quoted validation
+diagnostic. It consumes the existing turn, message and token budgets and remains
+subject to the step timeout, content limit and dispatch authorization.
+
+JSON validation remains strict: code fences, XML tags, trailing data, unknown
+fields and invalid operation shapes are rejected, not stripped or executed.
+Only completed text or coordination replies rejected by content or coordination
+validation are eligible for correction. Execution failures, refusals, ambiguous
+sends, cancellation, external wire-response violations and engine-level
+authorization or strategy violations are not retried.
+
 ## Define a step
 
 ```yaml
@@ -146,9 +162,11 @@ contains runnable Parallel and Supervisor workflows and their member Agents.
   `limits.maxDelegations`.
 - Parallel needs 2 to 8 branches, each a distinct member. The synthesizer must not
   also be a branch.
-- Every limit is required: `maxTurns` (1-100), `maxMessages` (1-500),
+- The required limits are `maxTurns` (1-100), `maxMessages` (1-500),
   `maxDelegations` (1-100), `maxDelegationDepth` (1-5), `maxParallelTasks`
   (1-8), `maxTokens` and `maxContentBytes` (both greater than zero).
+- `maxInvalidPayloadRetries` is optional and must be non-negative; omitted or
+  zero disables correction turns.
 
 ## Token accounting
 
@@ -190,6 +208,12 @@ authority. Each member has a **Kind** selector (Agent or External agent); an
 external member offers the ExternalAgents of the Workflow namespace, reports
 missing or duplicate references as problems and warns that prompt data leaves
 the platform.
+
+In the run trace, AgentJob status messages match the phase badges: running is
+blue, pending or waiting is yellow, successful completion is green and failure
+is red. Dispatch failure reasons remain red even if the AgentJob itself completed.
+The trace shows each task's correction count against its configured allowance;
+correction requests are yellow and include the quoted validation diagnostic.
 
 ## External agents
 
@@ -278,6 +302,11 @@ step. Completed turns stay recorded in the ledger.
 operation. A non-empty plain-text reply over the configured content limit fails with
 `InvalidPayload` and a message identifying the size limit. Both outcomes retain
 reported token usage; failure to use a reply does not mean the model call was free.
+Structured reply failures retain their validation detail, such as `trailing data`.
+When configured, invalid completed replies receive correction turns up to
+`maxInvalidPayloadRetries` per task. Exhaustion reports
+`InvalidPayloadRetriesExhausted` with the last validation error. Every rejected
+reply remains recorded in its dispatch reason and charged for its token usage.
 When a required Parallel branch fails, the remaining work is cancelled and the
 synthesizer is not started.
 

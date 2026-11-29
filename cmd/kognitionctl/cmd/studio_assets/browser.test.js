@@ -349,6 +349,27 @@ test("Workflow Team requires an explicit user-defined content byte limit", async
   expect(team.limits.maxContentBytes).toBe(262144);
 });
 
+test("Workflow Team invalid-payload retries are opt-in and user-defined", async ({ page }) => {
+  const { mutations, inspector } = await newTeamStep(page, "payload-retries");
+  await inspector.getByLabel(/^Agent for member-1/).selectOption("analyst");
+  await inspector.getByLabel(/^Agent for member-2/).selectOption("reviewer");
+  const retries = inspector.getByLabel("maxInvalidPayloadRetries", { exact: true });
+  await expect(retries).toHaveValue("");
+  for (const invalid of ["-1", "1.5", "2147483648"]) {
+    await retries.fill(invalid);
+    await page.locator("#btn-deploy").click();
+    await expect(page.locator("#status")).toContainText("limits.maxInvalidPayloadRetries");
+    expect(mutations).toHaveLength(0);
+  }
+  await retries.fill("0");
+  await page.locator('[data-view="yaml"]').click();
+  await expect(page.locator("#yaml-area")).toHaveValue(/maxInvalidPayloadRetries: 0/);
+  await page.locator('[data-view="builder"]').click();
+  await retries.fill("2");
+  const team = await teamDeployed(page, mutations);
+  expect(team.limits.maxInvalidPayloadRetries).toBe(2);
+});
+
 test("Workflow Team member can reference an ExternalAgent and drops agent-only fields", async ({ page }) => {
   const remote = { apiVersion: "kognition.dev/v1alpha1", kind: "ExternalAgent", metadata: { name: "partner", namespace: "default" }, spec: {} };
   const { mutations, inspector } = await newTeamStep(page, "with-remote", { records: [...teamAgents, remote] });
@@ -1777,6 +1798,94 @@ test("loading a deployed Tool stays clean until schema introspection is requeste
   await page.getByRole("button", { name: /Introspect|Refresh/ }).click();
   await expect(page.locator("#btn-discard")).toBeEnabled();
   await expect(page.locator("#editor-title")).toContainText("*");
+});
+
+test("Workflow Team trace status messages match job phases without hiding dispatch errors", async ({ page }) => {
+  const cases = [
+    { phase: "Running", message: "agent job execution in progress", cls: "running" },
+    { phase: "Pending", message: "agent job is queued", cls: "pending" },
+    { phase: "Ready", message: "agent job execution completed", cls: "success" },
+    { phase: "Failed", message: "agent job execution failed", cls: "failed" },
+    { phase: "Unknown", message: "agent job status unavailable", cls: "neutral" },
+    { phase: "Ready", message: "agent job execution completed", reason: "InvalidPayload: result exceeds the selected limit", cls: "bad" },
+  ];
+  const run = {
+    apiVersion: "kognition.dev/v1alpha1",
+    kind: "WorkflowRun",
+    metadata: { name: "team-status-colors", namespace: "default" },
+    spec: { workflowRef: { name: "team-workflow" } },
+    status: {
+      phase: "Running",
+      snapshotSpec: { steps: [{ name: "review-request", type: "collaboration", collaboration: { strategy: "Parallel" } }] },
+      stepStatuses: [{ name: "review-request", phase: "Running" }],
+    },
+  };
+  await authoringAPI(page, { mode: "kubernetes", records: [run] });
+  await page.route("**/api/workflowruns/team-status-colors/collaboration?*", route => route.fulfill({
+    json: {
+      steps: [{
+        step: "review-request", available: true, strategy: "Parallel", phase: "Running",
+        tasks: cases.map((item, index) => ({ id: `t${index}`, recipient: `member-${index}`, state: item.reason ? "Failed" : item.phase })),
+        dispatches: cases.map((item, index) => ({
+          id: `d${index}`, taskId: `t${index}`, recipient: `member-${index}`, kind: "Start", status: "Sent",
+          reason: item.reason, job: { name: `job-${index}`, phase: item.phase, message: item.message },
+        })),
+      }],
+    },
+  }));
+  await page.evaluate(() => selectResource("workflowruns", "team-status-colors", "default"));
+  const trace = page.locator(".collab-trace");
+  const summary = trace.locator(":scope > summary");
+  await expect(summary).toHaveText("Trace (6 task(s), 6 dispatch(es))");
+  await summary.click();
+  for (const [index, item] of cases.entries()) {
+    const task = trace.locator(".collab-task").nth(index);
+    const note = task.locator(".run-step-note");
+    await expect(note).toHaveText(item.reason || item.message);
+    await expect(note).toHaveClass(`run-step-note ${item.cls}`);
+    const badge = task.locator(".run-phase");
+    if (item.cls !== "neutral") {
+      await expect(note).toHaveCSS("color", await badge.evaluate(element => getComputedStyle(element).color));
+      await expect(note).toHaveCSS("border-color", await badge.evaluate(element => getComputedStyle(element).borderColor));
+    } else {
+      const failureColor = await trace.locator(".run-step-note.failed").evaluate(element => getComputedStyle(element).color);
+      await expect(note).not.toHaveCSS("color", failureColor);
+    }
+  }
+});
+
+test("Workflow Team trace shows bounded corrections without marking running jobs as failed", async ({ page }) => {
+  const run = {
+    apiVersion: "kognition.dev/v1alpha1", kind: "WorkflowRun",
+    metadata: { name: "team-correction", namespace: "default" },
+    spec: { workflowRef: { name: "team-workflow" } },
+    status: {
+      phase: "Running",
+      snapshotSpec: { steps: [{ name: "review", type: "collaboration", collaboration: { strategy: "Supervisor" } }] },
+      stepStatuses: [{ name: "review", phase: "Running" }],
+    },
+  };
+  const diagnostic = "InvalidPayload: trailing data </final>";
+  await authoringAPI(page, { mode: "kubernetes", records: [run] });
+  await page.route("**/api/workflowruns/team-correction/collaboration?*", route => route.fulfill({
+    json: { steps: [{
+      step: "review", available: true, strategy: "Supervisor", phase: "Running",
+      limits: { maxInvalidPayloadRetries: 2 },
+      tasks: [{ id: "t1", recipient: "writer", state: "Running", turns: 3, payloadRetries: 1 }],
+      dispatches: [
+        { id: "t1.2", taskId: "t1", kind: "Continue", status: "Reported", reason: diagnostic },
+        { id: "t1.3", taskId: "t1", kind: "Continue", status: "Sent", payloadError: diagnostic,
+          job: { name: "correction-job", phase: "Running", message: "agent job execution in progress" } },
+      ],
+    }] },
+  }));
+  await page.evaluate(() => selectResource("workflowruns", "team-correction", "default"));
+  const trace = page.locator(".collab-trace");
+  await trace.locator(":scope > summary").click();
+  await expect(trace.locator(".collab-task-head")).toContainText("payload corrections 1/2");
+  await expect(trace.locator(".run-step-note.bad")).toHaveText(diagnostic);
+  await expect(trace.locator(".run-step-note.pending")).toHaveText(`Correction requested: ${diagnostic}`);
+  await expect(trace.locator(".run-step-note.running")).toHaveText("agent job execution in progress");
 });
 
 test("Workflow approval prompt remains stable while waiting for a decision", async ({ page }) => {

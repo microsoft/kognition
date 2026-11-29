@@ -62,7 +62,7 @@ type WorkflowCollaboration struct {
 	// +optional
 	AllowedInteractions []CollaborationInteraction `json:"allowedInteractions,omitempty"`
 
-	// Limits bounds the step. Every field is required and finite.
+	// Limits bounds the step, including optional invalid-reply correction turns.
 	Limits CollaborationLimits `json:"limits"`
 
 	// Guidance is author-written text on how the team should resolve the task, for
@@ -146,6 +146,10 @@ type CollaborationLimits struct {
 	// handoff context and result.
 	// +kubebuilder:validation:Minimum=1
 	MaxContentBytes int64 `json:"maxContentBytes"`
+	// MaxInvalidPayloadRetries allows correction turns per task after a completed
+	// reply fails payload validation. Omitted or zero disables correction.
+	// +kubebuilder:validation:Minimum=0
+	MaxInvalidPayloadRetries int32 `json:"maxInvalidPayloadRetries,omitempty"`
 }
 
 // CollaborationSupervisor configures the Supervisor strategy.

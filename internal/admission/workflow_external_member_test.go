@@ -66,6 +66,23 @@ func TestWorkflowValidator_CollaborationRequiresUserContentLimit(t *testing.T) {
 	}
 }
 
+func TestWorkflowValidator_InvalidPayloadRetryLimit(t *testing.T) {
+	for _, limit := range []int32{-1, 0, 2, 1<<31 - 1} {
+		wf := externalMemberWorkflow(
+			v1alpha1.CollaborationMember{Name: "lead", AgentRef: v1alpha1.AgentReference{Name: "lead-agent"}},
+			v1alpha1.CollaborationMember{Name: "other", AgentRef: v1alpha1.AgentReference{Name: "other-agent"}},
+		)
+		wf.Spec.Steps[0].Collaboration.Limits.MaxInvalidPayloadRetries = limit
+		response := NewWorkflowValidator(WithCollaborationEnabled(true)).Validate(context.Background(), workflowRequest(wf))
+		if limit < 0 {
+			if response.Allowed || !strings.Contains(response.Reason, "limits.maxInvalidPayloadRetries") {
+				t.Fatalf("negative retry limit accepted: %+v", response)
+			}
+		} else if !response.Allowed {
+			t.Fatalf("user-defined retry limit %d rejected: %s", limit, response.Reason)
+		}
+	}
+}
 func TestWorkflowValidator_GuidanceAndDescriptionLimits(t *testing.T) {
 	local := func(name, description string) v1alpha1.CollaborationMember {
 		return v1alpha1.CollaborationMember{Name: name, Description: description, AgentRef: v1alpha1.AgentReference{Name: name + "-agent"}}

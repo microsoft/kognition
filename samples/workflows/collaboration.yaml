@@ -231,3 +231,4 @@ spec:
           maxParallelTasks: 2
           maxTokens: 32768
           maxContentBytes: 131072
+          maxInvalidPayloadRetries: 2

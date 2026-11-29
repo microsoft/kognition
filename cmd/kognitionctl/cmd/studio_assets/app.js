@@ -1267,7 +1267,7 @@ async function deploy() {
   }
   if (draft.kind === "Workflow") {
     const problem = (draft.spec?.steps || []).filter(step => step.type === "collaboration")
-      .flatMap(step => teamProblems(step, draft)).find(problem => problem.startsWith("limits.maxContentBytes"));
+      .flatMap(step => teamProblems(step, draft)).find(problem => problem.startsWith("limits.maxContentBytes") || problem.startsWith("limits.maxInvalidPayloadRetries"));
     if (problem) { setStatus(problem, "error"); return; }
   }
   if (!StudioResources.validate()) return;
@@ -4255,6 +4255,7 @@ function teamProblems(step, workflow) {
   }
   if (!Number.isInteger(limits.maxTokens) || limits.maxTokens < 1) problems.push("limits.maxTokens must be greater than zero.");
   if (!Number.isSafeInteger(limits.maxContentBytes) || limits.maxContentBytes < 1) problems.push("limits.maxContentBytes must be an explicitly specified positive safe integer.");
+  if (limits.maxInvalidPayloadRetries != null && (!Number.isInteger(limits.maxInvalidPayloadRetries) || limits.maxInvalidPayloadRetries < 0 || limits.maxInvalidPayloadRetries > 2147483647)) problems.push("limits.maxInvalidPayloadRetries must be a non-negative 32-bit integer; zero disables correction turns.");
 
   const known = (alias) => aliases.has(alias);
   const outgoing = new Map();
@@ -4543,9 +4544,9 @@ function renderWorkflowTeam(host, step) {
     }, true));
   }
 
-  const limitHints = { ...Object.fromEntries(Object.entries(TEAM_LIMIT_MAX).map(([key, max]) => [key, `1–${max}`])), maxTokens: "Token allowance for the whole team; at least 1", maxContentBytes: "Required UTF-8 byte limit per input, goal, handoff context and result; no default. Storage limits still apply." };
+  const limitHints = { ...Object.fromEntries(Object.entries(TEAM_LIMIT_MAX).map(([key, max]) => [key, `1–${max}`])), maxTokens: "Token allowance for the whole team; at least 1", maxContentBytes: "Required UTF-8 byte limit per input, goal, handoff context and result; no default. Storage limits still apply.", maxInvalidPayloadRetries: "Optional correction turns per task after an invalid completed reply. Omitted or 0 disables retries; existing team budgets still apply." };
   host.appendChild(section("Team limits", "Hard bounds enforced while the team runs.", (body) => {
-    for (const key of ["maxTurns", "maxMessages", "maxDelegations", "maxDelegationDepth", "maxParallelTasks", "maxTokens", "maxContentBytes"]) {
+    for (const key of ["maxTurns", "maxMessages", "maxDelegations", "maxDelegationDepth", "maxParallelTasks", "maxTokens", "maxContentBytes", "maxInvalidPayloadRetries"]) {
       body.appendChild(numberField(key, team.limits[key], (value) => {
         edit(`edit team ${key}`, () => { team.limits[key] = value; });
       }, limitHints[key]));
@@ -6050,6 +6051,12 @@ function fillCollaborationPanel(host, stepName, entry, openKeyPrefix) {
     row.className = "collab-task";
     const route = t.requester ? `${t.requester} → ${t.recipient}` : t.recipient;
     row.innerHTML = `<div class="collab-task-head"><span class="run-phase ${phaseClassFor(t.state)}">${escapeHtml(t.state)}</span> <strong>${escapeHtml(t.id)}</strong> <span>${escapeHtml(route)}</span>${t.final ? ' <span class="collab-chip final">final</span>' : ""}<span class="muted"> · ${t.turns} turn(s)</span></div>`;
+    if (lim.maxInvalidPayloadRetries > 0 || t.payloadRetries > 0) {
+      const retries = document.createElement("span");
+      retries.className = "muted";
+      retries.textContent = ` · payload corrections ${t.payloadRetries || 0}/${lim.maxInvalidPayloadRetries || 0}`;
+      row.querySelector(".collab-task-head").appendChild(retries);
+    }
     if (t.reason) {
       const why = document.createElement("div"); why.className = "run-step-note bad"; why.textContent = t.reason;
       row.appendChild(why);
@@ -6067,8 +6074,15 @@ function fillCollaborationPanel(host, stepName, entry, openKeyPrefix) {
       }
       line.textContent = bits.join(" · ");
       row.appendChild(line);
+      if (d.payloadError) {
+        const correction = document.createElement("div");
+        correction.className = "run-step-note pending";
+        correction.textContent = `Correction requested: ${d.payloadError}`;
+        row.appendChild(correction);
+      }
       if (d.reason || (d.job && d.job.message)) {
-        const why = document.createElement("div"); why.className = "run-step-note bad"; why.textContent = d.reason || d.job.message;
+        const cls = d.reason ? "bad" : phaseClassFor(d.job.phase);
+        const why = document.createElement("div"); why.className = `run-step-note ${cls}`; why.textContent = d.reason || d.job.message;
         row.appendChild(why);
       }
     }

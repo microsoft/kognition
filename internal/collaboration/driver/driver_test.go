@@ -120,6 +120,52 @@ func finish(t *testing.T, d *Driver) collaboration.State {
 	return collaboration.State{}
 }
 
+func TestInvalidPayloadCorrectionRequiresFreshAdmission(t *testing.T) {
+	c := collab(api.CollaborationStrategySupervisor, "lead", "a")
+	c.Supervisor = &api.CollaborationSupervisor{Coordinator: "lead"}
+	allow(c, [2]string{"lead", "a"})
+	c.Limits.MaxInvalidPayloadRetries = 2
+	tr := newScripted(func(m collaboration.Message) Observation {
+		obs := done(m)
+		obs.Status, obs.Failure, obs.InvalidPayload = collaboration.ReportFailed, "InvalidPayload: trailing data", true
+		return obs
+	})
+	tr.admit = func(m collaboration.Message) error {
+		if m.Turn > 1 {
+			return fmt.Errorf("%w: policy changed", ErrRefused)
+		}
+		return nil
+	}
+	d, _ := build(t, c, tr)
+	if err := d.Begin(bg, "investigate"); err != nil {
+		t.Fatal(err)
+	}
+	st := finish(t, d)
+	if st.Phase != collaboration.PhaseFailed || !strings.Contains(st.Outcome.Reason, collaboration.ReasonDispatchRefused) ||
+		len(tr.sends) != 1 || st.Counters.TokensUsed != 10 || st.Counters.TokensReserved != 0 {
+		t.Fatalf("correction bypassed fresh admission or charged unsent contact: %+v", st)
+	}
+}
+
+func TestInvalidPayloadCorrectionDoesNotRetryUncertainSend(t *testing.T) {
+	c := collab(api.CollaborationStrategySupervisor, "lead", "a")
+	c.Supervisor = &api.CollaborationSupervisor{Coordinator: "lead"}
+	allow(c, [2]string{"lead", "a"})
+	c.Limits.MaxInvalidPayloadRetries = 2
+	tr := newScripted(func(m collaboration.Message) Observation { return done(m) })
+	tr.failSend = func(collaboration.Message) bool { return true }
+	d, _ := build(t, c, tr)
+	if err := d.Begin(bg, "investigate"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		st, _, err := d.Step(bg)
+		if err != nil || st.Tasks[0].State != collaboration.TaskUncertain || st.Tasks[0].PayloadRetries != 0 ||
+			st.Tasks[0].Turns != 1 || tr.sends["t1.1"] != 1 {
+			t.Fatalf("ambiguous send retried: %+v %v", st, err)
+		}
+	}
+}
 func requireResult(t *testing.T, st collaboration.State, want string) {
 	t.Helper()
 	if st.Phase != collaboration.PhaseSucceeded {

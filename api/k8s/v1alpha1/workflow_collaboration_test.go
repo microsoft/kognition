@@ -44,6 +44,15 @@ func TestCollaborationCRDsRequireUserContentLimit(t *testing.T) {
 			if !required {
 				t.Fatal("maxContentBytes is not required by the CRD")
 			}
+			retries := limits.Properties["maxInvalidPayloadRetries"]
+			if retries.Type != "integer" || retries.Format != "int32" || retries.Minimum == nil || *retries.Minimum != 0 || retries.Default != nil {
+				t.Fatalf("retry allowance must be user-defined and non-negative: %+v", retries)
+			}
+			for _, field := range limits.Required {
+				if field == "maxInvalidPayloadRetries" {
+					t.Fatal("correction must remain optional for existing workflows")
+				}
+			}
 		})
 	}
 }

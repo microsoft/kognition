@@ -221,6 +221,9 @@ func validateCollaborationLimits(cpath string, l v1alpha1.CollaborationLimits) [
 	if l.MaxContentBytes < 1 {
 		errs = append(errs, fmt.Sprintf("%s.limits.maxContentBytes must be greater than zero, got %d", cpath, l.MaxContentBytes))
 	}
+	if l.MaxInvalidPayloadRetries < 0 {
+		errs = append(errs, fmt.Sprintf("%s.limits.maxInvalidPayloadRetries must be non-negative, got %d", cpath, l.MaxInvalidPayloadRetries))
+	}
 	return errs
 }
 

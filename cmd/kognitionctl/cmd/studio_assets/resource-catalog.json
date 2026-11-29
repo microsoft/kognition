@@ -10954,7 +10954,7 @@
                         "type": "object"
                       },
                       "limits": {
-                        "description": "Limits bounds the step. Every field is required and finite.",
+                        "description": "Limits bounds the step, including optional invalid-reply correction turns.",
                         "properties": {
                           "maxContentBytes": {
                             "description": "User-defined UTF-8 byte limit for each input, goal, handoff context and result.",
@@ -10969,6 +10969,11 @@
                           "maxDelegations": {
                             "maximum": 100,
                             "minimum": 1,
+                            "type": "integer"
+                          },
+                          "maxInvalidPayloadRetries": {
+                            "description": "Correction turns per task after an invalid completed reply. Omitted or zero disables correction.",
+                            "minimum": 0,
                             "type": "integer"
                           },
                           "maxMessages": {
@@ -11511,7 +11516,7 @@
                         "type": "object"
                       },
                       "limits": {
-                        "description": "Limits bounds the step. Every field is required and finite.",
+                        "description": "Limits bounds the step, including optional invalid-reply correction turns.",
                         "properties": {
                           "maxContentBytes": {
                             "description": "User-defined UTF-8 byte limit for each input, goal, handoff context and result.",
@@ -11529,6 +11534,12 @@
                             "format": "int32",
                             "maximum": 100,
                             "minimum": 1,
+                            "type": "integer"
+                          },
+                          "maxInvalidPayloadRetries": {
+                            "description": "Correction turns per task after an invalid completed reply. Omitted or zero disables correction.",
+                            "format": "int32",
+                            "minimum": 0,
                             "type": "integer"
                           },
                           "maxMessages": {

@@ -13,7 +13,7 @@ import (
 func TestWorkflowCollaborationGuidanceAndDescriptionRoundTrip(t *testing.T) {
 	in := &api.WorkflowCollaboration{
 		Guidance: "Ask the analyst first.",
-		Limits:   api.CollaborationLimits{MaxContentBytes: 131072},
+		Limits:   api.CollaborationLimits{MaxContentBytes: 131072, MaxInvalidPayloadRetries: 2},
 		Members: []api.CollaborationMember{
 			{Name: "writer", Description: "drafts the answer", AgentRef: api.AgentReference{Name: "agent-a"}},
 		},

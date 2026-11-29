@@ -57,10 +57,11 @@ type collabCounters struct {
 }
 
 type collabLimits struct {
-	MaxTurns        int32 `json:"maxTurns"`
-	MaxDelegations  int32 `json:"maxDelegations"`
-	MaxTokens       int64 `json:"maxTokens"`
-	MaxContentBytes int64 `json:"maxContentBytes"`
+	MaxTurns                 int32 `json:"maxTurns"`
+	MaxDelegations           int32 `json:"maxDelegations"`
+	MaxTokens                int64 `json:"maxTokens"`
+	MaxContentBytes          int64 `json:"maxContentBytes"`
+	MaxInvalidPayloadRetries int32 `json:"maxInvalidPayloadRetries"`
 }
 
 type collabMember struct {
@@ -84,27 +85,29 @@ type collabText struct {
 }
 
 type collabTask struct {
-	ID        string      `json:"id"`
-	ParentID  string      `json:"parentId,omitempty"`
-	Requester string      `json:"requester,omitempty"`
-	Recipient string      `json:"recipient"`
-	State     string      `json:"state"`
-	Turns     int32       `json:"turns"`
-	Final     bool        `json:"final,omitempty"`
-	Reason    string      `json:"reason,omitempty"`
-	Goal      collabText  `json:"goal"`
-	Result    *collabText `json:"result,omitempty"`
+	ID             string      `json:"id"`
+	ParentID       string      `json:"parentId,omitempty"`
+	Requester      string      `json:"requester,omitempty"`
+	Recipient      string      `json:"recipient"`
+	State          string      `json:"state"`
+	Turns          int32       `json:"turns"`
+	PayloadRetries int32       `json:"payloadRetries"`
+	Final          bool        `json:"final,omitempty"`
+	Reason         string      `json:"reason,omitempty"`
+	Goal           collabText  `json:"goal"`
+	Result         *collabText `json:"result,omitempty"`
 }
 
 type collabDispatch struct {
-	ID        string     `json:"id"`
-	Kind      string     `json:"kind"`
-	TaskID    string     `json:"taskId"`
-	Recipient string     `json:"recipient"`
-	Turn      int32      `json:"turn,omitempty"`
-	Status    string     `json:"status"`
-	Reason    string     `json:"reason,omitempty"`
-	Job       *collabJob `json:"job,omitempty"`
+	ID           string     `json:"id"`
+	Kind         string     `json:"kind"`
+	TaskID       string     `json:"taskId"`
+	Recipient    string     `json:"recipient"`
+	Turn         int32      `json:"turn,omitempty"`
+	Status       string     `json:"status"`
+	Reason       string     `json:"reason,omitempty"`
+	PayloadError string     `json:"payloadError,omitempty"`
+	Job          *collabJob `json:"job,omitempty"`
 }
 
 type collabJob struct {
@@ -271,7 +274,7 @@ func buildCollabStep(step collabRunStep, st collaboration.State, jobs map[string
 		Step: step.name, Attempt: step.attempt, Available: true,
 		Strategy: string(st.Strategy), Phase: string(st.Phase),
 		Counters: collabCounters{Turns: st.Counters.Turns, Messages: st.Counters.Messages, Delegations: st.Counters.Delegations, TokensUsed: st.Counters.TokensUsed},
-		Limits:   collabLimits{MaxTurns: spec.Limits.MaxTurns, MaxDelegations: spec.Limits.MaxDelegations, MaxTokens: spec.Limits.MaxTokens, MaxContentBytes: spec.Limits.MaxContentBytes},
+		Limits:   collabLimits{MaxTurns: spec.Limits.MaxTurns, MaxDelegations: spec.Limits.MaxDelegations, MaxTokens: spec.Limits.MaxTokens, MaxContentBytes: spec.Limits.MaxContentBytes, MaxInvalidPayloadRetries: spec.Limits.MaxInvalidPayloadRetries},
 		Members:  []collabMember{}, Tasks: []collabTask{}, Dispatches: []collabDispatch{},
 	}
 	if st.Outcome != nil {
@@ -290,7 +293,7 @@ func buildCollabStep(step collabRunStep, st collaboration.State, jobs map[string
 		}
 		task := collabTask{
 			ID: t.ID, ParentID: t.ParentID, Requester: t.Requester, Recipient: t.Recipient,
-			State: string(t.State), Turns: t.Turns, Final: t.Final, Reason: t.Reason, Goal: collabExcerpt(t.Goal.Text),
+			State: string(t.State), Turns: t.Turns, PayloadRetries: t.PayloadRetries, Final: t.Final, Reason: t.Reason, Goal: collabExcerpt(t.Goal.Text),
 		}
 		if t.Result != nil {
 			result := collabExcerpt(t.Result.Text)
@@ -301,7 +304,7 @@ func buildCollabStep(step collabRunStep, st collaboration.State, jobs map[string
 	for _, d := range st.Dispatches {
 		out.Dispatches = append(out.Dispatches, collabDispatch{
 			ID: d.ID, Kind: string(d.Kind), TaskID: d.TaskID, Recipient: d.Recipient, Turn: d.Turn,
-			Status: string(d.Status), Reason: d.Reason, Job: jobs[d.ID],
+			Status: string(d.Status), Reason: d.Reason, PayloadError: d.PayloadError, Job: jobs[d.ID],
 		})
 	}
 	for _, m := range spec.Members {

@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 
@@ -132,7 +133,8 @@ func completed(msg collaboration.Message, obs driver.Observation, task *a2a.Task
 		return obs
 	}
 	if err != nil {
-		obs.Status, obs.Failure = collaboration.ReportFailed, FailureInvalidPayload
+		obs.Status, obs.Failure = collaboration.ReportFailed, FailureInvalidPayload+": "+err.Error()
+		obs.InvalidPayload = true
 		return obs
 	}
 	if ops == nil {
@@ -141,6 +143,7 @@ func completed(msg collaboration.Message, obs driver.Observation, task *a2a.Task
 			obs.Status, obs.Failure = collaboration.ReportFailed, FailureNoResult
 			if errors.Is(err, collaboration.ErrInvalidPayload) {
 				obs.Failure = FailureInvalidPayload + ": " + err.Error()
+				obs.InvalidPayload = true
 			}
 			return obs
 		}
@@ -184,8 +187,11 @@ func artifacts(task *a2a.Task, maxContentBytes int64) (string, []collaboration.O
 					continue
 				}
 				decoded, err := collaboration.DecodeOperations(content, maxContentBytes)
-				if err != nil || ops != nil {
-					return "", nil, errors.New("invalid payload")
+				if err != nil {
+					return "", nil, err
+				}
+				if ops != nil {
+					return "", nil, fmt.Errorf("%w: multiple coordination payloads", collaboration.ErrInvalidPayload)
 				}
 				ops = decoded
 			case a2a.Data:
@@ -194,11 +200,14 @@ func artifacts(task *a2a.Task, maxContentBytes int64) (string, []collaboration.O
 				}
 				raw, err := json.Marshal(content.Value)
 				if err != nil {
-					return "", nil, err
+					return "", nil, fmt.Errorf("%w: encode data payload: %w", collaboration.ErrInvalidPayload, err)
 				}
 				decoded, err := collaboration.DecodeOperations(raw, maxContentBytes)
-				if err != nil || ops != nil {
-					return "", nil, errors.New("invalid payload")
+				if err != nil {
+					return "", nil, err
+				}
+				if ops != nil {
+					return "", nil, fmt.Errorf("%w: multiple coordination payloads", collaboration.ErrInvalidPayload)
 				}
 				ops = decoded
 			}

@@ -750,6 +750,27 @@ func TestObserveInterpretsReplies(t *testing.T) {
 	}
 }
 
+func TestObserveMalformedCoordinationPreservesCorrectionDiagnostic(t *testing.T) {
+	f := newFixture(t)
+	tr := f.transport()
+	msg := startMessage("d1")
+	ctx := context.Background()
+	if err := tr.Admit(ctx, msg); err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.Send(ctx, msg); err != nil {
+		t.Fatal(err)
+	}
+	f.client.task = completedTask(`{"schemaVersion":"kognition.collaboration/v1","operations":[{"kind":"complete","result":"findings"}]}</final>`)
+	f.client.task.Artifacts[0].Metadata = map[string]any{collaboration.UsageMetadataKey: map[string]any{"totalTokens": float64(321)}}
+	obs, err := tr.Observe(ctx, msg)
+	if err != nil || obs.Status != collaboration.ReportFailed || !obs.InvalidPayload ||
+		len(obs.Operations) != 0 || !strings.Contains(obs.Failure, "trailing data") ||
+		!obs.TokensKnown || obs.TokensUsed != 321 {
+		t.Fatalf("external malformed reply lost its diagnostic or reported usage: %+v %v", obs, err)
+	}
+}
+
 func TestObserveUsesConfiguredContentLimit(t *testing.T) {
 	f := newFixture(t)
 	tr := f.transport()

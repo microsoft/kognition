@@ -48,6 +48,9 @@ type TurnReport struct {
 	Failure     string
 	TokensUsed  int64
 	TokensKnown bool
+	// InvalidPayload is set by the trusted transport for an unusable completed
+	// reply, not for execution, authorization or uncertain-contact failures.
+	InvalidPayload bool
 }
 
 // CommitDispatch records that the dispatch won the final admission fence, so
@@ -306,6 +309,9 @@ func (e *Engine) schedule(st *State) {
 		switch {
 		case t.State == TaskPending:
 			kind = DispatchStart
+			if t.RetryOf != "" {
+				kind = DispatchContinue
+			}
 		case e.ready(st, t):
 			kind = DispatchContinue
 		default:
@@ -361,15 +367,27 @@ func (e *Engine) dispatchTurn(st *State, ti int, kind DispatchKind) {
 	}
 	d := Dispatch{Kind: kind, TaskID: t.ID, Recipient: t.Recipient, Epoch: t.Epoch, Allowance: allow, Status: DispatchIntended}
 	d.Allowed = e.allowedOperations(st, t) // frozen so the dispatch content never changes after intent
-	switch kind {
-	case DispatchStart:
+	switch {
+	case t.RetryOf != "":
+		previous, ok := st.dispatch(t.RetryOf)
+		if !ok {
+			e.failStep(st, ti, ReasonNoProgress)
+			return
+		}
+		// Reuse the rejected turn's released inputs, including already delivered
+		// child results; an ordinary continuation would omit those results.
+		d.Inputs = append([]string(nil), previous.Inputs...)
+		d.Note, d.PayloadError = previous.Note, previous.Reason
+		t.RetryOf = ""
+		t.PayloadRetries++
+	case kind == DispatchStart:
 		d.Inputs = append([]string(nil), t.Inputs...)
 		for _, id := range t.Inputs {
 			if in, ok := st.Task(id); ok && in.Result != nil {
 				t.Lineage = unionOrigins(t.Lineage, in.Result.Origins)
 			}
 		}
-	case DispatchContinue:
+	case kind == DispatchContinue:
 		for _, id := range t.Children {
 			if !contains(t.Delivered, id) {
 				d.Inputs = append(d.Inputs, id)
@@ -549,6 +567,9 @@ func (e *Engine) applyReport(st *State, r TurnReport) error {
 	default:
 		return fmt.Errorf("%w: report status", ErrInvalidEvent)
 	}
+	if r.InvalidPayload && r.Status != ReportFailed {
+		return fmt.Errorf("%w: invalid payload must be a failed report", ErrInvalidEvent)
+	}
 	live := t.State == TaskRunning || t.State == TaskUncertain
 	if !live && !(t.CancelRequest && r.Status != ReportCompleted) {
 		return fmt.Errorf("%w: task is not awaiting a report", ErrStaleTurn)
@@ -565,10 +586,21 @@ func (e *Engine) applyReport(st *State, r TurnReport) error {
 			return fmt.Errorf("%w: report for an uncontacted dispatch", ErrInvalidEvent)
 		}
 		e.settleDispatch(st, d, r.TokensUsed, r.TokensKnown)
+		if r.Status == ReportFailed {
+			d.Reason = truncate(r.Failure)
+		}
 		st.Counters.Messages++
 	}
 	switch r.Status {
 	case ReportFailed:
+		if r.InvalidPayload && st.Phase == PhaseRunning && !t.CancelRequest && e.def.Limits.MaxInvalidPayloadRetries > 0 {
+			if t.PayloadRetries < e.def.Limits.MaxInvalidPayloadRetries {
+				t.State, t.RetryOf = TaskPending, dispatchID(t.ID, t.Turns)
+				return nil
+			}
+			e.settleTask(st, ti, TaskFailed, ReasonPayloadRetryLimit+": "+r.Failure, nil)
+			return nil
+		}
 		e.settleTask(st, ti, TaskFailed, "MemberFailed: "+r.Failure, nil)
 		return nil
 	case ReportCancelled:
@@ -999,6 +1031,7 @@ type Message struct {
 	Goal              Content
 	Results           []ChildResult
 	Note              string
+	PayloadError      string
 	Transfer          *Transfer
 	Origins           []string
 	Allowance         int64
@@ -1019,7 +1052,7 @@ func (e *Engine) Message(st State, dispatch string) (Message, error) {
 	}
 	m := Message{
 		DispatchID: d.ID, Kind: d.Kind, TaskID: d.TaskID, Recipient: d.Recipient, Requester: t.Requester,
-		Turn: d.Turn, Epoch: d.Epoch, Note: d.Note, Allowance: d.Allowance, MaxContentBytes: e.def.Limits.MaxContentBytes,
+		Turn: d.Turn, Epoch: d.Epoch, Note: d.Note, PayloadError: d.PayloadError, Allowance: d.Allowance, MaxContentBytes: e.def.Limits.MaxContentBytes,
 	}
 	switch d.Kind {
 	case DispatchStart, DispatchContinue:

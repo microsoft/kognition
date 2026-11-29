@@ -246,6 +246,126 @@ func TestObserveJobUsesConfiguredContentLimit(t *testing.T) {
 	}
 }
 
+func TestSupervisorCorrectsMalformedDelegationBeforeReviewerDispatch(t *testing.T) {
+	ctx := context.Background()
+	input := "write a scientific paper on llms for solving unproven mathematical problems"
+	c := &api.WorkflowCollaboration{
+		Strategy: api.CollaborationStrategySupervisor, Protocol: api.CollaborationProtocolA2A,
+		Supervisor:          &api.CollaborationSupervisor{Coordinator: "writer"},
+		AllowedInteractions: []api.CollaborationInteraction{{From: "writer", To: "analyst"}, {From: "writer", To: "reviewer"}},
+		Limits: api.CollaborationLimits{
+			MaxTurns: 8, MaxMessages: 32, MaxDelegations: 4, MaxDelegationDepth: 1,
+			MaxParallelTasks: 2, MaxTokens: 32768, MaxContentBytes: 131072, MaxInvalidPayloadRetries: 2,
+		},
+	}
+	for _, name := range []string{"writer", "analyst", "reviewer"} {
+		c.Members = append(c.Members, api.CollaborationMember{Name: name, AgentRef: api.AgentReference{Name: name}})
+	}
+	run := testRun()
+	run.Spec = c
+	store := newFakeStore()
+	tr, err := New(Config{Store: store, Run: run})
+	if err != nil {
+		t.Fatal(err)
+	}
+	def, err := collaboration.NewDefinition(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := collaboration.New(def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger := driver.NewMemoryLedger()
+	d, err := driver.New(engine, ledger, tr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Begin(ctx, input); err != nil {
+		t.Fatal(err)
+	}
+	payload := func(id, member, goal string) string {
+		raw, err := collaboration.EncodeOperations([]collaboration.Operation{
+			{Kind: collaboration.OpDelegate, OperationID: id, To: member, Goal: goal},
+		}, c.Limits.MaxContentBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	writerTurns, reviewerJobs := 0, 0
+	const final = "Scientific article: LLMs can support conjecture exploration; proof requires verification."
+	for pass := 0; pass < 12; pass++ {
+		st, finished, err := d.Step(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if finished {
+			if st.Phase != collaboration.PhaseSucceeded || st.Result().Text != final ||
+				st.Counters.Turns != 6 || st.Counters.Messages != 12 || st.Counters.Delegations != 2 ||
+				st.Counters.TokensUsed != 4846 || st.Counters.TokensReserved != 0 ||
+				writerTurns != 4 || reviewerJobs != 1 || st.Tasks[0].PayloadRetries != 1 {
+				t.Fatalf("Supervisor correction did not preserve participation, output or accounting: %+v", st)
+			}
+			for _, task := range st.Tasks {
+				if task.State != collaboration.TaskSucceeded {
+					t.Fatalf("required member did not succeed: %+v", task)
+				}
+			}
+			if !strings.Contains(st.Dispatches[2].Reason, "trailing data") || !strings.Contains(st.Dispatches[3].PayloadError, "trailing data") {
+				t.Fatalf("rejected dispatch and correction lost diagnostics: %+v", st.Dispatches)
+			}
+			return
+		}
+		for _, raw := range store.jobs {
+			var job api.AgentJob
+			if err := json.Unmarshal(raw, &job); err != nil {
+				t.Fatal(err)
+			}
+			if job.Status.Phase == api.PhaseReady {
+				continue
+			}
+			status := api.AgentJobStatus{Phase: api.PhaseReady, TokenUsage: &api.TokenUsage{}}
+			switch job.Spec.AgentRef.Name {
+			case "writer":
+				writerTurns++
+				switch writerTurns {
+				case 1:
+					status.Output, status.TokenUsage.TotalTokens = payload("facts", "analyst", "Gather findings."), 532
+				case 2:
+					status.Output, status.TokenUsage.TotalTokens = payload("review1", "reviewer", "Review analyst-findings."), 1891
+					status.Output += "</final>"
+				case 3:
+					if reviewerJobs != 0 || !strings.Contains(job.Spec.Input, "analyst-findings") ||
+						!strings.Contains(job.Spec.Input, input) || !strings.Contains(job.Spec.Input, "trailing data") ||
+						!strings.Contains(job.Spec.Input, "No operation from that reply was applied") {
+						t.Fatalf("rejected delegation was executed or correction lost its context: %s", job.Spec.Input)
+					}
+					status.Output, status.TokenUsage.TotalTokens = payload("review1", "reviewer", "Review analyst-findings."), 300
+				case 4:
+					if reviewerJobs != 1 || !strings.Contains(job.Spec.Input, "reviewer-findings") {
+						t.Fatal("writer finalized before reviewer result was released")
+					}
+					status.Output, status.TokenUsage.TotalTokens = final, 500
+				default:
+					t.Fatal("unexpected writer correction")
+				}
+			case "analyst":
+				status.Output, status.TokenUsage.TotalTokens = "analyst-findings", 1223
+			case "reviewer":
+				reviewerJobs++
+				if writerTurns != 3 || !strings.Contains(job.Spec.Input, "analyst-findings") {
+					t.Fatal("reviewer dispatched before corrected delegation")
+				}
+				status.Output, status.TokenUsage.TotalTokens = "reviewer-findings", 400
+			default:
+				t.Fatalf("unexpected member: %+v", job.Spec.AgentRef)
+			}
+			store.setStatus(t, run.Namespace, job.ObjectMeta.Name, status)
+		}
+	}
+	t.Fatal("Supervisor did not settle within its configured budgets")
+}
 func TestCancelDeletesTargetJob(t *testing.T) {
 	st := newFakeStore()
 	tr := newTransport(t, st, nil)

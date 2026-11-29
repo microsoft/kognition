@@ -17,13 +17,14 @@ func workflowCollaborationToK8s(in *api.WorkflowCollaboration) *k8s.WorkflowColl
 		Protocol: k8s.CollaborationProtocol(in.Protocol),
 		Guidance: in.Guidance,
 		Limits: k8s.CollaborationLimits{
-			MaxTurns:           in.Limits.MaxTurns,
-			MaxMessages:        in.Limits.MaxMessages,
-			MaxDelegations:     in.Limits.MaxDelegations,
-			MaxDelegationDepth: in.Limits.MaxDelegationDepth,
-			MaxParallelTasks:   in.Limits.MaxParallelTasks,
-			MaxTokens:          in.Limits.MaxTokens,
-			MaxContentBytes:    in.Limits.MaxContentBytes,
+			MaxTurns:                 in.Limits.MaxTurns,
+			MaxMessages:              in.Limits.MaxMessages,
+			MaxDelegations:           in.Limits.MaxDelegations,
+			MaxDelegationDepth:       in.Limits.MaxDelegationDepth,
+			MaxParallelTasks:         in.Limits.MaxParallelTasks,
+			MaxTokens:                in.Limits.MaxTokens,
+			MaxContentBytes:          in.Limits.MaxContentBytes,
+			MaxInvalidPayloadRetries: in.Limits.MaxInvalidPayloadRetries,
 		},
 	}
 	if in.Members != nil {
@@ -80,13 +81,14 @@ func workflowCollaborationFromK8s(in *k8s.WorkflowCollaboration) *api.WorkflowCo
 		Protocol: api.CollaborationProtocol(in.Protocol),
 		Guidance: in.Guidance,
 		Limits: api.CollaborationLimits{
-			MaxTurns:           in.Limits.MaxTurns,
-			MaxMessages:        in.Limits.MaxMessages,
-			MaxDelegations:     in.Limits.MaxDelegations,
-			MaxDelegationDepth: in.Limits.MaxDelegationDepth,
-			MaxParallelTasks:   in.Limits.MaxParallelTasks,
-			MaxTokens:          in.Limits.MaxTokens,
-			MaxContentBytes:    in.Limits.MaxContentBytes,
+			MaxTurns:                 in.Limits.MaxTurns,
+			MaxMessages:              in.Limits.MaxMessages,
+			MaxDelegations:           in.Limits.MaxDelegations,
+			MaxDelegationDepth:       in.Limits.MaxDelegationDepth,
+			MaxParallelTasks:         in.Limits.MaxParallelTasks,
+			MaxTokens:                in.Limits.MaxTokens,
+			MaxContentBytes:          in.Limits.MaxContentBytes,
+			MaxInvalidPayloadRetries: in.Limits.MaxInvalidPayloadRetries,
 		},
 	}
 	if in.Members != nil {

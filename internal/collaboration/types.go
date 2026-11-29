@@ -36,20 +36,21 @@ const (
 
 // Failure and stop reasons recorded in the ledger.
 const (
-	ReasonTurnLimit        = "TurnLimitExceeded"
-	ReasonMessageLimit     = "MessageLimitExceeded"
-	ReasonDelegationLimit  = "DelegationLimitExceeded"
-	ReasonDepthLimit       = "DelegationDepthExceeded"
-	ReasonTokenBudget      = "TokenBudgetExhausted"
-	ReasonRequiredTask     = "RequiredTaskFailed"
-	ReasonInvalidProposal  = "InvalidProposal"
-	ReasonDispatchRefused  = "DispatchRefused"
-	ReasonPeerQuiescence   = "PeerQuiescence"
-	ReasonNoProgress       = "NoProgress"
-	ReasonStateTooLarge    = "StateTooLarge"
-	ReasonCancelled        = "Cancelled"
-	ReasonDeadlineExceeded = "DeadlineExceeded"
-	ReasonHandoffLimit     = "HandoffLimitExceeded"
+	ReasonTurnLimit         = "TurnLimitExceeded"
+	ReasonMessageLimit      = "MessageLimitExceeded"
+	ReasonDelegationLimit   = "DelegationLimitExceeded"
+	ReasonDepthLimit        = "DelegationDepthExceeded"
+	ReasonTokenBudget       = "TokenBudgetExhausted"
+	ReasonRequiredTask      = "RequiredTaskFailed"
+	ReasonInvalidProposal   = "InvalidProposal"
+	ReasonDispatchRefused   = "DispatchRefused"
+	ReasonPeerQuiescence    = "PeerQuiescence"
+	ReasonNoProgress        = "NoProgress"
+	ReasonStateTooLarge     = "StateTooLarge"
+	ReasonCancelled         = "Cancelled"
+	ReasonDeadlineExceeded  = "DeadlineExceeded"
+	ReasonHandoffLimit      = "HandoffLimitExceeded"
+	ReasonPayloadRetryLimit = "InvalidPayloadRetriesExhausted"
 )
 
 var (
@@ -143,8 +144,10 @@ type Task struct {
 	// Lineage is the union of origins released to this task.
 	Lineage []string `json:"lineage,omitempty"`
 
-	TransferID    string `json:"transferId,omitempty"`
-	CancelRequest bool   `json:"cancelRequested,omitempty"`
+	TransferID     string `json:"transferId,omitempty"`
+	CancelRequest  bool   `json:"cancelRequested,omitempty"`
+	PayloadRetries int32  `json:"payloadRetries,omitempty"`
+	RetryOf        string `json:"retryOf,omitempty"`
 }
 
 // DispatchKind classifies a dispatch intent.
@@ -179,19 +182,20 @@ const (
 // Dispatch is a persisted intent to contact a member. The intent is recorded
 // before any contact so that recovery resolves the same operation.
 type Dispatch struct {
-	ID         string          `json:"id"`
-	Kind       DispatchKind    `json:"kind"`
-	TaskID     string          `json:"taskId"`
-	Recipient  string          `json:"recipient"`
-	Turn       int32           `json:"turn,omitempty"`
-	Epoch      uint64          `json:"epoch"`
-	TransferID string          `json:"transferId,omitempty"`
-	Inputs     []string        `json:"inputs,omitempty"` // child task IDs whose results are released
-	Note       string          `json:"note,omitempty"`
-	Allowance  int64           `json:"allowance,omitempty"`
-	Allowed    []OperationKind `json:"allowed,omitempty"` // operations the recipient was offered at intent time
-	Status     DispatchStatus  `json:"status"`
-	Reason     string          `json:"reason,omitempty"`
+	ID           string          `json:"id"`
+	Kind         DispatchKind    `json:"kind"`
+	TaskID       string          `json:"taskId"`
+	Recipient    string          `json:"recipient"`
+	Turn         int32           `json:"turn,omitempty"`
+	Epoch        uint64          `json:"epoch"`
+	TransferID   string          `json:"transferId,omitempty"`
+	Inputs       []string        `json:"inputs,omitempty"` // child task IDs whose results are released
+	Note         string          `json:"note,omitempty"`
+	Allowance    int64           `json:"allowance,omitempty"`
+	Allowed      []OperationKind `json:"allowed,omitempty"` // operations the recipient was offered at intent time
+	Status       DispatchStatus  `json:"status"`
+	Reason       string          `json:"reason,omitempty"`
+	PayloadError string          `json:"payloadError,omitempty"`
 }
 
 // TransferStatus is the state of a handoff transfer.
