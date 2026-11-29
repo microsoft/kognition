@@ -14,6 +14,8 @@
 // rbac.authorization.k8s.io objects generated from it.
 package accesscatalog
 
+import "slices"
+
 // APIGroup is the API group of every Kognition resource.
 const APIGroup = "kognition.dev"
 
@@ -306,7 +308,33 @@ func shippedRoles() []Role {
 	}
 }
 
-// Default returns the shipped catalog.
+// Default returns the shipped catalog. The caller owns it: every slice is a copy, so
+// editing one grant cannot change another role, the package defaults or a later call.
 func Default() Catalog {
-	return Catalog{Kinds: shippedKinds(), Roles: shippedRoles()}
+	return Catalog{Kinds: shippedKinds(), Roles: cloneRoles(shippedRoles())}
+}
+
+func cloneRoles(roles []Role) []Role {
+	out := make([]Role, len(roles))
+	for i, role := range roles {
+		role.Grants = cloneGrants(role.Grants)
+		out[i] = role
+	}
+	return out
+}
+
+func cloneGrants(grants []Grant) []Grant {
+	if grants == nil {
+		return nil
+	}
+	out := make([]Grant, len(grants))
+	for i, grant := range grants {
+		grant.Classes = slices.Clone(grant.Classes)
+		grant.Kinds = slices.Clone(grant.Kinds)
+		grant.Verbs = slices.Clone(grant.Verbs)
+		grant.Resources = slices.Clone(grant.Resources)
+		grant.ResourceNames = slices.Clone(grant.ResourceNames)
+		out[i] = grant
+	}
+	return out
 }
