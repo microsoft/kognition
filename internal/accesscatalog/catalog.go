@@ -14,6 +14,8 @@
 // rbac.authorization.k8s.io objects generated from it.
 package accesscatalog
 
+import "slices"
+
 // APIGroup is the API group of every Kognition resource.
 const APIGroup = "kognition.dev"
 
@@ -187,13 +189,15 @@ func shippedKinds() []Kind {
 	}
 }
 
-// shippedRoleNames is every human role, in catalog order. kognition-access-admin
-// may bind exactly these ClusterRoles and no others.
-var shippedRoleNames = []string{
+// namespaceRoleNames are the roles bound per namespace. kognition-access-admin may
+// bind exactly these ClusterRoles. It must not bind the cluster-bound roles: a
+// RoleBinding to one still grants its namespaced rules, which would let a
+// namespace administrator delegate platform-owned rights.
+var namespaceRoleNames = []string{
 	"kognition-viewer", "kognition-run-viewer", "kognition-data-reader", "kognition-builder",
 	"kognition-curator", "kognition-consumer", "kognition-operator", "kognition-approver",
 	"kognition-autonomy-reviewer", "kognition-policy-admin", "kognition-grant-admin",
-	"kognition-access-admin", "kognition-auditor", "kognition-class-viewer", "kognition-platform-admin",
+	"kognition-access-admin", "kognition-auditor",
 }
 
 func shippedRoles() []Role {
@@ -277,7 +281,7 @@ func shippedRoles() []Role {
 			Grants: []Grant{
 				{APIGroup: rbacAPIGroup, Resources: []string{"roles", "rolebindings"}, Verbs: verbsRead},
 				{APIGroup: rbacAPIGroup, Resources: []string{"rolebindings"}, Verbs: []string{"create", "update", "patch", "delete"}},
-				{APIGroup: rbacAPIGroup, Resources: []string{"clusterroles"}, Verbs: []string{"bind"}, ResourceNames: shippedRoleNames},
+				{APIGroup: rbacAPIGroup, Resources: []string{"clusterroles"}, Verbs: []string{"bind"}, ResourceNames: namespaceRoleNames},
 			},
 		},
 		{
@@ -304,7 +308,33 @@ func shippedRoles() []Role {
 	}
 }
 
-// Default returns the shipped catalog.
+// Default returns the shipped catalog. The caller owns it: every slice is a copy, so
+// editing one grant cannot change another role, the package defaults or a later call.
 func Default() Catalog {
-	return Catalog{Kinds: shippedKinds(), Roles: shippedRoles()}
+	return Catalog{Kinds: shippedKinds(), Roles: cloneRoles(shippedRoles())}
+}
+
+func cloneRoles(roles []Role) []Role {
+	out := make([]Role, len(roles))
+	for i, role := range roles {
+		role.Grants = cloneGrants(role.Grants)
+		out[i] = role
+	}
+	return out
+}
+
+func cloneGrants(grants []Grant) []Grant {
+	if grants == nil {
+		return nil
+	}
+	out := make([]Grant, len(grants))
+	for i, grant := range grants {
+		grant.Classes = slices.Clone(grant.Classes)
+		grant.Kinds = slices.Clone(grant.Kinds)
+		grant.Verbs = slices.Clone(grant.Verbs)
+		grant.Resources = slices.Clone(grant.Resources)
+		grant.ResourceNames = slices.Clone(grant.ResourceNames)
+		out[i] = grant
+	}
+	return out
 }
