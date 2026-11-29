@@ -170,7 +170,16 @@ func (c Catalog) PolicyRules(roleName string) ([]rbacv1.PolicyRule, error) {
 		if a.Resources[0] != b.Resources[0] {
 			return a.Resources[0] < b.Resources[0]
 		}
-		return strings.Join(a.Verbs, ",") < strings.Join(b.Verbs, ",")
+		if av, bv := strings.Join(a.Verbs, ","), strings.Join(b.Verbs, ","); av != bv {
+			return av < bv
+		}
+		// Rules that match on the group, first resource and verbs still differ in
+		// their other resources or resourceNames; break the tie on both so the order
+		// never depends on map iteration.
+		if ar, br := strings.Join(a.Resources, ","), strings.Join(b.Resources, ","); ar != br {
+			return ar < br
+		}
+		return strings.Join(a.ResourceNames, ",") < strings.Join(b.ResourceNames, ",")
 	})
 	return rules, nil
 }
