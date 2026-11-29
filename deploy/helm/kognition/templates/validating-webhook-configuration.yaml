@@ -71,6 +71,11 @@ webhooks:
           - knowledgebaseindexschedules
           - solutions
           - agentservices
+          - toolgrants
+          - modelgrants
+          - memorygrants
+          - externalagentgrants
+          - crossnamespacegrants
         scope: Namespaced
       - apiGroups: ["kognition.dev"]
         apiVersions: ["v1alpha1"]

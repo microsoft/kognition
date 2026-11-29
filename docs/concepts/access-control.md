@@ -109,6 +109,7 @@ RBAC verbs for them and asks the cluster whether the caller holds the verb.
 | Reconcile a runtime approval | `runtimeapprovals/reconcile`, verb `reconcile` | By the reconciliation endpoint |
 | Decide an autonomy review | `autonomyreviews/status`, verbs `update` and `patch` | At admission, and the recorded decider must be the caller |
 | Vote on a workflow approval gate | `approvaldecisions`, verb `create` | At admission, and the recorded approver must be the caller |
+| Delegate a grant | the target's resource (`tools`, `models`, `memoryclaims`, `externalagents`, `agentroles`, or the shared kind), verb `grant`, optionally by name | At admission, for every grant kind and for any update that delegates something new |
 
 Kubernetes does not create endpoints for these verbs. A Kognition component
 exposes the operation and performs the check, so `kubectl` alone cannot
@@ -190,9 +191,23 @@ Read these before you depend on the roles.
   `SecretRef` objects. A `SecretRef` describes how a credential is reached, so
   reading one can reveal where a credential lives. No shipped role grants
   access to `secrets`.
-- **Grants are not constrained yet.** A holder of `kognition-grant-admin` can
-  create a grant for any capability. Limiting what a grant administrator can
-  delegate is an open decision.
+- **Grants are checked, with limits.** Admission asks whether you hold the
+  `grant` verb on what a grant names before it accepts a `ToolGrant`,
+  `ModelGrant`, `MemoryGrant`, `ExternalAgentGrant`, `AgentRole`,
+  `AgentRoleBinding` or `CrossNamespaceGrant`. Without it, any role that could
+  write a grant could delegate anything in its namespace. `kognition-grant-admin`
+  holds `grant` in its namespace on the authored definitions and knowledge
+  (`config` and `knowledge`), `Memory`, `ExternalAgent` and `AgentRole`. It does
+  not hold it on `SecretRef`, so it cannot create an `AgentRole` over one. A
+  `CrossNamespaceGrant` must live in the namespace named by `spec.from`. A
+  wildcard name or `to: "*"` needs `grant` cluster-wide, which no shipped role
+  holds; write a `ClusterRole` and bind it with a `ClusterRoleBinding` for the few
+  people who may do that. The rules of an `AgentRole` are agent runtime verbs, so
+  the check covers the kinds a rule names, not its verbs. Scope `grant` to named
+  objects with `resourceNames`. The check does not stop a trusted holder of
+  `grant` from granting to the wrong agent, and it runs on creation and on updates
+  that delegate something new, never on delete. A wildcard `verbs` rule in your own
+  role would also hold `grant`, `use`, `invoke` and `approve`; list verbs.
 - **Admission must fail closed.** The submission checks run in a webhook, so
   `webhook.failurePolicy` must be `Fail`, which is the default. The chart refuses
   `Ignore` unless you also set `webhook.allowFailOpen` to `true`, which is not
@@ -229,7 +244,7 @@ Access shows what each role grants. `read` is `get`, `list` and `watch`. `manage
 | `kognition-approver` | RoleBinding | Approve or reject runtime approvals and vote on workflow approval gates. | `RuntimeApproval`: read; `ApprovalDecision`: get, list, watch, create; `RuntimeApproval/decision`: approve, reject |
 | `kognition-autonomy-reviewer` | RoleBinding | Decide autonomy reviews. | `AutonomyReview`, `TrustProfile`: read; `AutonomyReview/status`: update, patch |
 | `kognition-policy-admin` | RoleBinding | Manage policy, quota, limit and trust configuration. | `governance`: manage |
-| `kognition-grant-admin` | RoleBinding | Manage grants, agent roles and secret references. | `grant`, `credential`: manage |
+| `kognition-grant-admin` | RoleBinding | Manage grants, agent roles and secret references, and delegate the definitions they share. | `grant`, `credential`: manage; `config`, `knowledge`, `Memory`, `ExternalAgent`, `AgentRole`: grant |
 | `kognition-access-admin` | RoleBinding | Bind the Kognition roles to users, groups and service accounts in a namespace. | `rbac.authorization.k8s.io roles`, `rbac.authorization.k8s.io rolebindings`: read; `rbac.authorization.k8s.io rolebindings`: create, update, patch, delete; `rbac.authorization.k8s.io clusterroles`: bind (limited to 13 named resources) |
 | `kognition-auditor` | RoleBinding | Read all namespaced resources except stored memory content. | `config`, `knowledge`, `submit`, `runtime`, `grant`, `governance`, `decision`, `platform`, `system`: read |
 | `kognition-class-viewer` | ClusterRoleBinding | Read the cluster-scoped classes that definitions refer to. | `class`: read |

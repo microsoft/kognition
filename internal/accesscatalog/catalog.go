@@ -14,6 +14,8 @@
 // rbac.authorization.k8s.io objects generated from it.
 package accesscatalog
 
+import "strings"
+
 // APIGroup is the API group of every Kognition resource.
 const APIGroup = "kognition.dev"
 
@@ -108,6 +110,31 @@ var (
 	verbsRead  = []string{"get", "list", "watch"}
 	verbsWrite = []string{"get", "list", "watch", "create", "update", "patch", "delete"}
 )
+
+// VerbGrant is the custom verb that admission checks, with the requesting user's
+// identity, before it accepts a grant. It mirrors the Kubernetes bind verb.
+const VerbGrant = "grant"
+
+// LookupKind finds a shipped kind by its kind name or plural resource name, in any
+// case. It refuses anything it cannot name exactly.
+func LookupKind(input string) (Kind, bool) {
+	name := strings.ToLower(strings.TrimSpace(input))
+	if name == "" || strings.ContainsAny(name, "/.* \t") {
+		return Kind{}, false
+	}
+	for _, kind := range Default().Kinds {
+		if strings.ToLower(kind.Name) == name || kind.Resource == name {
+			return kind, true
+		}
+	}
+	return Kind{}, false
+}
+
+// ResolveResource maps a kind or plural resource name to the plural resource name.
+func ResolveResource(input string) (string, bool) {
+	kind, ok := LookupKind(input)
+	return kind.Resource, ok
+}
 
 func namespaced(name, resource string, class Class) Kind {
 	return Kind{Name: name, Resource: resource, Scope: ScopeNamespaced, Class: class}
@@ -270,8 +297,14 @@ func shippedRoles() []Role {
 		},
 		{
 			Name: "kognition-grant-admin", Binding: BindingNamespace,
-			Summary: "Manage grants, agent roles and secret references.",
-			Grants:  []Grant{{Classes: []Class{ClassGrant, ClassCredential}, Verbs: verbsWrite}},
+			Summary: "Manage grants, agent roles and secret references, and delegate the definitions they share.",
+			Grants: []Grant{
+				{Classes: []Class{ClassGrant, ClassCredential}, Verbs: verbsWrite},
+				// grant is checked by admission before a grant is accepted. It is held per
+				// namespace; a wildcard or cross-namespace share needs a ClusterRole that an
+				// operator writes.
+				{Classes: []Class{ClassConfig, ClassKnowledge}, Kinds: []string{"Memory", "ExternalAgent", "AgentRole"}, Verbs: []string{VerbGrant}},
+			},
 		},
 		{
 			Name: "kognition-access-admin", Binding: BindingNamespace,

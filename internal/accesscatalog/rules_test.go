@@ -21,7 +21,7 @@ var (
 	// requestVerbs is every verb the matrix probes, including verbs no role may hold.
 	requestVerbs = []string{
 		"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection",
-		"use", "invoke", "approve", "reject", "reconcile", "bind", "escalate", "impersonate",
+		"use", "invoke", "approve", "reject", "reconcile", "grant", "bind", "escalate", "impersonate",
 	}
 	requestSubresources = []string{"", "status", "decision", "reconcile"}
 
@@ -67,6 +67,14 @@ func namespacedKindsOf(classes ...Class) []string {
 	return kinds
 }
 
+// grantableKinds are the kinds a grant can delegate: the authored definitions and
+// knowledge a grant shares, plus the kinds the grant checks name explicitly.
+func grantableKinds() []string {
+	kinds := append(namespacedKindsOf(ClassConfig, ClassKnowledge), "Memory", "ExternalAgent", "AgentRole")
+	sort.Strings(kinds)
+	return kinds
+}
+
 // expectedRoles is plan section 6 encoded independently of the catalog.
 func expectedRoles() []expectedRole {
 	runViewer := []expectedGrant{{kinds: namespacedKindsOf(ClassSubmit, ClassRuntime, ClassDecision), verbs: readVerbs}}
@@ -106,6 +114,7 @@ func expectedRoles() []expectedRole {
 		}},
 		{name: "kognition-grant-admin", binding: BindingNamespace, grants: []expectedGrant{
 			{kinds: namespacedKindsOf(ClassGrant, ClassCredential), verbs: writeVerbs},
+			{kinds: grantableKinds(), verbs: []string{"grant"}},
 		}},
 		{name: "kognition-access-admin", binding: BindingNamespace},
 		{name: "kognition-auditor", binding: BindingNamespace, grants: []expectedGrant{

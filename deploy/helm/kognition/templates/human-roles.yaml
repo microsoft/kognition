@@ -321,6 +321,32 @@ rules:
   - apiGroups:
     - kognition.dev
     resources:
+    - agentautoscalers
+    - agentroles
+    - agents
+    - agentservices
+    - evaluationdatasets
+    - evaluations
+    - externalagents
+    - intentgateways
+    - knowledgebaseclaims
+    - knowledgebaseindexruns
+    - knowledgebaseindexschedules
+    - knowledgebases
+    - memories
+    - memoryclaims
+    - modelautoscalers
+    - modelinvocationprofiles
+    - models
+    - prompts
+    - solutions
+    - tools
+    - workflows
+    verbs:
+    - grant
+  - apiGroups:
+    - kognition.dev
+    resources:
     - agentrolebindings
     - agentroles
     - crossnamespacegrants

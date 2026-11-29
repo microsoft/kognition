@@ -150,7 +150,7 @@ means the kinds in section 5.
 | `kognition-approver` | RoleBinding | R on `runtimeapprovals`; R and `create` on `approvaldecisions`; verbs `approve`, `reject` on `runtimeapprovals/decision` |
 | `kognition-autonomy-reviewer` | RoleBinding | R on `autonomyreviews`, `trustprofiles`; `update`, `patch` on `autonomyreviews/status` |
 | `kognition-policy-admin` | RoleBinding | W on `governance` |
-| `kognition-grant-admin` | RoleBinding | W on `grant` and `credential` |
+| `kognition-grant-admin` | RoleBinding | W on `grant` and `credential`; verb `grant` on `config`, `knowledge`, `memories`, `externalagents` and `agentroles` (T-0452) |
 | `kognition-access-admin` | RoleBinding | R on `roles`, `rolebindings`; W on `rolebindings`; verb `bind` on `clusterroles` limited by `resourceNames` to the namespace-bound `kognition-*` roles (not `kognition-class-viewer` or `kognition-platform-admin`). **A privileged namespace-level delegator**: see the rules below |
 | `kognition-auditor` | RoleBinding | R on every namespaced class except `data` and `credential` (`config`, `knowledge`, `submit`, `runtime`, `grant`, `governance`, `decision`, `platform`, `system`) |
 | `kognition-class-viewer` | **ClusterRoleBinding** | R on `class` |
@@ -251,6 +251,7 @@ subjects:
 | Reconcile a runtime approval | resource `runtimeapprovals/reconcile`, verb `reconcile` | reconciliation endpoint |
 | Vote on a workflow approval gate | resource `approvaldecisions`, verb `create`; `spec.approver` = requesting user | admission |
 | Decide an autonomy review | resource `autonomyreviews/status`, verbs `update`, `patch`; `decidedBy` = requesting user | admission |
+| Delegate a grant | resource of the target (`tools`, `models`, `memoryclaims`, `externalagents`, `agentroles`, or the shared kind), verb `grant`, name = target; cluster-wide (no namespace) for a wildcard name or `to: "*"`; `AgentRole` needs it on every kind its rules name | admission, for `ToolGrant`, `ModelGrant`, `MemoryGrant`, `ExternalAgentGrant`, `CrossNamespaceGrant`, `AgentRole`, `AgentRoleBinding` (T-0452). `spec.from` must equal the grant's namespace. Not checked on delete |
 
 These verbs are not endpoints that Kubernetes creates for a CRD. A CRD supports
 only the `status` and `scale` subresources. The checks work because Kognition asks
@@ -277,7 +278,7 @@ by that path; closing this is the purpose of the later aggregated action API.
 
 | Risk | Treatment |
 | --- | --- |
-| Builder grants itself access | Grants and `SecretRef` are only in `kognition-grant-admin`; the builder role excludes them. Constraining what a grant-admin may delegate is open (ADR-0031 OD-2). |
+| Builder grants itself access | Grants and `SecretRef` are only in `kognition-grant-admin`; the builder role excludes them. Admission requires the `grant` verb on what a grant names (T-0452, OD-2 option C), so a role that can write grants still cannot delegate what it may not grant. |
 | Self-approval: a person holds consumer and approver and approves their own run | RBAC cannot express this. The workflow-executor approval records its initiator and the decision is refused when the decider is the initiator. Approvals raised by an agent runtime and `ApprovalDecision` gate votes record no durable submitter, so they stay a residual: bind the two roles to different subjects. See the [review record](./separation-of-duties-review.md). |
 | Confused deputy: a controller creates resources from a user-authored object (`Solution`, `MemoryClaim`, `KnowledgeBaseIndexSchedule`, `AgentAutoscaler`, workflow collaboration) | Classify each controller-mediated path. Bounded controller-owned provisioning that follows from an object the author may create is allowed (a builder's `MemoryClaim` makes the reconciler create a `MemoryVolume`, which no human role may create). A user-selected definition or delegated capability must not exceed what the author could select. Reviewed: one escalation found and fixed, `Solution` target execution (T-0469, admission now authorizes the requesting user); the rest are bounded or accepted by design. See the [review record](./separation-of-duties-review.md). |
 | Job submission launders authority: a consumer with `create` on `agentjobs` authors an Agent through `spec.agentSpec` or runs any Agent through `spec.agentRef` | Admission authorizes the requesting user with `invoke` on the named Agent and `create` on `agents` for an inline spec, fail closed; the controller's own service account, which creates jobs for Solutions, Workflows and Evaluations after their own checks, is the only exemption (T-0470, G9). |

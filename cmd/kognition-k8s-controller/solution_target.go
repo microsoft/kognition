@@ -29,6 +29,7 @@ func submissionAuthorizationHooks(config *rest.Config, st store.Store) ([]admiss
 		admission.NewSolutionTargetAuthorizer(reviewer, st, solutionTargetExemptUsernamesFromEnv()...),
 		admission.NewAgentJobAuthorizer(reviewer, controllerUsernamesFromEnv()...),
 		admission.NewAgentServiceRepointAuthorizer(reviewer, st),
+		admission.NewGrantAuthorizer(reviewer, controllerUsernamesFromEnv()...),
 		admission.NewWorkflowRunAuthorizer(reviewer, controllerUsernamesFromEnv()...),
 	}, nil
 }
