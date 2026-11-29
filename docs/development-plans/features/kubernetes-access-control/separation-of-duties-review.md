@@ -149,8 +149,12 @@ API server. For a RoleBinding to a role outside the allowlist, access-admin cann
 create it, cannot add itself to it by patching, and cannot restore it; it can delete
 it, and cannot delete in another namespace. So the exposure is revocation and
 availability of bindings in its own namespace, not escalation. The plan documents it
-as namespace-wide revocation authority. T-0471 tracks an optional admission policy
-that denies deleting chart-owned bindings.
+as namespace-wide revocation authority. T-0471 adds an optional, default-off admission
+policy (`rbac.humanRoles.protectPlatformBindings`) that denies updating or deleting a
+RoleBinding labeled `kognition.dev/platform-binding=true` unless the caller is in an
+operator-listed set; it is a `ValidatingAdmissionPolicy`, so it needs no webhook.
+It guards update as well as delete (an edit is also revocation), never create, and
+removing the label does not escape it because the policy reads the previous object.
 
 ### T-0467 Authorization of every WorkflowRun creation
 

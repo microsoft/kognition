@@ -68,6 +68,18 @@ rbac:
     # install them from one release per cluster. The template is generated from
     # internal/accesscatalog; do not edit it by hand.
     enabled: true
+    # -- Optional hardening for kognition-access-admin, which can delete any
+    # RoleBinding in its namespace. When enabled (Kubernetes 1.30+), a
+    # ValidatingAdmissionPolicy denies updating or deleting a RoleBinding that
+    # carries the label kognition.dev/platform-binding=true unless the caller is in
+    # allowedGroups or is allowedUsers. system:masters and the Kubernetes namespace
+    # and garbage-collection controllers are always allowed. Add the group or user
+    # that runs your Helm or GitOps deployments, or it cannot update labeled
+    # bindings. Off by default; label the bindings you want protected.
+    protectPlatformBindings:
+      enabled: false
+      allowedGroups: []
+      allowedUsers: []
 
 # -- Security hardening for control-plane workloads (apiserver,
 # controller-manager, k8s-controller, memory-service). Their images are

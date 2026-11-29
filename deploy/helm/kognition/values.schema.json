@@ -55,6 +55,23 @@
           "properties": {
             "enabled": {
               "type": "boolean"
+            },
+            "protectPlatformBindings": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "allowedGroups": {
+                  "type": "array",
+                  "items": { "type": "string", "minLength": 1 }
+                },
+                "allowedUsers": {
+                  "type": "array",
+                  "items": { "type": "string", "minLength": 1 }
+                }
+              },
+              "additionalProperties": false
             }
           },
           "additionalProperties": false

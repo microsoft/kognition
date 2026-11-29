@@ -195,6 +195,15 @@ Read these before you depend on the roles.
   cluster-bound roles. It can delete any `RoleBinding` in its namespace, not
   only the ones it created, because Kubernetes does not restrict deletion by
   role reference. Treat it as a namespace administrator for Kognition access.
+  To protect the bindings your platform relies on, label them
+  `kognition.dev/platform-binding=true` and set
+  `rbac.humanRoles.protectPlatformBindings.enabled=true` (Kubernetes 1.30 or
+  later, off by default). A `ValidatingAdmissionPolicy` then denies updating or
+  deleting a labeled `RoleBinding` unless the caller is in `allowedGroups` or is
+  `allowedUsers`; `system:masters` and the Kubernetes namespace and
+  garbage-collection controllers are always allowed. Add the identity that runs
+  your Helm or GitOps deployments, or it cannot update labeled bindings. Creating
+  a binding is never blocked, and unlabeled bindings keep the behavior above.
 - **The `credential` class.** `kognition-grant-admin` manages grants and
   `SecretRef` objects. A `SecretRef` describes how a credential is reached, so
   reading one can reveal where a credential lives. No shipped role grants
