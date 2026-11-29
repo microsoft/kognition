@@ -3560,7 +3560,7 @@ US-0109/US-0108.
 | 1 | US-0114 Access catalog and classification | None | P1 |
 | 2 | US-0115 Chart-shipped human roles | US-0114 | P1 |
 | 3 | US-0116 Authorization proven on a real API server | US-0115 | P1 |
-| 4 | US-0117 Separation-of-duties hardening | T-0446 (T-0452 also needs OD-2) | P1 (T-0452 blocked) |
+| 4 | US-0117 Separation-of-duties hardening | T-0446 | P1 (done) |
 | 5 | US-0118 Documentation | US-0115, US-0116 | P1 |
 | 6 | US-0119 Access check and denial experience | US-0116 | P2 (T-0458 P3) |
 | 7 | US-0120 Kind end-to-end qualification | US-0115 | P2 |
@@ -3690,7 +3690,7 @@ endpoints, non-CRD audit evidence) are stated, not hidden.
 |---|---|---|
 | T-0456 | **Done.** Added `kognitionctl auth can-i <verb> <kind>[/<name>] [--subresource s] [-n namespace]` and `kognitionctl auth list [-n namespace]` for Kubernetes mode, backed by the new `internal/accesscheck` package (`SelfSubjectAccessReview`, `SelfSubjectRulesReview`, filtered to `kognition.dev`). `can-i` prints yes or no and exits 1 for no; `list` flags wildcard rules and incomplete reviews and notes that cluster-scoped kinds are not covered; standalone mode returns a clear unsupported message. Output is advisory. Written test-first. Traces: FR-0415. | US-0119 |
 | T-0457 | **Done.** Corrected scope: the active chat path creates an `AgentInstance` and polls it (it does not list Pods, port-forward or read Secrets; see plan section 3). Forbidden failures on reading the Agent, creating the AgentInstance and reading it back now produce a message naming the missing permission, why chat needs it, the documented limitation (ADR-0031 OD-1) and the matching `auth can-i` command, keep the original error for `errors.Is`, and fail fast instead of polling for five minutes. No credential is read or printed. Written test-first. Traces: FR-0415, FR-0416. | US-0119 |
-| T-0458 | P3. Add an advisory access endpoint to local Studio and use it to disable controls the caller cannot use, with an explanation; every action still fails server-side when forged. Traces: FR-0415. | US-0119 |
+| T-0458 | P3, **not started.** Add an advisory access endpoint to local Studio and use it to disable controls the caller cannot use, with an explanation; every action still fails server-side when forged. The server part (an endpoint over `internal/accesscheck.Rules`) is straightforward; the control changes live in the 315 KB `studio_assets/app.js` and are verified by the Playwright suite in `studio_assets/browser.test.js`, which is not installed in the local environment and is not run by the CI workflows reviewed. Start it where that suite runs so TC-0405 can be proved. Traces: FR-0415. | US-0119 |
 
 | ID | Test | Traces |
 |---|---|---|
@@ -3871,18 +3871,19 @@ only T-0458 with Studio work, which is the lowest priority and waits.
 | Rank | Priority | Work | Readiness and dependencies | Completion evidence |
 |---|---|---|---|---|
 | 1 | P1 | US-0114: T-0440..T-0442 | Done in the first implementation PR of the stack. Design is [ADR-0031](docs/adr/0031-kubernetes-human-access-control.md) and the [plan](docs/development-plans/features/kubernetes-access-control/plan.md). | TC-0388..TC-0390 pass; every kind classified. The CI drift check that runs `tools/access-catalog --check` is T-0445 and starts once the template exists (US-0115). |
-| 2 | P1 | US-0115: T-0443, T-0445 | Done in the second implementation PR; T-0444 (opt-in aggregation) remains. OD-3 (install default) is implemented as the proposed default (enabled) and still needs maintainer confirmation. **Release gate:** the consumer role's `agentjobs` permission is unsafe until T-0470 (rank 4) lands, so ranks 2 to 4 are released together (see the EPIC release gate). | TC-0391, TC-0392 pass in the Go chart tests; the regression suite and the CI drift step pass. |
+| 2 | P1 | US-0115: T-0443, T-0444, T-0445 (all done) | OD-3 (install default) is implemented as the proposed default (enabled) and still needs maintainer confirmation. **Release gate:** the consumer role's `agentjobs` permission is unsafe until T-0470 (rank 4) lands, so ranks 2 to 4 are released together (see the EPIC release gate). | TC-0391, TC-0392, TC-0393 pass in the Go chart tests; the regression suite and the CI drift step pass. |
 | 3 | P1 | US-0116: T-0446..T-0449 | Done in the third implementation PR except the forged-identity admission proof, which moves to the kind tier (T-0459). The envtest API server enforces RBAC. | TC-0394, TC-0396, TC-0397 pass and TC-0395 passes except the forgery part, in the `integration` tier against Kubernetes 1.30.x. |
-| 4 | P1 | US-0117: T-0450, T-0451, T-0467, T-0469, T-0470, T-0472, T-0473 (all done) | T-0471 is optional (P3). T-0452 and T-0468 are blocked on the OD-2 and OD-1 decisions (see the ADR review section). | TC-0398 (partial, residual recorded), TC-0399, TC-0414, TC-0416, TC-0417, TC-0419 and TC-0420 pass; the review record lists accepted residuals. |
+| 4 | P1 | US-0117: T-0450, T-0451, T-0452, T-0467, T-0469, T-0470, T-0471, T-0472, T-0473, T-0474 (all done) | OD-2 option C and the T-0474 and T-0471 choices were approved by the maintainer in the implementation session; ADR-0031 records them and stays Proposed until the platform and security owners confirm. | TC-0398 (partial, residual recorded), TC-0399, TC-0400, TC-0414, TC-0416, TC-0417, TC-0418, TC-0419, TC-0420 and TC-0421 pass; the review record lists accepted residuals. |
 | 5 | P1 | US-0118: T-0453..T-0455 (done) | After ranks 2 and 3, so documentation states only verified behavior. Website build and link check need Node 24 and run in CI. | TC-0401 passes; TC-0402 passes locally for the page set and awaits CI for the build and link check. |
-| 6 | P2 | US-0119: T-0456, T-0457 (done) | T-0458 (Studio advisory) remains at P3. | TC-0403, TC-0404 pass. |
+| 6 | P2 | US-0119: T-0456, T-0457 (done) | T-0458 (Studio advisory) remains at P3: it needs the Studio browser test harness (Playwright, not installed locally and not run by the CI workflows reviewed), so it is not started rather than shipped unverified. | TC-0403, TC-0404 pass. |
 | 7 | P2 | US-0120: T-0459, T-0460 | After rank 2; needs the kind tier. | TC-0406..TC-0408 pass with a retained evidence record. |
-| 8 | P3 | T-0444 aggregation; T-0458 Studio advisory | After their stories' P1/P2 tasks. | TC-0393; TC-0405. |
-| Blocked | P1 | T-0452 and TC-0400 | OD-2 grant anti-escalation needs a maintainer decision. | TC-0400. |
+| 8 | P3 | T-0458 Studio advisory | After the Studio browser harness is available. | TC-0405. |
+| Done | P1 | T-0468 (chat, OD-1 option C) and TC-0415 | Admission `invoke` check plus the opt-in `kognition-chat` role; namespace-wide result visibility accepted. Per-caller isolation stays with US-0121. | TC-0415 passes (interim). |
 | Not approved | — | US-0121..US-0123 | Each needs an ADR, approval and security review after stack 1. Not scheduled. | — |
 
-**Decisions needed from the maintainer:** OD-1..OD-5 in ADR-0031. Only OD-2 and
-OD-3 gate stack 1; the others gate the unapproved stories.
+**Decisions needed from the maintainer:** OD-3 confirmation and OD-4, OD-5 in
+ADR-0031. OD-1 and OD-2 were decided as recorded in the ADR decision record; the
+owners are asked to confirm them.
 
 **Stacked pull requests:** one per story, each based on the previous branch, so
 each review is bounded and the stack can merge in order. Documentation and

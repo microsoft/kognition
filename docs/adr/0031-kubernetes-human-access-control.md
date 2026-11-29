@@ -108,7 +108,9 @@ Roles. Kognition must fit that model without owning it.
 OD-1 and OD-2 sit on privileged delegation boundaries, so they are worked through
 below with options, a recommendation, and the exact decision the owners are asked
 to make. Both are recommendations for platform and security-owner review. Nothing
-here is accepted until they approve it.
+here is accepted until they approve it. **Update:** the maintainer decided both in the
+implementation session; see the [decision record](#how-to-proceed), which the owners
+are asked to confirm.
 
 ### Proposal for OD-2: constraining who may create a grant
 
@@ -304,31 +306,49 @@ Propagate it (T-0473).
 
 ### How to proceed
 
-Work that does not depend on the owners can start now. The two decisions unblock the
-rest.
+The implementation followed this table. The decisions below were made by the
+maintainer in the implementation session and are recorded here; the platform and
+security owners are asked to confirm them before the ADR moves to Accepted.
 
 | Step | Depends on | Status |
 | --- | --- | --- |
-| T-0472 fail-closed webhook `failurePolicy`, T-0473 propagate `uid` | Nothing | Ready |
-| T-0467 authorize every `WorkflowRun` creation | Nothing | Ready |
-| US-0118 documentation, US-0119 access-check command, US-0120 kind end-to-end | Nothing (the documents state only verified behavior) | Ready |
+| T-0472 fail-closed webhook `failurePolicy`, T-0473 propagate `uid` | Nothing | Done |
+| T-0467 authorize every `WorkflowRun` creation | Nothing | Done |
+| US-0118 documentation, US-0119 access-check command, US-0120 kind end-to-end | Nothing (the documents state only verified behavior) | US-0118 and US-0119 done; US-0120 open |
 | OD-3 install default, confirm with the maintainer | Maintainer | Open, implemented as proposed |
-| OD-2 decision, then T-0452 | Platform and security owners | Blocked |
-| OD-1 decision, then T-0468 (or US-0121) | Platform and security owners | Blocked |
-| Mechanism decision (webhook or policy) for T-0452 and T-0468 | Platform owners | Open, default webhook |
+| OD-2 decision, then T-0452 | Platform and security owners | Decided (option C), T-0452 done |
+| OD-1 decision, then T-0468 (or US-0121) | Platform and security owners | Decided (option C), T-0468 done; US-0121 remains the long-term answer |
+| Mechanism decision (webhook or policy) for T-0452 and T-0468 | Platform owners | Webhook chain, as recommended |
 
-**Decisions requested from the owners, in one place.**
+**Decision record.**
 
-1. OD-2: approve option C, the `grant` verb, shipped `kognition-grant-admin` holding
-   it namespace-wide, cluster-wide verb for wildcard shares, and the
-   hold-the-permissions rule for `AgentRole`.
-2. OD-2 sub-decision: keep `to: "*"` and `name: "*"` in `CrossNamespaceGrant`, or
-   deprecate them in favor of explicit lists as `ReferenceGrant` does.
-3. OD-1: accept namespace-wide visibility of chat output and tool-call detail for
-   `kognition-chat` holders, choose option E, or require D first.
-4. Admission mechanism for T-0452 and T-0468: webhook chain (default) or
-   `ValidatingAdmissionPolicy`, and the Kubernetes floor if policies are chosen.
-5. `failurePolicy`: reject `Ignore` for the validating webhook.
+1. OD-2: option C. Admission requires the `grant` verb on what a grant names, the
+   shipped `kognition-grant-admin` holds it per namespace on `config`, `knowledge`,
+   `Memory`, `ExternalAgent` and `AgentRole` (so it keeps working), and a wildcard
+   name or `to: "*"` needs it cluster-wide, which no shipped role holds.
+   **Refinement:** an `AgentRole` needs `grant` on every kind its rules name, not on
+   the rule verbs. The verbs are agent runtime verbs (`get`, `invoke`, `read`), not
+   Kubernetes verbs, so requiring the author to hold them would force the shipped
+   role to hold runtime verbs. `spec.from` must equal the grant's namespace.
+2. OD-2 sub-decision: `to: "*"` and `name: "*"` are kept and require the
+   cluster-wide verb.
+3. OD-1: option C. Admission requires `invoke` on the Agent for the person who
+   creates an `AgentInstance`, and the separate opt-in `kognition-chat` role holds
+   `create` and `get`. Namespace-wide visibility of chat results is accepted and
+   documented; option D (US-0121) stays the long-term answer for per-caller
+   isolation.
+4. Admission mechanism: the webhook chain. The AgentService repoint check (T-0474)
+   needs to read `Solution` objects, which a policy cannot.
+5. `failurePolicy: Ignore` is rejected unless explicitly opted out (T-0472).
+6. T-0474: re-authorize at the moment of the repoint, using the requester's
+   `invoke` on the new Agent, instead of making `agentRef` immutable.
+7. T-0471: ships, default off, as a `ValidatingAdmissionPolicy`.
+
+**Decisions still requested from the owners.**
+
+1. Confirm the decision record above.
+2. OD-4 (hosted Studio identity) and OD-5 (auditor evidence outside CRDs) remain
+   open and gate US-0122 and US-0123, which are not scheduled.
 
 [rbac]: https://kubernetes.io/docs/reference/access-authn-authz/rbac/#privilege-escalation-prevention-and-bootstrapping
 [refgrant]: https://gateway-api.sigs.k8s.io/reference/api-types/referencegrant/
