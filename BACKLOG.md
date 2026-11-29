@@ -3602,14 +3602,14 @@ endpoints, non-CRD audit evidence) are stated, not hidden.
 | ID | Task | US |
 |---|---|---|
 | T-0443 | Add the generated `deploy/helm/kognition/templates/human-roles.yaml`, rendered only in `mode: kubernetes` and when `rbac.humanRoles.enabled` is true (default true under OD-3, pending maintainer confirmation), with the `kognition.dev/access-role` label, no bindings and no aggregation labels. Add values, `values.schema.json` entries and chart documentation. Traces: FR-0412. | US-0115 |
-| T-0444 | Add the opt-in `rbac.humanRoles.aggregateToBuiltIn` (default none) that adds `rbac.authorization.k8s.io/aggregate-to-view`, `-edit` or `-admin` labels to a documented subset of roles; reject unknown targets in the schema. Lowest priority in the story. Traces: FR-0412. | US-0115 |
+| T-0444 | **Done.** Opt-in `rbac.humanRoles.aggregateToBuiltIn` (default empty) adds `rbac.authorization.k8s.io/aggregate-to-view` to `kognition-viewer` and `aggregate-to-edit` to `kognition-builder` and `kognition-curator`, behind a value guard that the catalog generator renders from each role's `AggregateTo`. **Refinement:** the schema accepts only `view` and `edit`, not `admin`, because the built-in `edit` already flows into `admin`; duplicates and unknown targets are rejected. Written test-first. Traces: FR-0412. | US-0115 |
 | T-0445 | Add Helm unit tests in `deploy/helm/kognition/tests`, matching assertions in `helm-regression-tests.ps1` and a CI step that runs `tools/access-catalog --check`. Traces: FR-0412, FR-0411. | US-0115 |
 
 | ID | Test | Traces |
 |---|---|---|
 | TC-0391 | **Passing:** Kubernetes mode renders the 15 expected ClusterRoles with names and labels; standalone mode renders none; `rbac.humanRoles.enabled=false` renders none; no RoleBinding or ClusterRoleBinding references a human role in any mode; no aggregation labels by default. | FR-0412 |
 | TC-0392 | **Passing:** Every resource in a rendered role belongs to an installed CRD (or the RBAC resources used by `kognition-access-admin`); that role's `bind` is limited to exactly the namespace-bound `kognition-*` role names; rendered output equals generator output. | FR-0412, FR-0411, MVP-3 |
-| TC-0393 | **Pending:** Aggregation is off by default; each allowed target adds exactly the documented labels; an unknown target fails schema validation; no aggregated built-in role gains `secrets` or wildcard access. | FR-0412 |
+| TC-0393 | **Passing:** Aggregation is off by default and with an empty list; each allowed target adds exactly the documented labels (`view`: viewer; `edit`: builder and curator; both); the generated template guards every label and renders one only for roles the catalog marks; an unknown target, `admin`, a duplicate and a non-list fail schema validation; no aggregating role holds `secrets`, a wildcard or a delegation, decision or escalation verb; disabled roles render nothing. Verifying the effective rules of the built-in roles needs a controller-manager and belongs to the kind tier (T-0459). | FR-0412 |
 
 #### US-0116 - Authorization Proven on a Real API Server - IN PROGRESS (forged-identity admission proof moves to the kind tier, T-0459)
 

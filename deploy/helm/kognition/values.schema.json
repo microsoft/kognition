@@ -56,6 +56,11 @@
             "enabled": {
               "type": "boolean"
             },
+            "aggregateToBuiltIn": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "type": "string", "enum": ["view", "edit"] }
+            },
             "protectPlatformBindings": {
               "type": "object",
               "properties": {

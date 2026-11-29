@@ -31,8 +31,17 @@ page depends on a particular provider.
 
 With `rbac.humanRoles.enabled` set to `true` (the default) in Kubernetes mode,
 the chart installs the ClusterRoles in the [role reference](#role-reference).
-They are inert. The chart creates no bindings and does not add the roles to the
-built-in `view`, `edit` or `admin` roles.
+They are inert by default. The chart creates no bindings and does not add the
+roles to the built-in `view`, `edit` or `admin` roles.
+
+To opt in, set `rbac.humanRoles.aggregateToBuiltIn` to `["view"]`, `["edit"]` or
+both. `view` joins `kognition-viewer` into the built-in `view`, and `edit` joins
+`kognition-builder` and `kognition-curator` into the built-in `edit` (and so
+`admin`, which includes `edit`). Everyone who already holds those built-in roles
+gains the access, so review who holds them first. The aggregated roles hold no
+`secrets`, no wildcards and none of the delegation or decision verbs, and
+`kognition-viewer` still cannot read `SecretRef` objects. `admin` is not a target
+of its own.
 
 ```bash
 kubectl get clusterroles -l kognition.dev/access-role
