@@ -241,8 +241,7 @@ func TestRealRequestsAreAuthorizedAsTheReviewsSay(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/%s/%s %s in %q", cred, r.role, r.verb, r.kind, r.namespace), func(t *testing.T) {
 				ctx := testContext(t)
 				resource := p.dyn.Resource(schema.GroupVersionResource{Group: crd.Group, Version: "v1alpha1", Resource: crd.Resource})
-				var err error
-				err = retryThroughWebhookOutage(func() error {
+				err := retryThroughWebhookOutage(func() error {
 					var callErr error
 					switch {
 					case r.verb == "list" && r.namespace == "":

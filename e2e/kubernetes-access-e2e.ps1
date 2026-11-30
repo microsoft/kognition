@@ -290,7 +290,7 @@ try {
 catch { $failure = $_ }
 finally {
     $server = $null
-    try { $server = (Invoke-Native kubectl @('version', '-o', 'json')) -join "`n" | ConvertFrom-Json } catch { $server = $null }
+    try { $server = (& kubectl version -o json 2>$null) -join "`n" | ConvertFrom-Json } catch { $server = $null }
     if ($failure -and $FullChart) {
         # Keep what is needed to diagnose a failed install or webhook.
         try { (& kubectl get pods --all-namespaces -o wide 2>&1) | Set-Content -LiteralPath (Join-Path $EvidenceDirectory 'pods-at-failure.txt') } catch { Write-Host "could not record pods: $_" }
