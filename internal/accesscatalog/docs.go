@@ -26,7 +26,7 @@ var classSummaries = map[Class]string{
 	ClassRuntime:    "Execution records that controllers own, which can contain prompts and results.",
 	ClassData:       "Stored memory content.",
 	ClassGrant:      "Delegation of capability. A grant lets one workload use another resource.",
-	ClassCredential: "Credential bindings. Reading a secret reference can reveal how a credential is reached.",
+	ClassCredential: "Credential bindings. With the `internal` backend a secret reference carries the credential value itself, so reading one discloses the credential; other backends reveal where it is held.",
 	ClassGovernance: "Policy, quota, limit and trust configuration that bounds what agents may do.",
 	ClassDecision:   "Human decisions and their records, such as approvals and autonomy reviews.",
 	ClassPlatform:   "Platform-owned resources in a namespace, such as workspaces and external agents.",

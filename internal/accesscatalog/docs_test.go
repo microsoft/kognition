@@ -87,6 +87,20 @@ func TestReferenceMarkdownStatesTheSensitiveAccess(t *testing.T) {
 	}
 }
 
+// With the `internal` backend the credential value lives in an annotation of the
+// SecretRef itself, so reading one discloses the credential, not just its location.
+func TestCredentialClassIsDescribedAsDisclosingTheCredentialItself(t *testing.T) {
+	description := classSummaries[ClassCredential]
+	for _, want := range []string{"internal", "value"} {
+		if !strings.Contains(description, want) {
+			t.Errorf("the credential class description must warn that an internal-backend SecretRef carries the credential value (missing %q): %s", want, description)
+		}
+	}
+	if strings.Contains(description, "can reveal how a credential is reached") {
+		t.Errorf("the credential class must not be described as metadata-only: %s", description)
+	}
+}
+
 func TestReferenceMarkdownNamesTheBindingKindOfEachRole(t *testing.T) {
 	out := string(Default().RenderReferenceMarkdown())
 	rows := roleRows(out)

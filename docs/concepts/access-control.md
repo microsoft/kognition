@@ -121,10 +121,13 @@ RBAC verbs for them and asks the cluster whether the caller holds the verb.
 | Vote on a workflow approval gate | `approvaldecisions`, verb `create` | At admission, and the recorded approver must be the caller |
 | Delegate a grant | the target's resource (`tools`, `models`, `memoryclaims`, `externalagents`, `agentroles`, or the shared kind), verb `grant`, optionally by name | At admission, for every grant kind and for any update that delegates something new |
 
-Kubernetes does not create endpoints for these verbs. A Kognition component
-exposes the operation and performs the check, so `kubectl` alone cannot
-perform them. The submission checks run in the Kognition validating webhook,
-which authorizes the person who made the request with a
+Kubernetes does not create endpoints for custom verbs, so the rows differ in how
+you use them. Submissions (`WorkflowRun`, `AgentJob`, `Solution`, a chat `AgentInstance`), grants, autonomy
+review decisions and workflow approval votes are ordinary Kubernetes writes, so
+`kubectl` works and the Kognition validating webhook checks them at admission.
+Deciding or reconciling a runtime approval is different: the webhook refuses a
+direct status write, so it goes through the Kognition decision endpoint, which
+performs the check. The webhook authorizes the person who made the request with a
 `SubjectAccessReview`. The controller's own service account is exempt, as is the
 intent gateway for `Solution` targets, because they act after those checks.
 
@@ -174,8 +177,9 @@ checks that it can.
   durable submitter. For these, bind the consumer and approver roles to
   different subjects.
 - An `AgentJob` or a `Solution` cannot run something the requester could not run
-  directly. Admission authorizes the requester, so a controller does not become
-  a path around RBAC.
+  directly. Admission authorizes the requester, including when someone repoints
+  an `AgentService` that a `Solution` targets, so a controller does not become a
+  path around RBAC.
 - A `WorkflowRun` needs `use` on the workflow named by the requester.
 
 ## Limitations
@@ -214,9 +218,11 @@ Read these before you depend on the roles.
   your Helm or GitOps deployments, or it cannot update labeled bindings. Creating
   a binding is never blocked, and unlabeled bindings keep the behavior above.
 - **The `credential` class.** `kognition-grant-admin` manages grants and
-  `SecretRef` objects. A `SecretRef` describes how a credential is reached, so
-  reading one can reveal where a credential lives. No shipped role grants
-  access to `secrets`.
+  `SecretRef` objects. With the `internal` backend, a `SecretRef` carries the
+  credential value in its `kognition.dev/internal-secret-data` annotation, so
+  reading one discloses the credential itself. Other backends reveal only where
+  the credential is held. Treat `get`, `list` and `watch` on `secretrefs` as
+  access to the credential. No shipped role grants access to `secrets`.
 - **Grants are checked, with limits.** Admission asks whether you hold the
   `grant` verb on what a grant names before it accepts a `ToolGrant`,
   `ModelGrant`, `MemoryGrant`, `ExternalAgentGrant`, `AgentRole`,
@@ -287,7 +293,7 @@ Access shows what each role grants. `read` is `get`, `list` and `watch`. `manage
 | `runtime` | Execution records that controllers own, which can contain prompts and results. | `AgentInstance`, `Memory`, `MemoryVolume`, `ToolInvocationRun` |
 | `data` | Stored memory content. | `MemoryRecord` |
 | `grant` | Delegation of capability. A grant lets one workload use another resource. | `AgentRole`, `AgentRoleBinding`, `CrossNamespaceGrant`, `ExternalAgentGrant`, `MemoryGrant`, `ModelGrant`, `ToolGrant` |
-| `credential` | Credential bindings. Reading a secret reference can reveal how a credential is reached. | `SecretRef` |
+| `credential` | Credential bindings. With the `internal` backend a secret reference carries the credential value itself, so reading one discloses the credential; other backends reveal where it is held. | `SecretRef` |
 | `governance` | Policy, quota, limit and trust configuration that bounds what agents may do. | `AgentCommunicationPolicy`, `AgentPolicy`, `CognitiveAdmissionPolicy`, `CognitiveLimitRange`, `CognitiveQuota`, `TrustProfile` |
 | `decision` | Human decisions and their records, such as approvals and autonomy reviews. | `ApprovalDecision`, `AutonomyReview`, `RuntimeApproval` |
 | `platform` | Platform-owned resources in a namespace, such as workspaces and external agents. | `ExternalAgent`, `Workspace` |
