@@ -90,8 +90,13 @@ func TestRunCheckFailsWhenTheFileIsMissing(t *testing.T) {
 		t.Fatalf("exit %d, want 1 for a missing file", code)
 	}
 	stderr.Reset()
-	if code := run([]string{"--check", "--out", filepath.Join(t.TempDir(), "absent.yaml"), "--docs", filepath.Join(t.TempDir(), "absent.md")}, &stdout, &stderr); code != 1 {
-		t.Fatalf("exit %d, want 1 for a missing docs page", code)
+	validTemplate := filepath.Join(t.TempDir(), "human-roles.yaml")
+	if err := os.WriteFile(validTemplate, expectedTemplate(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missingDocs := filepath.Join(t.TempDir(), "absent.md")
+	if code := run([]string{"--check", "--out", validTemplate, "--docs", missingDocs}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "absent.md") {
+		t.Fatalf("exit %d, stderr %q; want 1 and a message naming the absent docs page", code, stderr.String())
 	}
 }
 
