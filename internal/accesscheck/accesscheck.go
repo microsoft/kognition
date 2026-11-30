@@ -101,6 +101,23 @@ type RuleSet struct {
 	EvaluationError string `json:"evaluationError,omitempty"`
 }
 
+// listable reports whether a rule row belongs in a namespace's list. A RoleBinding
+// to a ClusterRole puts the ClusterRole's rules into the review, but RBAC never
+// applies them to a cluster-scoped request, so cluster-scoped kinds (and their
+// subresources) are left out. A rule that reaches us only through a wildcard group
+// also names other groups' resources (pods, secrets), so it keeps only "*" and
+// resources the catalog knows; an explicit kognition.dev rule keeps resources the
+// CLI has not learned yet.
+func listable(resource string, explicitGroup bool) bool {
+	base, _, _ := strings.Cut(resource, "/")
+	for _, kind := range accesscatalog.Default().Kinds {
+		if kind.Resource == base {
+			return kind.Scope != accesscatalog.ScopeCluster
+		}
+	}
+	return explicitGroup || base == "*"
+}
+
 // Rules returns the caller's rules in a namespace, limited to the kognition.dev
 // group (and wildcard rules that cover it). The review does not describe
 // cluster-scoped kinds; use CanI for those.
@@ -123,10 +140,11 @@ func Rules(ctx context.Context, authz authorizationv1client.AuthorizationV1Inter
 	}
 	merged := map[key]*accumulator{}
 	for _, rule := range review.Status.ResourceRules {
-		covers, groupWildcard := false, false
+		covers, groupWildcard, explicitGroup := false, false, false
 		for _, group := range rule.APIGroups {
 			covers = covers || group == accesscatalog.APIGroup || group == "*"
 			groupWildcard = groupWildcard || group == "*"
+			explicitGroup = explicitGroup || group == accesscatalog.APIGroup
 		}
 		if !covers {
 			continue
@@ -134,6 +152,9 @@ func Rules(ctx context.Context, authz authorizationv1client.AuthorizationV1Inter
 		names := append([]string(nil), rule.ResourceNames...)
 		sort.Strings(names)
 		for _, resource := range rule.Resources {
+			if !listable(resource, explicitGroup) {
+				continue
+			}
 			k := key{resource: resource, names: strings.Join(names, ",")}
 			entry := merged[k]
 			if entry == nil {
