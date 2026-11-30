@@ -4,8 +4,6 @@
 package main
 
 import (
-	"errors"
-	"fmt"
 	"io"
 	"os"
 
@@ -17,12 +15,5 @@ func main() {
 }
 
 func run(execute func() error, stderr io.Writer) int {
-	if err := execute(); err != nil {
-		// A denied `auth can-i` has already printed its answer.
-		if !errors.Is(err, cmd.ErrAccessDenied) {
-			_, _ = fmt.Fprintln(stderr, err)
-		}
-		return 1
-	}
-	return 0
+	return cmd.ExitCode(execute(), stderr)
 }
