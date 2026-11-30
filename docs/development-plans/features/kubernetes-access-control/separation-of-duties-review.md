@@ -157,10 +157,29 @@ Operator impact: a subject that creates runs needs `use` on the Workflow as well
 `create` on `workflowruns`. The shipped consumer role holds both; a custom role that
 held only `create` stops working, which is the intended boundary.
 
+**A started run's reference is immutable (found by review of #60).** The
+`WorkflowRunReconciler` snapshots the Workflow into `status.snapshotSpec` on first
+execution and runs the snapshot from then on, whatever `spec.workflowRef` says.
+Reviewing a *changed* reference would therefore check a Workflow that is not the one
+executing: an updater who may use Workflow A, but not B, could repoint (or clear) the
+reference of a run executing B's snapshot, change its input and pass the check. The
+hook now rejects any change to `spec.workflowRef`, including clearing it, once either
+the stored or the submitted object carries a snapshot. The rule applies to every
+identity, the exempt controller account included, and is decided before any review.
+Input and parameter changes on a started run keep the reference, so they are reviewed
+against the Workflow that is executing. Before the run starts there is no snapshot and
+a repoint stays an ordinary change reviewed against the new Workflow. Exposure was
+limited to principals holding `update` on `workflowruns`, which no shipped role does
+(the consumer only creates), but a custom role could.
+
 Evidence: unit tests for the hook, a handler test, the chart test (runs reach the
-validating webhook), and `TestOrdinaryWorkflowRunIsAuthorizedAgainstRealRBAC` on a
+validating webhook), `TestOrdinaryWorkflowRunIsAuthorizedAgainstRealRBAC` on a
 real API server (consumer allowed, builder denied, namespaces isolated, and a role
-with `create` plus `use` on one workflow limited to that workflow).
+with `create` plus `use` on one workflow limited to that workflow), and regression
+tests for the started-run rule at hook level (repoint, repoint plus input change,
+clearing, snapshot in the stored, submitted or both objects, the exempt controller,
+input changes reviewed against the running Workflow) and through the real webhook
+handler, which also proves the snapshot survives the conversion.
 
 ### T-0472 Fail-closed admission
 
