@@ -502,9 +502,15 @@ func TestApproveAndRejectAreIndependentlyGrantable(t *testing.T) {
 	}
 }
 
-func TestRevokingABindingTakesEffectOnTheNextRequests(t *testing.T) {
+// RBAC has no decision cache, but the API server reads bindings from an informer fed
+// by a watch, so a deleted binding stops authorizing once that watch event is
+// processed: typically milliseconds on one API server, not strictly the next request.
+// The test therefore proves what holds: revocation arrives within a bounded window,
+// and once observed it stays revoked (no later request is authorized again).
+func TestRevokingABindingTakesEffectWithinABoundedWindowAndStays(t *testing.T) {
 	ctx := context.Background()
 	const user = "user-revocable"
+	const window = 10 * time.Second
 	if err := h.addUser(user); err != nil {
 		t.Fatal(err)
 	}
@@ -517,28 +523,51 @@ func TestRevokingABindingTakesEffectOnTheNextRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitFor := func(wantAllowed bool, limit time.Duration) time.Duration {
-		start := time.Now()
-		for {
-			allowed, _, err := attempt(ctx, h.users[user], agents, nsA, "x", "", "list")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if allowed == wantAllowed {
-				return time.Since(start)
-			}
-			if time.Since(start) > limit {
-				t.Fatalf("list agents allowed=%v, want %v after %s", allowed, wantAllowed, limit)
-			}
-			time.Sleep(50 * time.Millisecond)
+	list := func() bool {
+		allowed, _, err := attempt(ctx, h.users[user], agents, nsA, "x", "", "list")
+		if err != nil {
+			t.Fatal(err)
 		}
+		return allowed
 	}
-	waitFor(true, 20*time.Second)
+
+	deadline := time.Now().Add(20 * time.Second)
+	for !list() {
+		if time.Now().After(deadline) {
+			t.Fatal("the binding never took effect")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
 	if err := h.kube.RbacV1().RoleBindings(nsA).Delete(ctx, binding.Name, metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	elapsed := waitFor(false, 10*time.Second)
-	t.Logf("revocation was observed after %s", elapsed)
+	start := time.Now()
+	staleRequests := 0
+	for list() {
+		staleRequests++
+		if time.Since(start) > window {
+			t.Fatalf("a deleted binding still authorized requests after %s (%d stale requests)", window, staleRequests)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Logf("revocation was observed after %s (%d requests were still authorized in between)", time.Since(start), staleRequests)
+
+	// Once revoked it stays revoked: a flapping authorizer would let a revoked
+	// principal back in, which is worse than a slow revocation.
+	for i := 0; i < 60; i++ {
+		if list() {
+			t.Fatalf("request %d after the first denial was authorized again", i+1)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	allowed, _, err := attempt(ctx, h.users[user], agents, nsA, "x", "", "get")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allowed {
+		t.Fatal("get was still authorized after the binding was revoked")
+	}
 }
 
 func TestEveryCatalogRoleIsInstalledAndLabelled(t *testing.T) {
