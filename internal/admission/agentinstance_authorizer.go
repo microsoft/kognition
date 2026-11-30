@@ -6,6 +6,7 @@ package admission
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 
 	"github.com/kognition-ai/kognition/api/v1alpha1"
@@ -17,8 +18,10 @@ import (
 // the same right AgentJob submission needs. Without this check the create right on
 // agentinstances would let a holder run any Agent in the namespace.
 //
-// The check runs on creation and when an update retargets agentRef. It fails closed
-// on an anonymous user, a missing reviewer, a review error and an unnamed Agent. The
+// The check runs on creation and when an update changes anything in the spec: the
+// Agent, a pinned revision or the session context that carries the prompt. It also
+// refuses the routing annotation from anyone but the controller. It fails closed on
+// an anonymous user, a missing reviewer, a review error and an unnamed Agent. The
 // controller's own service account, which creates instances for replicas and jobs
 // after their own checks, is the only exemption, and only when configured.
 type AgentInstanceAuthorizer struct {
@@ -48,16 +51,27 @@ func (a *AgentInstanceAuthorizer) Validate(ctx context.Context, req *Request) *R
 	if err := json.Unmarshal(req.Object, &instance); err != nil {
 		return solutionDenied("invalid agent instance JSON: %v", err)
 	}
+	var previous *v1alpha1.AgentInstance
 	if req.Operation == OperationUpdate && len(req.OldObject) > 0 {
-		var previous v1alpha1.AgentInstance
-		if err := json.Unmarshal(req.OldObject, &previous); err != nil {
+		previous = &v1alpha1.AgentInstance{}
+		if err := json.Unmarshal(req.OldObject, previous); err != nil {
 			return solutionDenied("invalid previous agent instance JSON: %v", err)
-		}
-		if previous.Spec.AgentRef.Name == instance.Spec.AgentRef.Name {
-			return &Response{Allowed: true}
 		}
 	}
 	if _, exempt := a.exempt[req.UserInfo.Username]; exempt {
+		return &Response{Allowed: true}
+	}
+	var before map[string]string
+	if previous != nil {
+		before = previous.ObjectMeta.Annotations
+	}
+	if routingAnnotationChanged(before, instance.ObjectMeta.Annotations) {
+		return solutionDenied("the %s annotation routes execution and is set only by the controller", AgentServiceExecutionAnnotation)
+	}
+	// Every field of the spec decides what runs: the Agent, the pinned revision and
+	// the session context that carries the prompt. Only an update that changes none
+	// of them, such as a label or a status write, skips the review.
+	if previous != nil && reflect.DeepEqual(previous.Spec, instance.Spec) {
 		return &Response{Allowed: true}
 	}
 	if req.UserInfo.Username == "" || req.UserInfo.Username == "system:anonymous" {

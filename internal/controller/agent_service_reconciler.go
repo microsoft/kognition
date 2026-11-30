@@ -15,6 +15,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/kognition-ai/kognition/api/v1alpha1"
+	"github.com/kognition-ai/kognition/internal/admission"
 	"github.com/kognition-ai/kognition/internal/lifecycle"
 	"github.com/kognition-ai/kognition/internal/requestid"
 	"github.com/kognition-ai/kognition/internal/store"
@@ -25,8 +26,9 @@ const (
 	AgentServiceFinalizer = "kognition.dev/agent-service-cleanup"
 
 	// AgentServiceExecutionAnnotation identifies AgentJob and AgentInstance
-	// executions that must invoke a specific ready AgentService endpoint.
-	AgentServiceExecutionAnnotation = "kognition.dev/agent-service"
+	// executions that must invoke a specific ready AgentService endpoint. Admission
+	// owns the name because it refuses the annotation from anyone but the controller.
+	AgentServiceExecutionAnnotation = admission.AgentServiceExecutionAnnotation
 
 	// agentServiceKind is the kind string for AgentService resources.
 	agentServiceKind = "AgentService"

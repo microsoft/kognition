@@ -64,15 +64,17 @@ func serviceTarget(kind, name string) *v1alpha1.SolutionTarget {
 	return &v1alpha1.SolutionTarget{Kind: kind, Ref: v1alpha1.LocalObjectReference{Name: name}}
 }
 
-func TestAgentServiceRepointAuthorizerHandlesOnlyAgentServiceUpdates(t *testing.T) {
+func TestAgentServiceRepointAuthorizerHandlesAgentServiceCreateAndUpdate(t *testing.T) {
 	hook := NewAgentServiceRepointAuthorizer(&recordingAccessReviewer{}, newMemStore())
-	if !hook.Handles("AgentService", OperationUpdate) {
-		t.Fatal("must handle AgentService updates")
-	}
-	for _, op := range []Operation{OperationCreate, OperationDelete} {
-		if hook.Handles("AgentService", op) {
-			t.Fatalf("must not handle %s: no Solution can target a service that does not exist yet", op)
+	// A Solution keeps a name-only reference to its service, so deleting a service
+	// and creating it again under the same name with another agentRef is a repoint.
+	for _, op := range []Operation{OperationCreate, OperationUpdate} {
+		if !hook.Handles("AgentService", op) {
+			t.Fatalf("must handle AgentService %s", op)
 		}
+	}
+	if hook.Handles("AgentService", OperationDelete) {
+		t.Fatal("must not handle delete: removing a service points no Solution anywhere")
 	}
 	if hook.Handles("Solution", OperationUpdate) {
 		t.Fatal("must not handle other kinds")

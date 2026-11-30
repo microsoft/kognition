@@ -113,7 +113,7 @@ RBAC verbs for them and asks the cluster whether the caller holds the verb.
 | Action | RBAC rule | Checked |
 | --- | --- | --- |
 | Use a workflow | `workflows`, verb `use`, optionally by name | At admission, for every `WorkflowRun` creation |
-| Invoke an agent | `agents`, verb `invoke`, optionally by name | At admission for an `AgentJob` that names an agent, for a `Solution` target, for a new `AgentInstance` (chat), and when `agentRef` of a service that a `Solution` targets is changed |
+| Invoke an agent | `agents`, verb `invoke`, optionally by name | At admission for an `AgentJob` that names an agent, for a `Solution` target, for an `AgentInstance` (chat) when it is created or its spec changes, and when a service that a `Solution` targets is repointed or created again |
 | Author through a job | `agents`, verb `create` | At admission, for an `AgentJob` with an inline agent spec |
 | Approve or reject a runtime approval | `runtimeapprovals/decision`, verbs `approve` and `reject` | By the decision endpoint |
 | Reconcile a runtime approval | `runtimeapprovals/reconcile`, verb `reconcile` | By the reconciliation endpoint |
@@ -237,8 +237,10 @@ Read these before you depend on the roles.
   people who may do that. The rules of an `AgentRole` are agent runtime verbs, so
   the check covers the kinds a rule names, not its verbs. Scope `grant` to named
   objects with `resourceNames`. The check does not stop a trusted holder of
-  `grant` from granting to the wrong agent, and it runs on creation and on updates
-  that delegate something new, never on delete. A wildcard `verbs` rule in your own
+  `grant` from granting to the wrong agent. The check runs on creation and on every
+  update that is not covered by the previous grant: a new recipient, a wider verb or
+  a different destination needs `grant` too, even when the target is unchanged. An
+  update that changes nothing or only narrows, and delete, are never reviewed. A wildcard `verbs` rule in your own
   role would also hold `grant`, `use`, `invoke` and `approve`; list verbs.
 - **Admission must fail closed.** The submission checks run in a webhook, so
   `webhook.failurePolicy` must be `Fail`, which is the default. The chart refuses

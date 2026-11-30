@@ -57,16 +57,24 @@ func (a *AgentJobAuthorizer) Validate(ctx context.Context, req *Request) *Respon
 	if refName == "" && job.Spec.AgentSpec == nil {
 		return &Response{Allowed: true}
 	}
+	var previous *v1alpha1.AgentJob
 	if req.Operation == OperationUpdate && len(req.OldObject) > 0 {
-		var previous v1alpha1.AgentJob
-		if err := json.Unmarshal(req.OldObject, &previous); err != nil {
+		previous = &v1alpha1.AgentJob{}
+		if err := json.Unmarshal(req.OldObject, previous); err != nil {
 			return denyAgentJob("invalid previous AgentJob JSON: %v", err)
-		}
-		if sameJobExecution(previous.Spec, job.Spec) {
-			return &Response{Allowed: true}
 		}
 	}
 	if _, exempt := a.exempt[req.UserInfo.Username]; exempt {
+		return &Response{Allowed: true}
+	}
+	var before map[string]string
+	if previous != nil {
+		before = previous.ObjectMeta.Annotations
+	}
+	if routingAnnotationChanged(before, job.ObjectMeta.Annotations) {
+		return denyAgentJob("the %s annotation routes execution and is set only by the controller", AgentServiceExecutionAnnotation)
+	}
+	if previous != nil && sameJobExecution(previous.Spec, job.Spec) {
 		return &Response{Allowed: true}
 	}
 	if req.UserInfo.Username == "" || req.UserInfo.Username == "system:anonymous" {

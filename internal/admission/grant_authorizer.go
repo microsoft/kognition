@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/kognition-ai/kognition/api/v1alpha1"
@@ -22,9 +23,11 @@ import (
 // The hook asks the cluster whether the requesting user holds the grant verb on
 // what the grant names. The verb scopes with resourceNames like use and invoke do.
 // It fails closed on an anonymous user, a missing reviewer, a review error and any
-// target it cannot name. Only creation and updates that delegate something new are
-// reviewed, so revocation (delete) is never blocked. The controller's own service
-// account is the only exemption, and only when configured.
+// target it cannot name. Creation and every update that is not covered by the
+// previous grant are reviewed, so a changed recipient or a wider verb needs the
+// grant verb too; an update that changes nothing or only narrows, and revocation
+// (delete), is never blocked. The controller's own service account is the only
+// exemption, and only when configured.
 type GrantAuthorizer struct {
 	reviewer AccessReviewer
 	exempt   map[string]struct{}
@@ -57,11 +60,16 @@ func (a *GrantAuthorizer) Validate(ctx context.Context, req *Request) *Response 
 		return solutionDenied("%s", reason)
 	}
 	if req.Operation == OperationUpdate && len(req.OldObject) > 0 {
-		previous, reason := grantRequirements(req.Kind, req.Namespace, req.OldObject)
-		if reason != "" {
+		if _, reason := grantRequirements(req.Kind, req.Namespace, req.OldObject); reason != "" {
 			return solutionDenied("previous %s: %s", req.Kind, reason)
 		}
-		required = without(required, previous)
+		// Like Kubernetes does for an RBAC role, review an update unless the new
+		// grant is covered by the old one: what it delegates, to whom and with which
+		// verbs must not grow without the grant verb. A change of recipient or a
+		// wider verb adds no new target, so comparing targets alone would let it pass.
+		if grantNarrows(req.Kind, req.OldObject, req.Object) {
+			return &Response{Allowed: true}
+		}
 	}
 	if len(required) == 0 {
 		return &Response{Allowed: true}
@@ -88,26 +96,131 @@ func (a *GrantAuthorizer) Validate(ctx context.Context, req *Request) *Response 
 	return &Response{Allowed: true}
 }
 
+// grantNarrows reports whether the updated grant delegates nothing the previous
+// grant did not: the same recipients, targets and conditions, with no more subjects,
+// resources, verbs or access than before. An identical update narrows trivially. It
+// is deliberately conservative: anything it cannot prove covered, such as a changed
+// condition or a rate limit, is reviewed like a new delegation.
+func grantNarrows(kind string, previous, current json.RawMessage) bool {
+	switch kind {
+	case "ToolGrant":
+		var before, after v1alpha1.ToolGrant
+		if decodeBoth(previous, current, &before, &after) != nil {
+			return false
+		}
+		verbs := after.Spec.Verbs
+		after.Spec.Verbs = before.Spec.Verbs
+		return subset(verbs, before.Spec.Verbs) && reflect.DeepEqual(before.Spec, after.Spec)
+	case "ModelGrant":
+		var before, after v1alpha1.ModelGrant
+		return decodeBoth(previous, current, &before, &after) == nil && reflect.DeepEqual(before.Spec, after.Spec)
+	case "MemoryGrant":
+		var before, after v1alpha1.MemoryGrant
+		if decodeBoth(previous, current, &before, &after) != nil {
+			return false
+		}
+		mode := after.Spec.AccessMode
+		after.Spec.AccessMode = before.Spec.AccessMode
+		lessAccess := before.Spec.AccessMode == "ReadWrite" && mode == "ReadOnly"
+		return (mode == before.Spec.AccessMode || lessAccess) && reflect.DeepEqual(before.Spec, after.Spec)
+	case "ExternalAgentGrant":
+		var before, after v1alpha1.ExternalAgentGrant
+		if decodeBoth(previous, current, &before, &after) != nil {
+			return false
+		}
+		verbs := after.Spec.Verbs
+		after.Spec.Verbs = before.Spec.Verbs
+		return subset(verbs, before.Spec.Verbs) && reflect.DeepEqual(before.Spec, after.Spec)
+	case "AgentRoleBinding":
+		var before, after v1alpha1.AgentRoleBinding
+		if decodeBoth(previous, current, &before, &after) != nil {
+			return false
+		}
+		return before.Spec.RoleRef == after.Spec.RoleRef && subset(after.Spec.Subjects, before.Spec.Subjects)
+	case "CrossNamespaceGrant":
+		var before, after v1alpha1.CrossNamespaceGrant
+		if decodeBoth(previous, current, &before, &after) != nil {
+			return false
+		}
+		return before.Spec.From == after.Spec.From && before.Spec.To == after.Spec.To && subset(after.Spec.Resources, before.Spec.Resources)
+	case "AgentRole":
+		var before, after v1alpha1.AgentRole
+		if decodeBoth(previous, current, &before, &after) != nil {
+			return false
+		}
+		for _, rule := range after.Rules {
+			covered := false
+			for _, existing := range before.Rules {
+				if ruleCovers(existing, rule) {
+					covered = true
+					break
+				}
+			}
+			if !covered {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func decodeBoth(previous, current json.RawMessage, before, after any) error {
+	if err := json.Unmarshal(previous, before); err != nil {
+		return err
+	}
+	return json.Unmarshal(current, after)
+}
+
+// subset reports whether every candidate is also in container.
+func subset[T comparable](candidate, container []T) bool {
+	have := make(map[T]bool, len(container))
+	for _, value := range container {
+		have[value] = true
+	}
+	for _, value := range candidate {
+		if !have[value] {
+			return false
+		}
+	}
+	return true
+}
+
+// ruleCovers reports whether one existing rule already allows every resource and
+// verb of the new rule. A wildcard in the existing rule covers anything.
+func ruleCovers(existing, rule v1alpha1.PolicyRule) bool {
+	canonical := func(name string) string {
+		if resolved, ok := accesscatalog.ResolveResource(name); ok {
+			return resolved
+		}
+		return name
+	}
+	resources := make(map[string]bool, len(existing.Resources))
+	for _, name := range existing.Resources {
+		resources[canonical(name)] = true
+	}
+	for _, name := range rule.Resources {
+		if !resources["*"] && !resources[canonical(name)] {
+			return false
+		}
+	}
+	verbs := make(map[string]bool, len(existing.Verbs))
+	for _, verb := range existing.Verbs {
+		verbs[verb] = true
+	}
+	for _, verb := range rule.Verbs {
+		if !verbs["*"] && !verbs[verb] {
+			return false
+		}
+	}
+	return true
+}
+
 func scopeSuffix(attributes AccessAttributes) string {
 	if attributes.Namespace == "" {
 		return " cluster-wide"
 	}
 	return ""
-}
-
-// without returns the entries of required that are not in previous, in order.
-func without(required, previous []AccessAttributes) []AccessAttributes {
-	have := make(map[AccessAttributes]bool, len(previous))
-	for _, attributes := range previous {
-		have[attributes] = true
-	}
-	var out []AccessAttributes
-	for _, attributes := range required {
-		if !have[attributes] {
-			out = append(out, attributes)
-		}
-	}
-	return out
 }
 
 // grantRequirements lists what a grant delegates, as the authorization questions
