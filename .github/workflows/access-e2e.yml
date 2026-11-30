@@ -1,0 +1,73 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+# Proves the human access-control roles on a disposable kind cluster with certificate
+# and ServiceAccount-token principals, through install, aggregation, upgrade and
+# removal of the roles (US-0120, T-0459, T-0460). The script creates and deletes its
+# own cluster and keeps an evidence record, uploaded below.
+name: Access end-to-end
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "internal/accesscatalog/**"
+      - "internal/accesscheck/**"
+      - "internal/k8s/accesscontrol/kindaccess/**"
+      - "deploy/helm/kognition/templates/human-roles.yaml"
+      - "deploy/helm/kognition/templates/protect-platform-bindings.yaml"
+      - "deploy/helm/kognition/crds/**"
+      - "e2e/kubernetes-access-e2e.ps1"
+      - ".github/workflows/access-e2e.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "internal/accesscatalog/**"
+      - "internal/accesscheck/**"
+      - "internal/k8s/accesscontrol/kindaccess/**"
+      - "deploy/helm/kognition/templates/human-roles.yaml"
+      - "deploy/helm/kognition/templates/protect-platform-bindings.yaml"
+      - "deploy/helm/kognition/crds/**"
+      - "e2e/kubernetes-access-e2e.ps1"
+      - ".github/workflows/access-e2e.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: access-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kind-access:
+    name: Roles on a kind cluster
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.19.0
+      - name: Show the tools the script uses
+        run: |
+          kind version
+          kubectl version --client
+          helm version --short
+          docker info --format '{{.ServerVersion}}'
+      - name: Run the access end-to-end
+        shell: pwsh
+        run: ./e2e/kubernetes-access-e2e.ps1 -EvidenceDirectory "$env:GITHUB_WORKSPACE/artifacts/kubernetes-access-e2e"
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: kubernetes-access-e2e-evidence
+          path: artifacts/kubernetes-access-e2e
+          retention-days: 30
+          if-no-files-found: warn

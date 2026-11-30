@@ -134,6 +134,19 @@ go test .\internal\traceability -run 'HumanRole|RenderedHuman|AccessAdminBinds|C
 $env:KUBEBUILDER_ASSETS = (setup-envtest use 1.30.x -p path)
 go test -tags integration -count=1 .\internal\k8s\accesscontrol
 
+# The same roles on a disposable kind cluster with two credential types (a client
+# certificate from the CSR API and a ServiceAccount token), through install, a
+# helm upgrade that aggregates into the built-in view and edit roles, an upgrade
+# back, and a helm uninstall (US-0120). The script creates and deletes its own
+# cluster with an isolated kubeconfig and never touches your current kubectl
+# context; it refuses any cluster whose context does not start with
+# kind-kog-access-. It needs kind, kubectl, helm, go and a running Docker, and
+# takes about ten minutes. It keeps an evidence record (one log per phase and
+# summary.json) in artifacts/kubernetes-access-e2e/<run>. The nightly workflow
+# .github/workflows/access-e2e.yml runs it and uploads the same evidence; it also
+# runs on changes to the catalog, the role templates, the CRDs or the suite.
+.\make.ps1 e2e-kubernetes-access
+
 # Deployed Kubernetes memory gateway, raw-service authorization boundary,
 # revoked-grant provenance filtering, lifecycle/cascade audit, and denied
 # operation audit latency for get/list/search.

@@ -3,6 +3,7 @@
 
 # Disposable Artifacts
 test-results/
+/artifacts/
 /playwright-report/
 /blob-report/
 $*
