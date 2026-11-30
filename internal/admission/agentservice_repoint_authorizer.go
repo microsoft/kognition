@@ -22,8 +22,10 @@ import (
 //
 // Changing agentRef on a service that a Solution targets therefore needs the
 // requester to hold `invoke` on the new Agent: the person who causes the work to
-// run must be allowed to run it. Services that no Solution targets, and updates
-// that keep agentRef, are not reviewed.
+// run must be allowed to run it. Creating a service counts too, because a Solution
+// refers to its service by name: deleting a targeted service and creating it again
+// with another agentRef is the same repoint. Services that no Solution targets, and
+// updates that keep agentRef, are not reviewed.
 type AgentServiceRepointAuthorizer struct {
 	reviewer AccessReviewer
 	store    store.Store
@@ -38,7 +40,7 @@ func NewAgentServiceRepointAuthorizer(reviewer AccessReviewer, st store.Store) *
 func (a *AgentServiceRepointAuthorizer) Name() string { return "agentservice-repoint-authorizer" }
 
 func (a *AgentServiceRepointAuthorizer) Handles(kind string, op Operation) bool {
-	return kind == "AgentService" && op == OperationUpdate
+	return kind == "AgentService" && (op == OperationCreate || op == OperationUpdate)
 }
 
 func (a *AgentServiceRepointAuthorizer) Validate(ctx context.Context, req *Request) *Response {

@@ -221,15 +221,10 @@ func TestGrantAuthorizerExemptsOnlyTheConfiguredControllerAccount(t *testing.T) 
 	}
 }
 
-func TestGrantUpdatesReviewOnlyWhatTheyNewlyDelegate(t *testing.T) {
+func TestGrantUpdateRetargetingTheToolIsReviewedAgainstTheNewTool(t *testing.T) {
 	before := grantObject(t, "ToolGrant", "g", v1alpha1.ToolGrantSpec{ToolRef: ref("search"), AgentRef: ref("a"), Verbs: []v1alpha1.ToolGrantVerb{"invoke"}})
-	sameTarget := grantObject(t, "ToolGrant", "g", v1alpha1.ToolGrantSpec{ToolRef: ref("search"), AgentRef: ref("b"), Verbs: []v1alpha1.ToolGrantVerb{"invoke"}})
 	newTarget := grantObject(t, "ToolGrant", "g", v1alpha1.ToolGrantSpec{ToolRef: ref("payroll"), AgentRef: ref("a"), Verbs: []v1alpha1.ToolGrantVerb{"invoke"}})
 
-	reviewer := allowOnly()
-	if response := NewGrantAuthorizer(reviewer).Validate(context.Background(), grantRequest(t, "ToolGrant", OperationUpdate, "alice", sameTarget, before)); !response.Allowed || len(reviewer.calls) != 0 {
-		t.Fatalf("an update that delegates nothing new is not reviewed: allowed=%v calls=%v", response.Allowed, reviewer.calls)
-	}
 	if NewGrantAuthorizer(allowOnly()).Validate(context.Background(), grantRequest(t, "ToolGrant", OperationUpdate, "alice", newTarget, before)).Allowed {
 		t.Fatal("retargeting a grant to a tool the user may not grant must be denied")
 	}
@@ -238,14 +233,17 @@ func TestGrantUpdatesReviewOnlyWhatTheyNewlyDelegate(t *testing.T) {
 	}
 }
 
-func TestAgentRoleUpdateReviewsOnlyNewlyAddedKinds(t *testing.T) {
+// An update that is not a narrowing is reviewed as a creation would be: the whole new
+// role, not only the kinds it newly names, because a changed verb or a wider rule
+// on a kind it already named delegates more too (review of #69).
+func TestAgentRoleUpdateThatWidensIsReviewedLikeACreation(t *testing.T) {
 	before := grantObject(t, "AgentRole", "r", []v1alpha1.PolicyRule{{Resources: []string{"Tool"}, Verbs: []string{"get"}}})
 	widened := grantObject(t, "AgentRole", "r", []v1alpha1.PolicyRule{{Resources: []string{"Tool", "Memory"}, Verbs: []string{"get"}}})
-	reviewer := allowOnly(grantAttrs("memories", ""))
+	reviewer := allowOnly(grantAttrs("agentroles", "r"), grantAttrs("tools", ""), grantAttrs("memories", ""))
 	if response := NewGrantAuthorizer(reviewer).Validate(context.Background(), grantRequest(t, "AgentRole", OperationUpdate, "alice", widened, before)); !response.Allowed {
 		t.Fatalf("denied: %s", response.Reason)
 	}
-	if len(reviewer.calls) != 1 || reviewer.calls[0] != grantAttrs("memories", "") {
-		t.Fatalf("only the newly added kind needs review, got %v", reviewer.calls)
+	if len(reviewer.calls) != 3 {
+		t.Fatalf("the whole new role needs review, got %v", reviewer.calls)
 	}
 }

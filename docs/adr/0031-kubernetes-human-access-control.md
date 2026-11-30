@@ -343,6 +343,13 @@ security owners are asked to confirm them before the ADR moves to Accepted.
 6. T-0474: re-authorize at the moment of the repoint, using the requester's
    `invoke` on the new Agent, instead of making `agentRef` immutable.
 7. T-0471: ships, default off, as a `ValidatingAdmissionPolicy`.
+8. Found by review of #69, all in the webhook chain. The routing annotation
+   `kognition.dev/agent-service` is set only by the controller, on an `AgentJob` or
+   an `AgentInstance`, and the dispatcher checks that a routed service belongs to the
+   instance's Agent. A change to an `AgentInstance` spec is reviewed like a create. An
+   `AgentService` created under a name that a `Solution` targets is a repoint. A grant
+   update is reviewed unless the new grant is covered by the old one, which is how
+   Kubernetes treats an RBAC role update.
 
 **Decisions still requested from the owners.**
 

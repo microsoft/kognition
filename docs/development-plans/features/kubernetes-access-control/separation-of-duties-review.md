@@ -98,7 +98,10 @@ happens. The validating webhook handles `AgentService` updates: when `agentRef`
 changes and at least one `Solution` in the namespace targets the service, the
 requester must hold `invoke` on the new Agent. The reasoning is the confused-deputy
 rule used throughout this review: whoever causes the work to run must be allowed to
-run it. Updates that keep `agentRef` and services that no `Solution` targets are not
+run it. Creating a service under a name that a `Solution` targets is reviewed in the
+same way, because a `Solution` refers to its service by name and deleting then
+creating the service would otherwise be a repoint (found by review of #69). Updates
+that keep `agentRef` and services that no `Solution` targets are not
 reviewed. It fails closed on an anonymous user, a review error, a missing reviewer or
 store, an unreadable `Solution` list, or an empty new Agent name. Immutability was
 not chosen, because it would break the common practice of repointing a service to a
