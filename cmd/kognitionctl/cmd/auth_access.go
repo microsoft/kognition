@@ -23,6 +23,18 @@ import (
 // exits non-zero without printing an error message, like `kubectl auth can-i`.
 var ErrAccessDenied = errors.New("access denied")
 
+// ExitCode reports a command error the way both binaries must: a denied
+// `auth can-i` has already printed its answer, so only other errors are written.
+func ExitCode(err error, stderr io.Writer) int {
+	if err == nil {
+		return 0
+	}
+	if !errors.Is(err, ErrAccessDenied) {
+		_, _ = fmt.Fprintln(stderr, err)
+	}
+	return 1
+}
+
 var authSubresource string
 
 var authCmd = &cobra.Command{
