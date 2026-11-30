@@ -24,7 +24,7 @@
         observability observability-install observability-uninstall jaeger jaeger-install jaeger-ui jaeger-uninstall grafana-ui
         foundry-creds
         samples-list samples-install samples-uninstall
-        status logs port-forward e2e e2e-kubernetes-memory e2e-kubernetes-audit e2e-kubernetes-access e2e-kubernetes-tool e2e-kubernetes-tool-resilience e2e-kubernetes-tool-monitoring e2e-kubernetes-runtime-tool e2e-kubernetes-tool-network-policy e2e-kubernetes-tool-exec-probe e2e-kubernetes-model e2e-kubernetes-capability-rotation e2e-kubernetes-agent-communication
+        status logs port-forward e2e e2e-kubernetes-memory e2e-kubernetes-audit e2e-kubernetes-access e2e-kubernetes-access-chart e2e-kubernetes-tool e2e-kubernetes-tool-resilience e2e-kubernetes-tool-monitoring e2e-kubernetes-runtime-tool e2e-kubernetes-tool-network-policy e2e-kubernetes-tool-exec-probe e2e-kubernetes-model e2e-kubernetes-capability-rotation e2e-kubernetes-agent-communication
         services install-hooks help
 
     Examples:
@@ -1801,6 +1801,11 @@ function Target-E2EKubernetesAccess {
     if ($LASTEXITCODE -ne 0) { throw "Kubernetes access E2E failed with code $LASTEXITCODE" }
 }
 
+function Target-E2EKubernetesAccessChart {
+    & pwsh -NoProfile -File (Join-Path $RepoRoot 'e2e/kubernetes-access-e2e.ps1') -FullChart
+    if ($LASTEXITCODE -ne 0) { throw "Kubernetes access chart E2E failed with code $LASTEXITCODE" }
+}
+
 function Target-E2EKubernetesTool {
     & pwsh -NoProfile -File (Join-Path $RepoRoot 'e2e/kubernetes-tool-gateway-e2e.ps1') -ControllerNamespace $Namespace -ReleaseName $Release
     if ($LASTEXITCODE -ne 0) { throw "Kubernetes Tool Gateway E2E failed with code $LASTEXITCODE" }
@@ -1903,6 +1908,7 @@ function Target-Help {
                 '  e2e-kubernetes-memory Verify deployed memory gateway and raw-service authorization boundaries',
                 '  e2e-kubernetes-audit Verify durable Kubernetes mutation and memory write audit records',
                 '  e2e-kubernetes-access Prove the human roles on a disposable kind cluster with certificate and token principals',
+                '  e2e-kubernetes-access-chart The same with the real chart and its admission webhook running (builds the controller image)',
                 '  e2e-kubernetes-tool   Verify Tool Gateway capability exchange, invocation, ledger, and policy revocation',
                 '  e2e-kubernetes-tool-resilience Verify Tool Gateway timeout, retry, concurrency, circuit, and metrics behavior',
                 '  e2e-kubernetes-runtime-tool Verify model-selected Tool execution through the runtime and Tool Gateway',
@@ -2010,6 +2016,7 @@ switch ($parsed.Target) {
     'e2e-kubernetes-memory' { Target-E2EKubernetesMemory }
     'e2e-kubernetes-audit'  { Target-E2EKubernetesAudit }
     'e2e-kubernetes-access' { Target-E2EKubernetesAccess }
+    'e2e-kubernetes-access-chart' { Target-E2EKubernetesAccessChart }
     'e2e-kubernetes-tool'   { Target-E2EKubernetesTool }
     'e2e-kubernetes-tool-resilience' { Target-E2EKubernetesToolResilience }
     'e2e-kubernetes-tool-monitoring' { Target-E2EKubernetesToolMonitoring }

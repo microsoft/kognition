@@ -147,6 +147,23 @@ go test -tags integration -count=1 .\internal\k8s\accesscontrol
 # runs on changes to the catalog, the role templates, the CRDs or the suite.
 .\make.ps1 e2e-kubernetes-access
 
+# The same run with the real chart and its admission webhook deployed (T-0475).
+# The script builds the kognition-k8s-controller image from the checkout (about
+# five minutes the first time), loads it into kind, provisions the webhook TLS and
+# runtime secrets itself, and installs the chart with the gateways, memory service
+# and PostgreSQL switched off. On top of the role checks it proves, with both
+# credential types, that the webhook refuses a forged ApprovalDecision approver or
+# AutonomyReview decider, authorizes runs, jobs, chat and grants, and that a
+# helm upgrade of the whole chart keeps operator bindings. Add -SkipImageBuild to
+# reuse an image you already built. It takes about fifteen minutes. The chart's
+# webhook is not ready while the node's kernel clock is unsynchronized, and a
+# Docker Desktop or WSL2 VM can toggle that, so a local run can wait several
+# minutes for the webhook (the tests retry through an outage; a refused request is
+# never admitted). A CI runner's clock is normally steady. The workflow
+# .github/workflows/access-e2e-chart.yml runs it nightly and on changes to the
+# admission code, the webhook, the chart and the suite.
+.\make.ps1 e2e-kubernetes-access-chart
+
 # Deployed Kubernetes memory gateway, raw-service authorization boundary,
 # revoked-grant provenance filtering, lifecycle/cascade audit, and denied
 # operation audit latency for get/list/search.

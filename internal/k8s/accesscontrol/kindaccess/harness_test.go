@@ -74,6 +74,7 @@ type principal struct {
 type suite struct {
 	admin   *rest.Config
 	kube    kubernetes.Interface
+	dyn     dynamic.Interface
 	catalog accesscatalog.Catalog
 	crds    []accesscatalog.ShippedCRD
 	phase   string
@@ -118,6 +119,11 @@ func setup(kubeconfig string) (*suite, error) {
 		return nil, err
 	}
 
+	adminDyn, err := dynamic.NewForConfig(admin)
+	if err != nil {
+		return nil, err
+	}
+
 	crdDir := os.Getenv(crdDirEnv)
 	if crdDir == "" {
 		crdDir = "../../../../deploy/helm/kognition/crds"
@@ -134,7 +140,7 @@ func setup(kubeconfig string) (*suite, error) {
 		return nil, fmt.Errorf("%s must be %q, %q or %q, got %q", phaseEnv, phaseInert, phaseAggregated, phaseRemoved, phase)
 	}
 
-	built := &suite{admin: admin, kube: kube, catalog: accesscatalog.Default(), crds: crds, phase: phase, byRole: map[string]map[credential]*principal{}, builtIn: map[string]map[credential]*principal{}}
+	built := &suite{admin: admin, kube: kube, dyn: adminDyn, catalog: accesscatalog.Default(), crds: crds, phase: phase, byRole: map[string]map[credential]*principal{}, builtIn: map[string]map[credential]*principal{}}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	for _, namespace := range []string{nsA, nsB, identityNS} {
@@ -357,6 +363,22 @@ func (st *suite) probe(role accesscatalog.Role) (authorizationv1.ResourceAttribu
 }
 
 var standardVerbs = []string{"get", "list", "watch", "create", "update", "patch", "delete"}
+
+// retryThroughWebhookOutage repeats a request while the chart's webhook is
+// unavailable. The webhook fails closed (failurePolicy Fail), so an outage refuses
+// requests with an internal error and never admits one; it becomes unavailable
+// when the node's kernel clock is not synchronized, which a VM can toggle. Any
+// other outcome is returned at once.
+func retryThroughWebhookOutage(call func() error) error {
+	deadline := time.Now().Add(6 * time.Minute)
+	for {
+		err := call()
+		if err == nil || !strings.Contains(err.Error(), "failed calling webhook") || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(2 * time.Second)
+	}
+}
 
 const recordName = "e2e-binding-record"
 
