@@ -240,10 +240,10 @@ Read these before you depend on the roles.
   supported for production.
 - **Decision endpoints accept bearer tokens.** Users that cannot present a
   bearer token, such as client-certificate users, cannot call them.
-- **A broken binding blocks approval.** If an authorization review returns an
-  error, the decision endpoints answer 503 rather than allowing. Repair a
-  dangling binding to restore approvals.
-- **Revocation takes time.** Kubernetes checks RBAC on every request, but group
+- **Approvals fail closed when authorization is unavailable.** If the cluster
+  reports an error evaluating the review (for example a webhook authorizer in your
+  chain is down and nothing else allows), the decision endpoints answer 503 rather than allowing. A dangling RoleBinding does not cause this with native RBAC: it only appears in the denial reason.
+- **Revocation takes time.** Kubernetes keeps no RBAC decision cache, but a deleted binding stops authorizing only once the API server's watch delivers the deletion (typically milliseconds on one API server, and each API server in a highly available control plane learns of it separately). Group
   membership and token lifetime depend on your identity integration.
 
 ## Role reference
