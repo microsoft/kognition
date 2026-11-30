@@ -26,8 +26,14 @@ const (
 	ExecutorOrigin = "executor"
 
 	// MaxStateBytes bounds the encoded ledger. It stays below the 1 MiB
-	// Kubernetes object limit; the engine fails closed when it is exceeded.
+	// Kubernetes object limit; the engine fails closed when it is exceeded, for
+	// terminal ledgers too: a terminal ledger over the budget is compacted into a
+	// persistable StateTooLarge failure (see compactTerminal).
 	MaxStateBytes = 900 << 10
+
+	// MaxPersistedStateBytes is the hard ceiling for any persisted ledger. Decode
+	// rejects a larger one, so Encode must never produce it.
+	MaxPersistedStateBytes = 1 << 20
 
 	// FinalizationReserveDivisor reserves MaxTokens/divisor for final tasks so
 	// that intermediate work cannot starve the result-producing turn.

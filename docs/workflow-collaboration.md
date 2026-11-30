@@ -86,7 +86,14 @@ operation count using the configured content limit; it does not impose a separat
 fixed 64 KiB ceiling. Backend limits still apply independently: the active ledger
 has a 900 KiB budget, Kubernetes ConfigMap data must fit within 1 MiB, and dispatch
 payloads and ExternalAgent transport limits remain bounded. A larger content
-allowance does not guarantee that many large results fit in one ledger.
+allowance does not guarantee that many large results fit in one ledger. The budget
+applies to the whole ledger, including when the step finishes: the final result is
+stored in the task and again in the outcome, and the results of every branch or
+delegated task are kept. If the ledger would exceed the budget, the step ends as a
+`StateTooLarge` failure, even if every individual reply was within `maxContentBytes`.
+The result is not published and the content text is dropped from the persisted ledger,
+which keeps the outcome and the token accounting. Choose a limit well below the
+budget for the number of members and the size of the deliverable.
 
 **Upgrade:** existing collaboration Workflows and stored WorkflowRun snapshots
 without this field have no implicit legacy allowance. Finish active runs before

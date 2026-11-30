@@ -217,8 +217,14 @@ func (e *Engine) bound(prev, next State) (State, error) {
 	if err != nil {
 		return prev, err
 	}
-	if len(raw) <= MaxStateBytes || next.Phase.Terminal() {
+	if len(raw) <= MaxStateBytes {
 		return next, nil
+	}
+	if next.Phase.Terminal() {
+		// The activation already ended, but its content (a final result is stored in
+		// the task and again in the outcome, and branch results add up) no longer
+		// fits. Keep what can still be persisted instead of exempting the ledger.
+		return compactTerminal(next), nil
 	}
 	if prev.Version == 0 || prev.Phase != PhaseRunning {
 		return prev, ErrStateTooLarge
@@ -226,7 +232,49 @@ func (e *Engine) bound(prev, next State) (State, error) {
 	fb := prev.clone()
 	e.beginStop(&fb, PhaseFailed, ReasonStateTooLarge, nil)
 	e.drain(&fb)
+	if fb.Phase.Terminal() && encodedSize(fb) > MaxStateBytes {
+		fb = compactTerminal(fb)
+	}
 	return fb, nil
+}
+
+func encodedSize(st State) int {
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return MaxPersistedStateBytes + 1
+	}
+	return len(raw)
+}
+
+// compactTerminal returns a persistable ledger for a terminal activation that is
+// over the size budget. It keeps the root-cause outcome, the usage counters and the
+// shape of the tasks and dispatches, and drops payload text. A success becomes a
+// StateTooLarge failure, because its result can no longer be published. If the
+// ledger is still over the budget without any text (an extreme number of tasks or
+// dispatches), it collapses to the outcome and the counters, which always fit.
+func compactTerminal(st State) State {
+	out := st.clone()
+	out.Input.Text = ""
+	for i := range out.Tasks {
+		out.Tasks[i].Goal.Text = ""
+		if out.Tasks[i].Result != nil {
+			out.Tasks[i].Result.Text = ""
+		}
+	}
+	if out.Transfer != nil {
+		out.Transfer.Context.Text = ""
+	}
+	if out.Outcome == nil || out.Outcome.Phase == PhaseSucceeded {
+		out.Phase = PhaseFailed
+		out.Outcome = &Outcome{Phase: PhaseFailed, Reason: ReasonStateTooLarge}
+	} else {
+		out.Outcome = &Outcome{Phase: out.Outcome.Phase, Reason: out.Outcome.Reason}
+	}
+	if encodedSize(out) > MaxStateBytes {
+		out.Tasks, out.Dispatches = []Task{}, []Dispatch{}
+		out.Transfer, out.Manifest = nil, nil
+	}
+	return out
 }
 
 type taskSpec struct {
