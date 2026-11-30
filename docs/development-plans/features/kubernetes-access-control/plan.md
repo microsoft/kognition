@@ -246,13 +246,8 @@ subjects:
 
 | Action | RBAC rule | Checked by |
 | --- | --- | --- |
-<<<<<<< HEAD
-| Use a workflow | resource `workflows`, verb `use`, name = workflow | admission, with the submitter's identity, for every `WorkflowRun` creation (T-0467); the protected path adds its own revision-exact check |
-| Invoke an agent | resource `agents`, verb `invoke`, name = agent | workflow executor target authorization, for the executor identity only. Required for `AgentJob` submission (T-0470, G9) and, for the person, when creating an `AgentInstance` (T-0468, G1) |
-=======
 | Use a workflow | resource `workflows`, verb `use`, name = workflow | admission, with the submitter's identity, for every `WorkflowRun` creation (T-0467); `spec.workflowRef` is immutable once the run has a snapshot, so the checked Workflow is the one executing; the protected path adds its own revision-exact check |
-| Invoke an agent | resource `agents`, verb `invoke`, name = agent | workflow executor target authorization, for the executor identity only; not checked for a person creating an `AgentInstance` (G1). Required for `AgentJob` submission by admission (T-0470, G9) |
->>>>>>> origin/feature/rbac-docs
+| Invoke an agent | resource `agents`, verb `invoke`, name = agent | workflow executor target authorization, for the executor identity only. Required for `AgentJob` submission (T-0470, G9) and, for the person, when creating an `AgentInstance` (T-0468, G1) |
 | Author through a job | resource `agents`, verb `create`, for an inline `AgentJob.spec.agentSpec` | admission (T-0470, G9) |
 | Approve or reject a runtime approval | resource `runtimeapprovals/decision`, verbs `approve`, `reject`, name = approval | decision endpoint (`TokenReview` + `SubjectAccessReview`) |
 | Reconcile a runtime approval | resource `runtimeapprovals/reconcile`, verb `reconcile` | reconciliation endpoint |
