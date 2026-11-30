@@ -122,6 +122,23 @@ func TestBranchResultsThatOverflowBeforeTheEndStillEndPersistable(t *testing.T) 
 	st := run(t, e, start(t, e), func(m Message) Event { return report(m, complete(big)) })
 	wantOutcome(t, st, PhaseFailed, ReasonStateTooLarge)
 	assertPersistable(t, st)
+
+	// The call whose reply overflowed the ledger really used 10 tokens. It must be
+	// charged that, not its whole 20,000 token allowance, and it must not be sent a
+	// cancel for a reply that was already received.
+	if st.Counters.TokensUsed != 20 || st.Counters.TokensReserved != 0 {
+		t.Fatalf("usage = %+v, want the 10 + 10 reported tokens and none reserved", st.Counters)
+	}
+	for _, d := range st.Dispatches {
+		if d.Kind == DispatchCancel {
+			t.Fatalf("a cancel %s was issued for a call whose reply had already arrived", d.ID)
+		}
+	}
+	for _, task := range st.Tasks {
+		if !task.State.Terminal() {
+			t.Fatalf("task %s is still %s", task.ID, task.State)
+		}
+	}
 }
 
 // compactTerminal is the last line: it must hold for a terminal ledger of any
@@ -140,7 +157,7 @@ func TestOverBudgetTerminalLedgersAreCompactedWithoutLosingTheCause(t *testing.T
 		next.Tasks[0].Result = &Content{Text: huge, Origins: []string{"lead"}}
 		next.Input.Text = huge
 
-		got, err := e.bound(prev, next)
+		got, err := e.bound(prev, next, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -167,7 +184,7 @@ func TestOverBudgetTerminalLedgersAreCompactedWithoutLosingTheCause(t *testing.T
 			next.Dispatches = append(next.Dispatches, Dispatch{ID: "t1." + strings.Repeat("0", 1) + string(rune('a'+i%26)) + string(rune('a'+(i/26)%26)) + string(rune('a'+(i/676)%26)), Kind: DispatchContinue, TaskID: "t1", Recipient: "lead", Note: note, Status: DispatchReported})
 		}
 
-		got, err := e.bound(prev, next)
+		got, err := e.bound(prev, next, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

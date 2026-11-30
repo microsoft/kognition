@@ -147,7 +147,7 @@ func (e *Engine) Start(input string) (State, error) {
 		}
 	}
 	e.progress(&st)
-	return e.bound(State{}, st)
+	return e.bound(State{}, st, nil)
 }
 
 // Apply records one event and returns the next ledger. An invalid event returns
@@ -190,7 +190,7 @@ func (e *Engine) Apply(st State, ev Event) (State, error) {
 		return st, err
 	}
 	e.progress(&next)
-	return e.bound(st, next)
+	return e.bound(st, next, ev)
 }
 
 // Recover resolves dispatches that were committed but never acknowledged. After
@@ -209,10 +209,10 @@ func (e *Engine) Recover(st State) (State, error) {
 		}
 	}
 	e.progress(&next)
-	return e.bound(st, next)
+	return e.bound(st, next, nil)
 }
 
-func (e *Engine) bound(prev, next State) (State, error) {
+func (e *Engine) bound(prev, next State, ev Event) (State, error) {
 	raw, err := json.Marshal(next)
 	if err != nil {
 		return prev, err
@@ -231,6 +231,17 @@ func (e *Engine) bound(prev, next State) (State, error) {
 	}
 	fb := prev.clone()
 	e.beginStop(&fb, PhaseFailed, ReasonStateTooLarge, nil)
+	// The reply that overflowed the ledger is dropped, but the call really happened:
+	// account for the tokens it reported and end its task, instead of cancelling a
+	// call whose reply already arrived and charging it the whole dispatch allowance.
+	// Only a turn report carries usage here; if replaying it fails, the usual cancel
+	// path (which charges the allowance) still applies.
+	if r, ok := ev.(TurnReport); ok {
+		_ = e.applyReport(&fb, TurnReport{
+			TaskID: r.TaskID, Turn: r.Turn, Actor: r.Actor, Epoch: r.Epoch, Status: ReportFailed,
+			Failure: ReasonStateTooLarge, TokensUsed: r.TokensUsed, TokensKnown: r.TokensKnown,
+		})
+	}
 	e.drain(&fb)
 	if fb.Phase.Terminal() && encodedSize(fb) > MaxStateBytes {
 		fb = compactTerminal(fb)
