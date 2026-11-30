@@ -50,18 +50,28 @@ func (a *WorkflowRunAuthorizer) Validate(ctx context.Context, req *Request) *Res
 	if err := json.Unmarshal(req.Object, &run); err != nil {
 		return denyWorkflowRun("invalid WorkflowRun JSON: %v", err)
 	}
+	var previous v1alpha1.WorkflowRun
+	hasPrevious := req.Operation == OperationUpdate && len(req.OldObject) > 0
+	if hasPrevious {
+		if err := json.Unmarshal(req.OldObject, &previous); err != nil {
+			return denyWorkflowRun("invalid previous WorkflowRun JSON: %v", err)
+		}
+		// Once the controller has snapshotted the Workflow it executes the snapshot,
+		// whatever spec.workflowRef says. Authorizing a changed (or cleared) reference
+		// would check a Workflow that is not the one running, so the reference is
+		// immutable from then on. This holds for every identity, the controller
+		// included, and is decided before any review.
+		started := run.Status.SnapshotSpec != nil || previous.Status.SnapshotSpec != nil
+		if started && previous.Spec.WorkflowRef.Name != run.Spec.WorkflowRef.Name {
+			return denyWorkflowRun("spec.workflowRef is immutable once the run has started: the snapshot of workflow %q is executing", previous.Spec.WorkflowRef.Name)
+		}
+	}
 	workflow := run.Spec.WorkflowRef.Name
 	if workflow == "" {
 		return &Response{Allowed: true}
 	}
-	if req.Operation == OperationUpdate && len(req.OldObject) > 0 {
-		var previous v1alpha1.WorkflowRun
-		if err := json.Unmarshal(req.OldObject, &previous); err != nil {
-			return denyWorkflowRun("invalid previous WorkflowRun JSON: %v", err)
-		}
-		if sameRunExecution(previous.Spec, run.Spec) {
-			return &Response{Allowed: true}
-		}
+	if hasPrevious && sameRunExecution(previous.Spec, run.Spec) {
+		return &Response{Allowed: true}
 	}
 	if _, exempt := a.exempt[req.UserInfo.Username]; exempt {
 		return &Response{Allowed: true}
