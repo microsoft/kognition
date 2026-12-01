@@ -88,12 +88,14 @@ server][k8s-ext]).
    `create` on the kind in the managed namespaces, as they do for other
    controller-written kinds.
 
-5. **Readers use the caller's own credentials, so no new server exists.**
-   `kognitionctl dashboard` and the trust-decision query read `AuditBatch` objects
-   through the caller's kubeconfig, and a hosted Studio does so with the person's
-   token (ADR-0032). The query logic (`observability.QueryTrustDecisions`) is
-   unchanged. It works for certificate and token principals alike, because the
-   kube-apiserver authenticates both.
+5. **Readers use the caller's own credentials on `AuditBatch` only, so no new
+   server exists.** `kognitionctl dashboard` and the trust-decision query read
+   `AuditBatch` objects through the caller's kubeconfig, and a hosted Studio does so
+   with the person's token (ADR-0032). The query logic
+   (`observability.QueryTrustDecisions`) is unchanged. It works for certificate and
+   token principals alike, because the kube-apiserver authenticates both. Nothing
+   reads a legacy ledger ConfigMap with an auditor's credentials: decision 1 denies
+   them, so a reader that fell back to ConfigMaps would only receive `Forbidden`.
 
 6. **Entries stay metadata.** A writer that needs to point at content records an
    identifier or a digest, never the content, so that the `evidence` class does not
@@ -102,11 +104,36 @@ server][k8s-ext]).
    writers against this rule and add a test that fails if an entry's `details`
    carries a prompt, a result or record content.
 
-7. **Migration is by dual read, not by rewriting.** A chart value selects where
-   writers append: `configmap` (today's behavior, the default in the first release)
-   and `crd`. The query reads both for the retention window, so a switch loses
-   nothing, and old ConfigMaps keep their admission protection until retention
-   removes them. The default moves to `crd` in a later release.
+7. **Migration is a privileged copy into `AuditBatch`, not a read by the auditor.**
+   A chart value selects where writers append: `crd` (the default) or `configmap`
+   (today's behavior, kept for one release as a rollback). History moves by an
+   importer that runs as the controller's identity. The chart already gives that
+   identity `get`, `list` and `create` on ConfigMaps in the controller namespace, and
+   decision 4 gives it `create` on `AuditBatch`, so it is the party that can read the
+   legacy ledger and write the new one without widening any human role:
+   - It copies each legacy ledger ConfigMap into one `AuditBatch` in the batch's
+     workspace namespace. The copy is one to one, because a batch already holds a
+     single workspace (`AppendBatch` enforces it), and it keeps the object name,
+     which is derived from the entry IDs. A repeat therefore creates nothing, and
+     the importer is safe to run again, to resume, and to catch batches written to
+     ConfigMaps just before the switch.
+   - Entries are copied unchanged. An annotation records the source ConfigMap and
+     the entry count, and the importer verifies the count and the set of entry IDs
+     before it marks a batch done.
+   - It applies the content rule of decision 6 to each batch. A batch whose
+     `details` carry content is not imported, stays where it is, and is reported,
+     so migration cannot widen who can read content.
+   - Legacy ConfigMaps keep their admission protection until retention removes
+     them. Retention covers both kinds for the window.
+   - Until the importer reports that it is complete, the readers tell an auditor
+     that evidence before a stated time is not yet available to the role, rather
+     than returning a silently partial answer.
+
+   In `configmap` mode an auditor sees no ledger evidence at all, only CRD evidence;
+   that is the accepted cost of the rollback and is documented. Platform
+   administrators who hold cluster-wide rights can still read legacy ConfigMaps
+   directly. Switching back from `crd` to `configmap` does not copy `AuditBatch`
+   objects back; they stay readable under RBAC.
 
 8. **Reading evidence is itself auditable.** Reads of `auditbatches` are Kubernetes
    API requests. The access-control guide documents an API server audit policy rule
@@ -120,8 +147,12 @@ server][k8s-ext]).
 principals: an auditor reads the batches in its namespace and not another's; a
 principal without the role is refused; no shipped role can read a ConfigMap in the
 controller namespace; no human can create, update or delete a batch (the webhook
-refuses it); a switch of the writer between `configmap` and `crd` leaves the query
-result unchanged; and the content rule's test passes for every writer.
+refuses it); no reader uses an auditor's credentials on a ConfigMap; after the
+importer completes, the auditor's query over a range returns the same entries
+(count and IDs) as an administrator's read of the legacy ConfigMaps for that range;
+running the importer again creates nothing; a legacy batch that carries content is
+not imported and is reported; before completion the readers state the coverage gap;
+and the content rule's test passes for every writer.
 
 ## Open decisions
 
@@ -129,8 +160,8 @@ result unchanged; and the content rule's test passes for every writer.
 | --- | --- | --- | --- |
 | OD-5a | Use a CRD (decision 2) or an aggregated evidence API (option D)? | CRD: no new component, native RBAC, works with the existing readers. | T-0466 |
 | OD-5b | Who reads `evidence`? | `kognition-auditor` in its namespace and `kognition-platform-admin` cluster-wide. | T-0466 |
-| OD-5c | Migrate old batches or only read both? | Read both for the retention window; no rewrite. | T-0466 |
-| OD-5d | Does the first release keep `configmap` as the default writer? | Yes, with `crd` opt-in, then flip after a release. | T-0466 |
+| OD-5c | How does old evidence reach the auditor? | A controller-identity importer copies each legacy batch into an `AuditBatch` (decision 7). The auditor never reads ConfigMaps, so a dual read with its credentials is not an option. | T-0466 |
+| OD-5d | Which writer is the default in the first release? | `crd`, shipped in the same release as the importer and the reader changes, with `configmap` selectable for one release as a rollback. A `configmap` default would leave all new evidence unreadable to the auditor. | T-0466 |
 | OD-5e | Do any current writers record content in `details`? | Unknown for the reasoning, tool, model and knowledge writers; review first (decision 6). | T-0466 |
 
 ## Consequences
@@ -141,8 +172,8 @@ result unchanged; and the content rule's test passes for every writer.
 - The ledger moves from one namespace to the namespaces it describes, so a team's
   evidence lives, and is deleted with, its workspace. Platform events stay in the
   controller namespace.
-- The platform gains a CRD and its schema, admission rule, printer columns and a
-  second reader for a while. Object size and etcd load are the same as the
+- The platform gains a CRD and its schema, admission rule, printer columns, and an
+  importer (with its progress report) for as long as legacy batches exist. Object size and etcd load are the same as the
   ConfigMaps they replace (the 900 KiB bound and the 1.5 MiB object limit do not
   change), but a `list` returns whole batches, so readers must page and filter by
   the labels.
@@ -162,6 +193,8 @@ result unchanged; and the content rule's test passes for every writer.
 | D. An aggregated evidence API (virtual read-only resources) | Server-side filtering and no etcd growth, but a new always-on component with its own availability, TLS and registration. Kept as the fallback and as a candidate for the US-0121 extension server. |
 | E. A controller-hosted HTTP endpoint that does TokenReview and SubjectAccessReview | TokenReview authenticates a bearer token and cannot authenticate a client certificate, so certificate principals, which the kind tier proves matter, would be refused. Also a new component. |
 | F. A webhook or CEL authorizer that reads label selectors (KEP-4601) | Needs an authorization configuration on the API server, which managed services do not offer to customers, and moves policy out of RBAC. |
+| G. Migrate by a dual read with the auditor's credentials | Cannot work: the auditor is denied ConfigMaps (decision 1), so the legacy read returns `Forbidden`, and ignoring that error silently drops legacy evidence. Granting ConfigMaps to make it work is option A. |
+| H. Write every batch to both a ConfigMap and an `AuditBatch` | Two creates are not one atomic append, so a failure between them leaves the stores different. A one-time, idempotent copy by a privileged identity keeps the append atomic and the stores comparable. |
 
 ## Out of scope
 

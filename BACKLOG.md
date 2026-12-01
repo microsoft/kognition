@@ -3751,7 +3751,7 @@ endpoints, non-CRD audit evidence) are stated, not hidden.
 
 | ID | Test | Traces |
 |---|---|---|
-| TC-0411 | **Not scheduled:** Requests carry the signed-in user's identity end to end and Kubernetes audit names that user; a missing or expired credential ends the session and never falls back to a shared identity; the Studio account is denied `impersonate`, `bind` and `escalate`; a forged or replayed session cookie from another browser is refused. | FR-0417, MVP-3 |
+| TC-0411 | **Not scheduled:** Requests carry the signed-in user's identity end to end and Kubernetes audit names that user; a missing or expired credential ends the session and never falls back to a shared identity; the Studio account is denied `impersonate`, `bind` and `escalate`; a forged, expired or invalidated (after logout) session cookie is refused. Replay of a valid cookie from another browser is not a criterion: the cookie is a bearer credential and is not browser-bound (ADR-0032, OD-4e). | FR-0417, MVP-3 |
 | TC-0412 | **Not scheduled:** User credentials are never persisted or logged, and expiry and refresh behave as documented. | FR-0417, MVP-3 |
 
 #### US-0123 - Auditor Access to Non-CRD Evidence - NOT APPROVED
@@ -3762,13 +3762,13 @@ endpoints, non-CRD audit evidence) are stated, not hidden.
 
 | ID | Task | US |
 |---|---|---|
-| T-0465 | **Drafted** as [ADR-0033](docs/adr/0033-auditor-access-to-evidence.md) (Proposed, awaiting owner review): the audit ledger becomes a namespaced, immutable, controller-written `AuditBatch` resource in a new `evidence` class that `kognition-auditor` reads, so no role needs `configmaps`; readers use the caller's own credentials; migration is by dual read. Traces: FR-0415. | US-0123 |
-| T-0466 | After ADR-0033 is accepted, implement it: first review the `reasoning_step`, `tool_call`, `model_call` and `knowledge_query` audit writers and add a test that an entry's `details` never carries content; then the `AuditBatch` CRD, its class and catalog entry, the admission rule and writer permissions, the `configmap`/`crd` writer switch with dual read, the reader changes in `kognitionctl` and the access-control guide. Traces: FR-0415. | US-0123 |
+| T-0465 | **Drafted** as [ADR-0033](docs/adr/0033-auditor-access-to-evidence.md) (Proposed, awaiting owner review): the audit ledger becomes a namespaced, immutable, controller-written `AuditBatch` resource in a new `evidence` class that `kognition-auditor` reads, so no role needs `configmaps`; readers use the caller's own credentials on `AuditBatch` only; legacy batches move by a controller-identity importer, never by a read with the auditor's credentials. Traces: FR-0415. | US-0123 |
+| T-0466 | After ADR-0033 is accepted, implement it: first review the `reasoning_step`, `tool_call`, `model_call` and `knowledge_query` audit writers and add a test that an entry's `details` never carries content; then the `AuditBatch` CRD, its class and catalog entry, the admission rule and writer permissions, the `crd` default with the `configmap` rollback switch, the controller-identity importer of legacy batches (idempotent, verified, content-checked, with a coverage report), the reader changes in `kognitionctl` and the access-control guide. Traces: FR-0415. | US-0123 |
 | T-0466 | After approval, implement it and extend `kognition-auditor` accordingly. Traces: FR-0415. | US-0123 |
 
 | ID | Test | Traces |
 |---|---|---|
-| TC-0413 | **Not scheduled:** An auditor reads the batches of its own namespace and not another's, for a certificate and a token principal; a non-auditor is denied; no shipped role can read a ConfigMap in the controller namespace; no human can create, update or delete a batch; switching the writer between `configmap` and `crd` leaves the query result unchanged; and `data` content stays excluded, with a test over every writer that an entry's `details` carries no content. | FR-0415, MVP-4 |
+| TC-0413 | **Not scheduled:** An auditor reads the batches of its own namespace and not another's, for a certificate and a token principal; a non-auditor is denied; no shipped role can read a ConfigMap in the controller namespace; no human can create, update or delete a batch; no reader uses an auditor's credentials on a ConfigMap; after the importer completes the auditor's query over a range returns the same entries as an administrator's read of the legacy ConfigMaps for it, a repeat of the importer creates nothing, a legacy batch that carries content is not imported and is reported, and before completion the readers state the coverage gap; and `data` content stays excluded, with a test over every writer that an entry's `details` carries no content. | FR-0415, MVP-4 |
 
 ---
 

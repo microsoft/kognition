@@ -102,6 +102,19 @@ exempt.
    server performs it per request or per session. No client certificate is used:
    a browser session cannot present one to the API server.
 
+   **Residual risk: the cookie is a bearer credential.** An opaque session cookie
+   authenticates whoever presents it, so a copy taken from a browser or its host
+   works from another machine until the session ends. `HttpOnly`, `Secure`,
+   `SameSite` and CSRF protection stop script access, cross-site requests and
+   network exposure; they do not bind the cookie to the browser it was issued to,
+   and this decision does not claim they do. What limits the damage is the short
+   lifetime and idle timeout (decision 4), invalidation on logout and when the
+   token is rejected, and the fact that a stolen session is bounded by that
+   person's own role and visible in the audit under that person's name. Binding
+   the session to the browser (for example with device-bound session credentials,
+   which are still emerging, or mutual TLS) is not required for the first release;
+   it is OD-4e.
+
 3. **Impersonation is not used.** It is excluded from this decision, not forbidden
    forever. A later ADR may accept it for a cluster whose API server cannot accept
    the provider's tokens, and only when all of these hold: constrained
@@ -142,8 +155,10 @@ authorized as the person (an allowed and a denied action, and the admission hook
 refuse as that person); the Kubernetes audit entry names the person; an expired
 or revoked token ends the session and never succeeds under another identity; the
 Studio's own account is denied `impersonate`, `bind` and `escalate`; no token
-appears in any log or response; and a request with a forged or replayed session
-cookie from another browser is refused.
+appears in any log or response; and a request with a forged, expired or
+invalidated (for example after logout) session cookie is refused. Replay of a
+valid cookie copied to another browser is not a criterion, because decision 2
+does not bind the cookie to a browser (see the residual risk there).
 
 ## Open decisions
 
@@ -153,6 +168,7 @@ cookie from another browser is refused.
 | OD-4b | Session lifetime and idle timeout. | 8 hours maximum, 30 minutes idle, both configurable and only reducible below a chart ceiling. | T-0464 |
 | OD-4c | Where session tokens live with more than one Studio replica. | In memory with sticky routing, so a lost replica signs people out. A shared encrypted store needs its own review. | T-0464 |
 | OD-4d | Which token exchange flows the first release supports. | Authorization code with PKCE, and RFC 8693 where the provider offers it; provider-specific on-behalf-of flows by request. | T-0464 |
+| OD-4e | Require a browser-bound proof for the session cookie? | No for the first release: accept the residual risk in decision 2 and the short lifetimes. Revisit when a standard mechanism is widely supported by the browsers the Studio targets. | T-0464 |
 
 ## Consequences
 
@@ -169,14 +185,24 @@ cookie from another browser is refused.
   the controller runs it after admission has authorized the person.
 - A hosted Studio becomes a token-holding service and must be operated like one
   (TLS, network policy, minimal egress, no debug endpoints that dump sessions).
-- Chat from the hosted Studio depends on OD-1. The local Studio's invoke path lists
-  the agent's Pods and reads the runtime token Secret with the caller's own rights
-  (`cmd/kognitionctl/cmd/k8sclient.go`). A hosted Studio must not do that with any
+- Chat from the hosted Studio uses the path the Studio already takes in Kubernetes
+  mode, which is the `AgentInstance` flow decided in ADR-0031 (OD-1, option C,
+  T-0468): the route calls `studioInvokeAgentK8s`, which reads the Agent, creates an
+  `AgentInstance` and polls it, all with the caller's credential. Admission requires
+  `invoke` on the Agent for that person, and the opt-in `kognition-chat` role holds
+  `create` and `get`, so it works with the person's token and needs no Pod, Secret or
+  port-forward access. The runtime-direct helpers in `k8sclient.go`
+  (`resolveAgentBaseURL`, `resolveAgentRuntimeAuthorization`), which list the agent's
+  Pods, read the runtime token Secret and port-forward, are not on any registered
+  route and only tests call them. A hosted Studio must not adopt them with any
   identity of its own: a shared account that reads Secrets is the shared privileged
   identity FR-0417 forbids, and the token it read would let a caller reach the agent
-  runtime around authorization. With a person's token the call fails closed for
-  every role that follows ADR-0031, because none reads Pods or Secrets. The
-  supported chat path for a hosted Studio is the `AgentInstance` flow of ADR-0031.
+  runtime around authorization. With a person's token they fail closed for every role
+  that follows ADR-0031, because none reads Pods or Secrets. Namespace-wide visibility
+  of other callers' instances remains the accepted limit recorded in ADR-0031 (G1).
+- A stolen session cookie is usable from another browser until the session ends
+  (decision 2). The exposure is bounded by the person's own role, the lifetimes in
+  decision 4 and the audit trail naming that person.
 
 ## Alternatives considered
 
