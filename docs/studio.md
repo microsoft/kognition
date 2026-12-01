@@ -21,7 +21,8 @@ go run ./cmd/kognitionctl studio --mode standalone --server http://127.0.0.1:808
 Use the printed local URL. Select Kubernetes mode only with the intended existing
 kubeconfig, context and namespace. Studio uses that caller's existing access;
 Deploy changes the selected backend and remains subject to its admission,
-authorization and installation controls.
+authorization and installation controls. See [Access control](concepts/access-control.md)
+for the Kubernetes roles that decide what that access is.
 
 ## Author Resources
 

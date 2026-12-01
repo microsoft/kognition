@@ -26,6 +26,13 @@ authentication, RBAC, TLS, and audit apply. The controls in the "API
 authentication" and "TLS" sections below are specific to **standalone mode**.
 Network, pod-hardening, PDB, and provider-auth controls apply to both.
 
+In kubernetes mode, people and automation get access through the `kognition-*`
+ClusterRoles, which you bind to your users and groups. Submission checks for
+`WorkflowRun`, `AgentJob` and `Solution` run in the validating webhook, so
+`webhook.failurePolicy` must stay `Fail` (the chart refuses `Ignore` unless
+`webhook.allowFailOpen` is `true`). See [Access control](concepts/access-control.md)
+for the roles, the checks and their limits.
+
 ### Failure-log confidentiality
 
 Tool Gateway invocation-failure logs retain namespace, Agent, Tool and invocation
@@ -751,5 +758,9 @@ Bedrock) respectively.
 - [ ] Use `values-production.yaml` as a base, then set private image registry,
   production certificate issuer, and external service endpoints
 - [ ] Secretless provider auth where possible (managed / workload identity)
+- [ ] Kubernetes mode: bind the `kognition-*` ClusterRoles to your users and groups
+  and keep `webhook.failurePolicy: Fail`; review who holds
+  `kognition-access-admin` and `kognition-grant-admin`
+  ([Access control](concepts/access-control.md))
 - [ ] `podDisruptionBudget.enabled: true` and `replicaCount > 1` for HA
 - [ ] Rotate any credential that was ever exposed outside a Secret

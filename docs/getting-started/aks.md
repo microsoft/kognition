@@ -201,5 +201,11 @@ Then configure an approved model and its credentials in `team-a`, preferably usi
 workload identity where supported by the selected provider. Follow
 [First agent](first-agent.md) to create the Agent and ModelGrant and verify a turn.
 
+To give other people access, bind the `kognition-*` ClusterRoles to the Entra
+groups that AKS presents to Kubernetes, using a `RoleBinding` in each workload
+namespace. The roles are installed unbound; see
+[Access control](../concepts/access-control.md). Creating and managing the
+groups is outside Kognition.
+
 For additional profile details, see the [AKS deployment reference](../../deploy/aks/README.md)
 and [kubelogin authentication guidance](https://learn.microsoft.com/en-us/azure/aks/kubelogin-authentication).

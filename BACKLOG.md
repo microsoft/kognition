@@ -3663,7 +3663,7 @@ endpoints, non-CRD audit evidence) are stated, not hidden.
 | TC-0414 | **Passing:** A principal with `create` on `workflowruns` but without `use` on workflow B cannot create an ordinary (non-protected) `WorkflowRun` for B, and can for workflow A when `resourceNames` names A; namespaces are isolated; a review error, a missing reviewer and an anonymous user are denied; unchanged updates are not re-reviewed; the reference of a run that has a snapshot cannot be changed or cleared by anyone, including the controller account, while an input change on it is reviewed against the Workflow that is executing, and before the snapshot a repoint is still an ordinary reviewed change (hook and webhook-handler level); the controller account is exempt only when configured; verified on a real API server. The deployed-webhook run moves to the kind tier (T-0459). | FR-0413, FR-0414, MVP-3 |
 | TC-0416 | **Passing:** A principal who can create a `Solution` but lacks `create` on `agentjobs` or `workflowruns`, or `invoke` on the target Agent or `use` on the target Workflow, is denied a `Solution` with that target; a principal holding them is accepted; `resourceNames` and namespace scoping hold on a real API server; an evaluation error, a missing reviewer, an anonymous user and an unresolvable AgentService are denied; unchanged updates are not re-reviewed; the intent gateway account is exempt only when configured. The deployed-webhook run moves to the kind tier (T-0459). | FR-0413, MVP-3 |
 
-#### US-0118 - Access Control Documentation - PLANNED
+#### US-0118 - Access Control Documentation - DONE (website build and link check run in CI)
 
 > As **Patricia**, I want clear, verified documentation of the roles, the responsibility boundary and the known limitations, so that I can grant access correctly without reading source.
 
@@ -3671,14 +3671,14 @@ endpoints, non-CRD audit evidence) are stated, not hidden.
 
 | ID | Task | US |
 |---|---|---|
-| T-0453 | Add the reader guide `docs/concepts/access-control.md` and register it with the website (`website/site.mjs`, sidebar, tests): responsibility boundary, role catalog, bundles, neutral binding examples, custom actions, limitations (interactive chat needs `AgentInstance` rights no role grants, `use` enforced for protected submissions only, `SecretRef` unreadable by viewer and auditor, access-admin as a privileged delegator, bearer-only decision endpoints, non-CRD evidence) and the verification command. State only behavior verified by US-0116. Traces: FR-0418, FR-0410. | US-0118 |
-| T-0454 | Update the operator documents: the [security guide](docs/security.md) (Kubernetes access control and the bearer-token boundary of decision endpoints), the Kubernetes and AKS getting-started guides (grant access after install), [Studio](docs/studio.md) and the CLI reference; add content-map and resource-model links. Traces: FR-0418. | US-0118 |
-| T-0455 | Generate the role and class tables used in the documents from the catalog and add a drift test so documentation, chart and catalog cannot diverge. Traces: FR-0418, FR-0411. | US-0118 |
+| T-0453 | **Done.** Added the reader guide `docs/concepts/access-control.md` and registered it (`website/site.mjs`, sidebar, content map): responsibility boundary, bundles, neutral binding example, custom actions, verification, separation of duties and limitations (chat needs `AgentInstance` rights no role grants, per-namespace visibility, access-admin as a privileged delegator, the `credential` class, unconstrained grants, fail-closed admission, bearer-only decision endpoints, revocation latency). Behavioral claims are limited to what the tests of US-0116, US-0117 and US-0119 and the existing decision-endpoint and admission tests verify. Traces: FR-0418, FR-0410. | US-0118 |
+| T-0454 | **Done.** Linked and summarized in the [security guide](docs/security.md) (section and production checklist), the Kubernetes and AKS getting-started guides, [Studio](docs/studio.md), the CLI reference (`auth can-i`, `auth list`) and the resource-model page. Traces: FR-0418. | US-0118 |
+| T-0455 | **Done.** `tools/access-catalog` also renders the role and class tables of the guide between generated-region markers, and `--check` (already a CI step) fails when either the chart template or the guide has drifted. Written test-first. Traces: FR-0418, FR-0411. | US-0118 |
 
 | ID | Test | Traces |
 |---|---|---|
-| TC-0401 | **Pending:** Drift: the role and class tables in documentation equal the catalog output; adding a kind or changing a role without updating the documents fails. | FR-0418, FR-0411 |
-| TC-0402 | **Pending:** The published page set test, `npm --prefix website run check`, the build and the link check pass with the new page; every code link resolves; each behavioral claim maps to a passing TC of US-0116 or US-0117. | FR-0418 |
+| TC-0401 | **Passing:** Drift: the role and class tables in documentation equal the catalog output; a stale or hand-edited region, a missing or duplicated marker and a CRLF checkout are handled; every role, kind and class appears, and the sensitive verbs (`bind`, `reconcile`, `approve`, `reject`, `invoke`, `use`) are shown. | FR-0418, FR-0411 |
+| TC-0402 | **Partially passing:** The published page set test (`website/tests`) passes locally. The Astro check, build and link check need Node 24 (or at least 22.23.4) and run in CI. | FR-0418 |
 
 #### US-0119 - Access Check and Denial Experience - PLANNED
 
@@ -3874,7 +3874,7 @@ only T-0458 with Studio work, which is the lowest priority and waits.
 | 2 | P1 | US-0115: T-0443, T-0445 | Done in the second implementation PR; T-0444 (opt-in aggregation) remains. OD-3 (install default) is implemented as the proposed default (enabled) and still needs maintainer confirmation. **Release gate:** the consumer role's `agentjobs` permission is unsafe until T-0470 (rank 4) lands, so ranks 2 to 4 are released together (see the EPIC release gate). | TC-0391, TC-0392 pass in the Go chart tests; the regression suite and the CI drift step pass. |
 | 3 | P1 | US-0116: T-0446..T-0449 | Done in the third implementation PR except the forged-identity admission proof, which moves to the kind tier (T-0459). The envtest API server enforces RBAC. | TC-0394, TC-0396, TC-0397 pass and TC-0395 passes except the forgery part, in the `integration` tier against Kubernetes 1.30.x. |
 | 4 | P1 | US-0117: T-0450, T-0451, T-0467, T-0469, T-0470, T-0472, T-0473 (all done) | T-0471 is optional (P3). T-0452 and T-0468 are blocked on the OD-2 and OD-1 decisions (see the ADR review section). | TC-0398 (partial, residual recorded), TC-0399, TC-0414, TC-0416, TC-0417, TC-0419 and TC-0420 pass; the review record lists accepted residuals. |
-| 5 | P1 | US-0118: T-0453..T-0455 | After ranks 2 and 3, so documentation states only verified behavior. Needs Node 24 for website validation. | TC-0401, TC-0402 pass. |
+| 5 | P1 | US-0118: T-0453..T-0455 (done) | After ranks 2 and 3, so documentation states only verified behavior. Website build and link check need Node 24 and run in CI. | TC-0401 passes; TC-0402 passes locally for the page set and awaits CI for the build and link check. |
 | 6 | P2 | US-0119: T-0456, T-0457 (done) | T-0458 (Studio advisory) remains at P3. | TC-0403, TC-0404 pass. |
 | 7 | P2 | US-0120: T-0459, T-0460 | After rank 2; needs the kind tier. | TC-0406..TC-0408 pass with a retained evidence record. |
 | 8 | P3 | T-0444 aggregation; T-0458 Studio advisory | After their stories' P1/P2 tasks. | TC-0393; TC-0405. |
