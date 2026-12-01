@@ -7,22 +7,35 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/kognition-ai/kognition/api/v1alpha1"
 )
 
 // AutonomyReviewValidator protects immutable review evidence and decision attribution.
-type AutonomyReviewValidator struct{}
+// The review's expiry and the TTL denial it leads to are platform-owned: only the
+// controller identity may write them, so no person or other ServiceAccount can
+// record a decision attributed to the platform.
+type AutonomyReviewValidator struct {
+	controllerUsername string
+}
 
-func NewAutonomyReviewValidator() *AutonomyReviewValidator { return &AutonomyReviewValidator{} }
-func (*AutonomyReviewValidator) Name() string              { return "autonomy-review-validator" }
+// NewAutonomyReviewValidator takes the controller's authenticated username
+// (system:serviceaccount:<namespace>:<name>). With an empty username nobody may
+// write platform-owned status.
+func NewAutonomyReviewValidator(controllerUsername string) *AutonomyReviewValidator {
+	return &AutonomyReviewValidator{controllerUsername: controllerUsername}
+}
+func (*AutonomyReviewValidator) Name() string { return "autonomy-review-validator" }
 func (*AutonomyReviewValidator) Handles(kind string, _ Operation) bool {
 	return kind == "AutonomyReview"
 }
 
-func (*AutonomyReviewValidator) Validate(_ context.Context, req *Request) *Response {
+func (v *AutonomyReviewValidator) isController(user UserInfo) bool {
+	return v.controllerUsername != "" && user.Username == v.controllerUsername
+}
+
+func (v *AutonomyReviewValidator) Validate(_ context.Context, req *Request) *Response {
 	var current v1alpha1.AutonomyReview
 	if err := json.Unmarshal(req.Object, &current); err != nil {
 		return denyAutonomyReview(fmt.Sprintf("invalid AutonomyReview: %v", err))
@@ -49,8 +62,8 @@ func (*AutonomyReviewValidator) Validate(_ context.Context, req *Request) *Respo
 		if _, err := time.Parse(time.RFC3339, current.Status.ExpiresAt); err != nil {
 			return denyAutonomyReview("status.expiresAt must be an RFC3339 timestamp")
 		}
-		if previous.Status.ExpiresAt == "" && !strings.HasPrefix(req.UserInfo.Username, "system:serviceaccount:") {
-			return denyAutonomyReview("only a controller service account may initialize status.expiresAt")
+		if previous.Status.ExpiresAt == "" && !v.isController(req.UserInfo) {
+			return denyAutonomyReview("only the controller may initialize status.expiresAt")
 		}
 	}
 	if previous.Status.Decision == current.Status.Decision {
@@ -75,8 +88,8 @@ func (*AutonomyReviewValidator) Validate(_ context.Context, req *Request) *Respo
 			return denyAutonomyReview("authenticated reviewer identity is required")
 		}
 		if current.Status.Decision == "Denied" && current.Status.Reason == "TTL expired" {
-			if !strings.HasPrefix(req.UserInfo.Username, "system:serviceaccount:") || current.Status.DecidedBy != "system/ttl" {
-				return denyAutonomyReview("only a controller service account may apply a TTL denial")
+			if !v.isController(req.UserInfo) || current.Status.DecidedBy != "system/ttl" {
+				return denyAutonomyReview("only the controller may apply a TTL denial")
 			}
 		} else if current.Status.DecidedBy != req.UserInfo.Username {
 			return denyAutonomyReview("status.decidedBy must match the authenticated reviewer")
