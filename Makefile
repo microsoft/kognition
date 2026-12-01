@@ -7,7 +7,7 @@
 	install uninstall fresh-kubernetes-demo foundry-creds kind-load cert-manager \
 	docker-k8s docker-standalone \
 	samples-list samples-install samples-full-install samples-provision-azure samples-uninstall \
-	status logs port-forward studio e2e e2e-kubernetes-memory e2e-kubernetes-audit e2e-kubernetes-access e2e-kubernetes-tool e2e-kubernetes-tool-resilience e2e-kubernetes-tool-monitoring e2e-kubernetes-runtime-tool e2e-kubernetes-tool-network-policy e2e-kubernetes-tool-exec-probe e2e-kubernetes-model e2e-kubernetes-capability-rotation e2e-kubernetes-agent-communication quickstart \
+	status logs port-forward studio e2e e2e-kubernetes-memory e2e-kubernetes-audit e2e-kubernetes-access e2e-kubernetes-access-chart e2e-kubernetes-tool e2e-kubernetes-tool-resilience e2e-kubernetes-tool-monitoring e2e-kubernetes-runtime-tool e2e-kubernetes-tool-network-policy e2e-kubernetes-tool-exec-probe e2e-kubernetes-model e2e-kubernetes-capability-rotation e2e-kubernetes-agent-communication quickstart \
 	observability observability-install observability-uninstall jaeger jaeger-install jaeger-ui jaeger-uninstall grafana-ui
 
 # Binary output directory
@@ -550,6 +550,10 @@ e2e-kubernetes-audit:
 ## e2e-kubernetes-access: Prove the human roles on a disposable kind cluster with certificate and token principals
 e2e-kubernetes-access:
 	pwsh -NoProfile -File e2e/kubernetes-access-e2e.ps1
+
+## e2e-kubernetes-access-chart: The same with the real chart and its admission webhook running (builds the controller image)
+e2e-kubernetes-access-chart:
+	pwsh -NoProfile -File e2e/kubernetes-access-e2e.ps1 -FullChart
 
 ## e2e-kubernetes-tool: Verify deployed Tool Gateway capability exchange, invocation, ledger, and policy revocation
 e2e-kubernetes-tool:

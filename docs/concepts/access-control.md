@@ -117,7 +117,7 @@ RBAC verbs for them and asks the cluster whether the caller holds the verb.
 | Author through a job | `agents`, verb `create` | At admission, for an `AgentJob` with an inline agent spec |
 | Approve or reject a runtime approval | `runtimeapprovals/decision`, verbs `approve` and `reject` | By the decision endpoint |
 | Reconcile a runtime approval | `runtimeapprovals/reconcile`, verb `reconcile` | By the reconciliation endpoint |
-| Decide an autonomy review | `autonomyreviews/status`, verbs `update` and `patch` | At admission, and the recorded decider must be the caller |
+| Decide an autonomy review | `autonomyreviews/status`, verbs `update` and `patch` | At admission, and the recorded decider must be the caller. The review's expiry and its TTL denial (`system/ttl`) are accepted from the controller alone |
 | Vote on a workflow approval gate | `approvaldecisions`, verb `create` | At admission, and the recorded approver must be the caller |
 | Delegate a grant | the target's resource (`tools`, `models`, `memoryclaims`, `externalagents`, `agentroles`, or the shared kind), verb `grant`, optionally by name | At admission, for every grant kind and for any update that delegates something new |
 
@@ -130,6 +130,12 @@ direct status write, so it goes through the Kognition decision endpoint, which
 performs the check. The webhook authorizes the person who made the request with a
 `SubjectAccessReview`. The controller's own service account is exempt, as is the
 intent gateway for `Solution` targets, because they act after those checks.
+An autonomy review's expiry and its automatic denial when the deadline passes
+(`decidedBy: system/ttl`) are the platform's own record, so the webhook accepts them
+only from the controller's service account, not from a person or any other
+ServiceAccount. It knows that identity from the `KOGNITION_CONTROLLER_NAMESPACE` and
+`KOGNITION_CONTROLLER_SERVICE_ACCOUNT` settings that the chart puts on the webhook
+Deployment; if they are missing, no one may write them and reviews stop expiring.
 
 You can scope `use` and `invoke` to named objects with `resourceNames` in a
 custom role. Because RBAC is additive, test a scoped grant with a principal that

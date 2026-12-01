@@ -74,6 +74,7 @@ type principal struct {
 type suite struct {
 	admin   *rest.Config
 	kube    kubernetes.Interface
+	dyn     dynamic.Interface
 	catalog accesscatalog.Catalog
 	crds    []accesscatalog.ShippedCRD
 	phase   string
@@ -121,6 +122,11 @@ func setup(kubeconfig string) (*suite, error) {
 		return nil, err
 	}
 
+	adminDyn, err := dynamic.NewForConfig(admin)
+	if err != nil {
+		return nil, err
+	}
+
 	crdDir := os.Getenv(crdDirEnv)
 	if crdDir == "" {
 		crdDir = "../../../../deploy/helm/kognition/crds"
@@ -137,7 +143,7 @@ func setup(kubeconfig string) (*suite, error) {
 		return nil, fmt.Errorf("%s must be %q, %q or %q, got %q", phaseEnv, phaseInert, phaseAggregated, phaseRemoved, phase)
 	}
 
-	built := &suite{admin: admin, kube: kube, catalog: accesscatalog.Default(), crds: crds, phase: phase, byRole: map[string]map[credential]*principal{}, builtIn: map[string]map[credential]*principal{}}
+	built := &suite{admin: admin, kube: kube, dyn: adminDyn, catalog: accesscatalog.Default(), crds: crds, phase: phase, byRole: map[string]map[credential]*principal{}, builtIn: map[string]map[credential]*principal{}}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	for _, namespace := range []string{nsA, nsB, identityNS} {
@@ -384,6 +390,30 @@ func (st *suite) probe(role accesscatalog.Role) (authorizationv1.ResourceAttribu
 // deletecollection is listed on purpose: the catalog never ships it, because it
 // deletes every object of a kind in one request, so no role may hold it.
 var standardVerbs = []string{"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"}
+
+// retryThroughWebhookOutage repeats a request while the chart's webhook is
+// unavailable. The webhook fails closed (failurePolicy Fail), so an outage refuses
+// requests with an internal error and never admits one; it becomes unavailable
+// when the node's kernel clock is not synchronized, which a VM can toggle. Any
+// other outcome is returned at once. Every attempt gets its own bounded context,
+// so the retry budget does not depend on the lifetime of the caller's context.
+func retryThroughWebhookOutage(call func(ctx context.Context) error) error {
+	deadline := time.Now().Add(webhookRetryBudget)
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), webhookAttemptTimeout)
+		err := call(ctx)
+		cancel()
+		if err == nil || !strings.Contains(err.Error(), "failed calling webhook") || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(2 * time.Second)
+	}
+}
+
+const (
+	webhookRetryBudget    = 6 * time.Minute
+	webhookAttemptTimeout = 30 * time.Second
+)
 
 const recordName = "e2e-binding-record"
 

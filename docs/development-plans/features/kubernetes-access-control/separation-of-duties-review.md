@@ -214,3 +214,41 @@ default, the refusal, the explicit opt-out and an invalid value.
 The admission `UserInfo` now carries the authenticated `uid`, the webhook handler
 populates it and the `SubjectAccessReview` sends it, so authorizers keyed on `uid`
 see the same identity the workflow `use` review already sent.
+
+### T-0477 Autonomy review expiry and TTL denial are controller-only
+
+Found by review of the kind tier (#76). The `AutonomyReview` validator accepted a
+TTL denial (`status.decision: Denied`, `reason: TTL expired`,
+`decidedBy: system/ttl`) and the first write of `status.expiresAt` from any
+ServiceAccount, because it tested only the `system:serviceaccount:` prefix. A
+ServiceAccount-token approver could therefore record a denial attributed to the
+platform, and any ServiceAccount could choose a review's deadline. A person's client
+certificate was already refused.
+
+| Written by | Before | Now |
+| --- | --- | --- |
+| The controller's service account | Accepted | Accepted |
+| Another ServiceAccount (a token principal, a gateway) | Accepted | Refused: `only the controller may ...` |
+| A person | Refused | Refused |
+
+The validator receives the controller's username the same way the
+`AgentIdentity` and `RuntimeApproval` validators do: the first username derived from
+`KOGNITION_CONTROLLER_NAMESPACE` and `KOGNITION_CONTROLLER_SERVICE_ACCOUNT`, which the
+chart sets on both the controller and the webhook Deployments. With no controller
+identity configured, nobody may write platform-owned review status, so a missing
+setting fails closed: a person still decides in their own name, and reviews stop
+expiring until the setting is restored. The standalone API server has no controller
+identity and its controller manager writes the store directly, so it is unaffected.
+A RuntimeApproval writer ServiceAccount is not the controller and is refused.
+
+Evidence: a table-driven unit test (every writer, the expiry and the denial,
+malformed and moved expiries, a decided review, no configured identity), a test that
+the production hooks and the controller assembly pass the identity from the
+environment (a RuntimeApproval writer and a same-named account in another namespace
+are refused), an envtest through a real API server and the real HTTP admission path
+with impersonated users, and the kind tier on the deployed webhook: a certificate and
+a token principal are refused, and the identity the chart configures as the controller
+(read from the webhook Deployment; the test speaks as it by impersonation, because the
+chart scales the controller to zero until it is activated) is accepted for the expiry
+and the TTL denial while a person, another ServiceAccount and a same-named account in
+another namespace are refused. The unit tests fail against the previous prefix check.

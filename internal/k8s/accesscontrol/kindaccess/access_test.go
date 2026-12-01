@@ -198,7 +198,11 @@ func classify(err error) (bool, error) {
 	case err == nil:
 		return true, nil
 	case apierrors.IsForbidden(err):
-		return false, nil
+		// RBAC's own refusal reads "... is forbidden: ...". With the chart's webhook
+		// deployed, an empty probe object is also refused by its validation, which
+		// reads `admission webhook "..." denied the request` and happens after RBAC
+		// has already allowed the request.
+		return strings.Contains(err.Error(), "admission webhook"), nil
 	case apierrors.IsUnauthorized(err):
 		return false, fmt.Errorf("the principal's credentials were rejected: %w", err)
 	case apierrors.IsNotFound(err), apierrors.IsInvalid(err), apierrors.IsBadRequest(err), apierrors.IsConflict(err), apierrors.IsAlreadyExists(err):
@@ -238,22 +242,24 @@ func TestRealRequestsAreAuthorizedAsTheReviewsSay(t *testing.T) {
 		for _, r := range requests {
 			p, crd := s.byRole[r.role][cred], crdByKind[r.kind]
 			t.Run(fmt.Sprintf("%s/%s/%s %s in %q", cred, r.role, r.verb, r.kind, r.namespace), func(t *testing.T) {
-				ctx := testContext(t)
 				resource := p.dyn.Resource(schema.GroupVersionResource{Group: crd.Group, Version: "v1alpha1", Resource: crd.Resource})
-				var err error
-				switch {
-				case r.verb == "list" && r.namespace == "":
-					_, err = resource.List(ctx, metav1.ListOptions{})
-				case r.verb == "list":
-					_, err = resource.Namespace(r.namespace).List(ctx, metav1.ListOptions{})
-				case r.verb == "create":
-					empty := &unstructured.Unstructured{Object: map[string]any{"apiVersion": crd.Group + "/v1alpha1", "kind": crd.Kind, "metadata": map[string]any{"name": "e2e-probe"}}}
-					if r.namespace == "" {
-						_, err = resource.Create(ctx, empty, metav1.CreateOptions{})
-					} else {
-						_, err = resource.Namespace(r.namespace).Create(ctx, empty, metav1.CreateOptions{})
+				err := retryThroughWebhookOutage(func(ctx context.Context) error {
+					var callErr error
+					switch {
+					case r.verb == "list" && r.namespace == "":
+						_, callErr = resource.List(ctx, metav1.ListOptions{})
+					case r.verb == "list":
+						_, callErr = resource.Namespace(r.namespace).List(ctx, metav1.ListOptions{})
+					case r.verb == "create":
+						empty := &unstructured.Unstructured{Object: map[string]any{"apiVersion": crd.Group + "/v1alpha1", "kind": crd.Kind, "metadata": map[string]any{"name": "e2e-probe"}}}
+						if r.namespace == "" {
+							_, callErr = resource.Create(ctx, empty, metav1.CreateOptions{})
+						} else {
+							_, callErr = resource.Namespace(r.namespace).Create(ctx, empty, metav1.CreateOptions{})
+						}
 					}
-				}
+					return callErr
+				})
 				got, classifyErr := classify(err)
 				if classifyErr != nil {
 					t.Fatal(classifyErr)
