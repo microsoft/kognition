@@ -14,13 +14,15 @@ import (
 // ErrInvalidState rejects a ledger that fails strict decoding or integrity checks.
 var ErrInvalidState = errors.New("collaboration: invalid ledger")
 
-// Encode renders the ledger for persistence and enforces the size bound.
+// Encode renders the ledger for persistence and enforces the size bound. A running
+// ledger must fit the budget; a terminal one may use the headroom up to the hard
+// ceiling, which is what Decode accepts, so Encode never writes what Decode rejects.
 func Encode(st State) ([]byte, error) {
 	raw, err := json.Marshal(st)
 	if err != nil {
 		return nil, err
 	}
-	if len(raw) > MaxStateBytes && !st.Phase.Terminal() {
+	if len(raw) > MaxPersistedStateBytes || (len(raw) > MaxStateBytes && !st.Phase.Terminal()) {
 		return nil, ErrStateTooLarge
 	}
 	return raw, nil
@@ -28,7 +30,7 @@ func Encode(st State) ([]byte, error) {
 
 // Decode strictly parses a persisted ledger and checks its integrity.
 func Decode(raw []byte) (State, error) {
-	if len(raw) == 0 || len(raw) > 1<<20 {
+	if len(raw) == 0 || len(raw) > MaxPersistedStateBytes {
 		return State{}, fmt.Errorf("%w: size", ErrInvalidState)
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))

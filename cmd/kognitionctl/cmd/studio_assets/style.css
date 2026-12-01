@@ -1207,10 +1207,26 @@ summary:focus-visible {
   border: 1px solid var(--border);
   background: var(--panel-3);
 }
-.run-step-note.bad {
+.run-step-note.bad,
+.run-step-note.failed {
   border-color: var(--bad);
   background: rgba(248, 81, 73, 0.10);
   color: var(--bad);
+}
+.run-step-note.running {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.run-step-note.pending {
+  border-color: var(--warn);
+  background: rgba(210, 153, 34, 0.10);
+  color: var(--warn);
+}
+.run-step-note.success {
+  border-color: var(--good);
+  background: rgba(63, 185, 80, 0.10);
+  color: var(--good);
 }
 .collab-panel {
   display: flex;
