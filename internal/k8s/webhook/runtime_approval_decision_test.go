@@ -78,6 +78,8 @@ func TestRuntimeApprovalDecisionHandlerFailsClosedBeforeMutation(t *testing.T) {
 		{name: "access denied", tokenResponse: authenticatedTokenReview(), accessResponse: &authorizationv1.SubjectAccessReview{Status: authorizationv1.SubjectAccessReviewStatus{Denied: true}}, wantStatus: http.StatusForbidden},
 		{name: "explicit denial overrides allow", tokenResponse: authenticatedTokenReview(), accessResponse: &authorizationv1.SubjectAccessReview{Status: authorizationv1.SubjectAccessReviewStatus{Allowed: true, Denied: true}}, wantStatus: http.StatusForbidden},
 		{name: "access review unavailable", tokenResponse: authenticatedTokenReview(), accessError: errors.New("unavailable"), wantStatus: http.StatusServiceUnavailable},
+		{name: "evaluation error is unavailable even when allowed", tokenResponse: authenticatedTokenReview(), accessResponse: &authorizationv1.SubjectAccessReview{Status: authorizationv1.SubjectAccessReviewStatus{Allowed: true, EvaluationError: "policy unavailable"}}, wantStatus: http.StatusServiceUnavailable},
+		{name: "evaluation error without an allow is unavailable", tokenResponse: authenticatedTokenReview(), accessResponse: &authorizationv1.SubjectAccessReview{Status: authorizationv1.SubjectAccessReviewStatus{EvaluationError: "policy unavailable"}}, wantStatus: http.StatusServiceUnavailable},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -126,6 +128,24 @@ func TestRuntimeApprovalDecisionHandlerRejectsRuntimeIdentityBeforeAuthorization
 	}
 	if decisions.calls != 0 {
 		t.Fatalf("DecideRuntimeApproval calls = %d, want 0", decisions.calls)
+	}
+}
+
+func TestRuntimeApprovalDecisionHandlerMapsSelfApprovalToForbidden(t *testing.T) {
+	invocationID := "invocation-a"
+	name := runtimeapproval.CanonicalName("team-a", invocationID)
+	decisions := &recordingRuntimeApprovalDecisionStore{err: store.ErrSelfApproval}
+	handler := NewRuntimeApprovalDecisionHandler(
+		&recordingTokenReviewer{response: authenticatedTokenReview()},
+		&recordingSubjectAccessReviewer{response: &authorizationv1.SubjectAccessReview{Status: authorizationv1.SubjectAccessReviewStatus{Allowed: true}}},
+		decisions,
+	)
+	response := serveRuntimeApprovalDecision(t, handler, "token-a", map[string]any{
+		"namespace": "team-a", "name": name, "invocationID": invocationID,
+		"decision": "approve", "expectedResourceVersion": 7,
+	})
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want %d: %s", response.Code, http.StatusForbidden, response.Body.String())
 	}
 }
 

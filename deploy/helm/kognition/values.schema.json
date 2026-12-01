@@ -47,9 +47,31 @@
       },
       "additionalProperties": true
     },
+    "rbac": {
+      "type": "object",
+      "properties": {
+        "humanRoles": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
     "webhook": {
       "type": "object",
       "properties": {
+        "failurePolicy": {
+          "type": "string",
+          "enum": ["Fail", "Ignore"]
+        },
+        "allowFailOpen": {
+          "type": "boolean"
+        },
         "caBundle": {
           "type": "string",
           "maxLength": 131072,
