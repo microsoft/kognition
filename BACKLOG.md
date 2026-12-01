@@ -3744,12 +3744,12 @@ endpoints, non-CRD audit evidence) are stated, not hidden.
 
 | ID | Task | US |
 |---|---|---|
-| T-0463 | Write the ADR for hosted Studio identity modes (OD-4): the accepted way a per-user credential reaches the Kubernetes API, session and expiry handling, and why impersonation is excluded or separately approved. Traces: FR-0417. | US-0122 |
-| T-0464 | After approval, implement the chosen mode and the hosted-Studio deployment contract. Traces: FR-0417. | US-0122 |
+| T-0463 | **Drafted** as [ADR-0032](docs/adr/0032-hosted-studio-identity.md) (Proposed, awaiting owner review): the person's own token forwarded by a backend-for-frontend, session and expiry that fail closed, and impersonation excluded until constrained impersonation is stable. Traces: FR-0417. | US-0122 |
+| T-0464 | After ADR-0032 is accepted, implement it: the hosted Studio backend-for-frontend (OIDC authorization code with PKCE, server-side tokens, expiry that never falls back), the chart's assertion that the Studio account holds no `impersonate`, `bind` or `escalate`, and the hosted-Studio deployment contract. Traces: FR-0417. | US-0122 |
 
 | ID | Test | Traces |
 |---|---|---|
-| TC-0411 | **Not scheduled:** Requests carry the signed-in user's identity end to end and Kubernetes audit names that user; a missing or expired credential never falls back to a shared identity. | FR-0417, MVP-3 |
+| TC-0411 | **Not scheduled:** Requests carry the signed-in user's identity end to end and Kubernetes audit names that user; a missing or expired credential ends the session and never falls back to a shared identity; the Studio account is denied `impersonate`, `bind` and `escalate`; a forged or replayed session cookie from another browser is refused. | FR-0417, MVP-3 |
 | TC-0412 | **Not scheduled:** User credentials are never persisted or logged, and expiry and refresh behave as documented. | FR-0417, MVP-3 |
 
 #### US-0123 - Auditor Access to Non-CRD Evidence - NOT APPROVED
@@ -3760,12 +3760,13 @@ endpoints, non-CRD audit evidence) are stated, not hidden.
 
 | ID | Task | US |
 |---|---|---|
-| T-0465 | Design the access path and authorization for evidence stored outside CRDs (OD-5), covering the ConfigMap audit store and the trust decision query API. Traces: FR-0415. | US-0123 |
+| T-0465 | **Drafted** as [ADR-0033](docs/adr/0033-auditor-access-to-evidence.md) (Proposed, awaiting owner review): the audit ledger becomes a namespaced, immutable, controller-written `AuditBatch` resource in a new `evidence` class that `kognition-auditor` reads, so no role needs `configmaps`; readers use the caller's own credentials; migration is by dual read. Traces: FR-0415. | US-0123 |
+| T-0466 | After ADR-0033 is accepted, implement it: first review the `reasoning_step`, `tool_call`, `model_call` and `knowledge_query` audit writers and add a test that an entry's `details` never carries content; then the `AuditBatch` CRD, its class and catalog entry, the admission rule and writer permissions, the `configmap`/`crd` writer switch with dual read, the reader changes in `kognitionctl` and the access-control guide. Traces: FR-0415. | US-0123 |
 | T-0466 | After approval, implement it and extend `kognition-auditor` accordingly. Traces: FR-0415. | US-0123 |
 
 | ID | Test | Traces |
 |---|---|---|
-| TC-0413 | **Not scheduled:** An auditor reads the evidence, a non-auditor is denied, and `data` content stays excluded. | FR-0415, MVP-4 |
+| TC-0413 | **Not scheduled:** An auditor reads the batches of its own namespace and not another's, for a certificate and a token principal; a non-auditor is denied; no shipped role can read a ConfigMap in the controller namespace; no human can create, update or delete a batch; switching the writer between `configmap` and `crd` leaves the query result unchanged; and `data` content stays excluded, with a test over every writer that an entry's `details` carries no content. | FR-0415, MVP-4 |
 
 ---
 
@@ -3884,8 +3885,9 @@ only T-0458 with Studio work, which is the lowest priority and waits.
 | Done | P1 | T-0468 (chat, OD-1 option C) and TC-0415 | Admission `invoke` check plus the opt-in `kognition-chat` role; namespace-wide result visibility accepted. Per-caller isolation stays with US-0121. | TC-0415 passes (interim). |
 | Not approved | — | US-0121..US-0123 | Each needs an ADR, approval and security review after stack 1. Not scheduled. | — |
 
-**Decisions needed from the maintainer:** OD-3 confirmation and OD-4, OD-5 in
-ADR-0031. OD-1 and OD-2 were decided as recorded in the ADR decision record; the
+**Decisions needed from the maintainer:** OD-3 confirmation, and review of the
+proposals for OD-4 ([ADR-0032](docs/adr/0032-hosted-studio-identity.md)) and OD-5
+([ADR-0033](docs/adr/0033-auditor-access-to-evidence.md)). OD-1 and OD-2 were decided as recorded in the ADR decision record; the
 owners are asked to confirm them.
 
 **Stacked pull requests:** one per story, each based on the previous branch, so
