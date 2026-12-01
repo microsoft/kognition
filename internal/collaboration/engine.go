@@ -48,6 +48,9 @@ type TurnReport struct {
 	Failure     string
 	TokensUsed  int64
 	TokensKnown bool
+	// InvalidPayload is set by the trusted transport for an unusable completed
+	// reply, not for execution, authorization or uncertain-contact failures.
+	InvalidPayload bool
 }
 
 // CommitDispatch records that the dispatch won the final admission fence, so
@@ -106,16 +109,16 @@ func New(def Definition) (*Engine, error) {
 }
 
 // ValidateInput validates the resolved input of a collaboration activation.
-func ValidateInput(input string) error {
+func ValidateInput(input string, maxContentBytes int64) error {
 	if strings.TrimSpace(input) == "" {
 		return errors.New("input is required")
 	}
-	return contentErr("input", input)
+	return contentErr("input", input, maxContentBytes)
 }
 
 // Start opens a ledger for the activation input.
 func (e *Engine) Start(input string) (State, error) {
-	if err := ValidateInput(input); err != nil {
+	if err := ValidateInput(input, e.def.Limits.MaxContentBytes); err != nil {
 		return State{}, fmt.Errorf("%w: %w", ErrInvalidEvent, err)
 	}
 	st := State{
@@ -144,7 +147,7 @@ func (e *Engine) Start(input string) (State, error) {
 		}
 	}
 	e.progress(&st)
-	return e.bound(State{}, st)
+	return e.bound(State{}, st, nil)
 }
 
 // Apply records one event and returns the next ledger. An invalid event returns
@@ -187,7 +190,7 @@ func (e *Engine) Apply(st State, ev Event) (State, error) {
 		return st, err
 	}
 	e.progress(&next)
-	return e.bound(st, next)
+	return e.bound(st, next, ev)
 }
 
 // Recover resolves dispatches that were committed but never acknowledged. After
@@ -206,24 +209,83 @@ func (e *Engine) Recover(st State) (State, error) {
 		}
 	}
 	e.progress(&next)
-	return e.bound(st, next)
+	return e.bound(st, next, nil)
 }
 
-func (e *Engine) bound(prev, next State) (State, error) {
+func (e *Engine) bound(prev, next State, ev Event) (State, error) {
 	raw, err := json.Marshal(next)
 	if err != nil {
 		return prev, err
 	}
-	if len(raw) <= MaxStateBytes || next.Phase.Terminal() {
+	if len(raw) <= MaxStateBytes {
 		return next, nil
+	}
+	if next.Phase.Terminal() {
+		// The activation already ended, but its content (a final result is stored in
+		// the task and again in the outcome, and branch results add up) no longer
+		// fits. Keep what can still be persisted instead of exempting the ledger.
+		return compactTerminal(next), nil
 	}
 	if prev.Version == 0 || prev.Phase != PhaseRunning {
 		return prev, ErrStateTooLarge
 	}
 	fb := prev.clone()
 	e.beginStop(&fb, PhaseFailed, ReasonStateTooLarge, nil)
+	// The reply that overflowed the ledger is dropped, but the call really happened:
+	// account for the tokens it reported and end its task, instead of cancelling a
+	// call whose reply already arrived and charging it the whole dispatch allowance.
+	// Only a turn report carries usage here; if replaying it fails, the usual cancel
+	// path (which charges the allowance) still applies.
+	if r, ok := ev.(TurnReport); ok {
+		_ = e.applyReport(&fb, TurnReport{
+			TaskID: r.TaskID, Turn: r.Turn, Actor: r.Actor, Epoch: r.Epoch, Status: ReportFailed,
+			Failure: ReasonStateTooLarge, TokensUsed: r.TokensUsed, TokensKnown: r.TokensKnown,
+		})
+	}
 	e.drain(&fb)
+	if fb.Phase.Terminal() && encodedSize(fb) > MaxStateBytes {
+		fb = compactTerminal(fb)
+	}
 	return fb, nil
+}
+
+func encodedSize(st State) int {
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return MaxPersistedStateBytes + 1
+	}
+	return len(raw)
+}
+
+// compactTerminal returns a persistable ledger for a terminal activation that is
+// over the size budget. It keeps the root-cause outcome, the usage counters and the
+// shape of the tasks and dispatches, and drops payload text. A success becomes a
+// StateTooLarge failure, because its result can no longer be published. If the
+// ledger is still over the budget without any text (an extreme number of tasks or
+// dispatches), it collapses to the outcome and the counters, which always fit.
+func compactTerminal(st State) State {
+	out := st.clone()
+	out.Input.Text = ""
+	for i := range out.Tasks {
+		out.Tasks[i].Goal.Text = ""
+		if out.Tasks[i].Result != nil {
+			out.Tasks[i].Result.Text = ""
+		}
+	}
+	if out.Transfer != nil {
+		out.Transfer.Context.Text = ""
+	}
+	if out.Outcome == nil || out.Outcome.Phase == PhaseSucceeded {
+		out.Phase = PhaseFailed
+		out.Outcome = &Outcome{Phase: PhaseFailed, Reason: ReasonStateTooLarge}
+	} else {
+		out.Outcome = &Outcome{Phase: out.Outcome.Phase, Reason: out.Outcome.Reason}
+	}
+	if encodedSize(out) > MaxStateBytes {
+		out.Tasks, out.Dispatches = []Task{}, []Dispatch{}
+		out.Transfer, out.Manifest = nil, nil
+	}
+	return out
 }
 
 type taskSpec struct {
@@ -306,6 +368,9 @@ func (e *Engine) schedule(st *State) {
 		switch {
 		case t.State == TaskPending:
 			kind = DispatchStart
+			if t.RetryOf != "" {
+				kind = DispatchContinue
+			}
 		case e.ready(st, t):
 			kind = DispatchContinue
 		default:
@@ -361,15 +426,27 @@ func (e *Engine) dispatchTurn(st *State, ti int, kind DispatchKind) {
 	}
 	d := Dispatch{Kind: kind, TaskID: t.ID, Recipient: t.Recipient, Epoch: t.Epoch, Allowance: allow, Status: DispatchIntended}
 	d.Allowed = e.allowedOperations(st, t) // frozen so the dispatch content never changes after intent
-	switch kind {
-	case DispatchStart:
+	switch {
+	case t.RetryOf != "":
+		previous, ok := st.dispatch(t.RetryOf)
+		if !ok {
+			e.failStep(st, ti, ReasonNoProgress)
+			return
+		}
+		// Reuse the rejected turn's released inputs, including already delivered
+		// child results; an ordinary continuation would omit those results.
+		d.Inputs = append([]string(nil), previous.Inputs...)
+		d.Note, d.PayloadError = previous.Note, previous.Reason
+		t.RetryOf = ""
+		t.PayloadRetries++
+	case kind == DispatchStart:
 		d.Inputs = append([]string(nil), t.Inputs...)
 		for _, id := range t.Inputs {
 			if in, ok := st.Task(id); ok && in.Result != nil {
 				t.Lineage = unionOrigins(t.Lineage, in.Result.Origins)
 			}
 		}
-	case DispatchContinue:
+	case kind == DispatchContinue:
 		for _, id := range t.Children {
 			if !contains(t.Delivered, id) {
 				d.Inputs = append(d.Inputs, id)
@@ -549,6 +626,9 @@ func (e *Engine) applyReport(st *State, r TurnReport) error {
 	default:
 		return fmt.Errorf("%w: report status", ErrInvalidEvent)
 	}
+	if r.InvalidPayload && r.Status != ReportFailed {
+		return fmt.Errorf("%w: invalid payload must be a failed report", ErrInvalidEvent)
+	}
 	live := t.State == TaskRunning || t.State == TaskUncertain
 	if !live && !(t.CancelRequest && r.Status != ReportCompleted) {
 		return fmt.Errorf("%w: task is not awaiting a report", ErrStaleTurn)
@@ -565,10 +645,21 @@ func (e *Engine) applyReport(st *State, r TurnReport) error {
 			return fmt.Errorf("%w: report for an uncontacted dispatch", ErrInvalidEvent)
 		}
 		e.settleDispatch(st, d, r.TokensUsed, r.TokensKnown)
+		if r.Status == ReportFailed {
+			d.Reason = truncate(r.Failure)
+		}
 		st.Counters.Messages++
 	}
 	switch r.Status {
 	case ReportFailed:
+		if r.InvalidPayload && st.Phase == PhaseRunning && !t.CancelRequest && e.def.Limits.MaxInvalidPayloadRetries > 0 {
+			if t.PayloadRetries < e.def.Limits.MaxInvalidPayloadRetries {
+				t.State, t.RetryOf = TaskPending, dispatchID(t.ID, t.Turns)
+				return nil
+			}
+			e.settleTask(st, ti, TaskFailed, ReasonPayloadRetryLimit+": "+r.Failure, nil)
+			return nil
+		}
 		e.settleTask(st, ti, TaskFailed, "MemberFailed: "+r.Failure, nil)
 		return nil
 	case ReportCancelled:
@@ -590,7 +681,7 @@ func (e *Engine) applyReport(st *State, r TurnReport) error {
 // settleDuringStop keeps a usable terminal result and discards coordination.
 func (e *Engine) settleDuringStop(st *State, ti int, ops []Operation) {
 	t := &st.Tasks[ti]
-	if ValidateOperations(ops) == nil && len(ops) == 1 {
+	if ValidateOperations(ops, e.def.Limits.MaxContentBytes) == nil && len(ops) == 1 {
 		op := ops[0]
 		if op.Kind == OpComplete && !t.Final || op.Kind == OpFinalize && t.Final {
 			e.settleTask(st, ti, TaskSucceeded, "", &Content{Text: op.Result, Origins: unionOrigins(t.Lineage, []string{t.Recipient})})
@@ -616,7 +707,7 @@ func (e *Engine) mayDelegate(t *Task) bool {
 
 func (e *Engine) applyOperations(st *State, ti int, ops []Operation) {
 	t := &st.Tasks[ti]
-	if err := ValidateOperations(ops); err != nil {
+	if err := ValidateOperations(ops, e.def.Limits.MaxContentBytes); err != nil {
 		e.invalid(st, ti, err.Error())
 		return
 	}
@@ -999,9 +1090,11 @@ type Message struct {
 	Goal              Content
 	Results           []ChildResult
 	Note              string
+	PayloadError      string
 	Transfer          *Transfer
 	Origins           []string
 	Allowance         int64
+	MaxContentBytes   int64
 	AllowedOperations []OperationKind
 	Target            *Message // the dispatch a Cancel refers to
 }
@@ -1018,7 +1111,7 @@ func (e *Engine) Message(st State, dispatch string) (Message, error) {
 	}
 	m := Message{
 		DispatchID: d.ID, Kind: d.Kind, TaskID: d.TaskID, Recipient: d.Recipient, Requester: t.Requester,
-		Turn: d.Turn, Epoch: d.Epoch, Note: d.Note, Allowance: d.Allowance,
+		Turn: d.Turn, Epoch: d.Epoch, Note: d.Note, PayloadError: d.PayloadError, Allowance: d.Allowance, MaxContentBytes: e.def.Limits.MaxContentBytes,
 	}
 	switch d.Kind {
 	case DispatchStart, DispatchContinue:
