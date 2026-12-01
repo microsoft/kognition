@@ -67,6 +67,9 @@ func TestSolutionTargetsAreAuthorizedByTheDeployedWebhook(t *testing.T) {
 		t.Run(string(cred), func(t *testing.T) {
 			serviceName := "e2e-target-svc-" + string(cred)
 			adminCreate(t, "agentservices", agentService(serviceName, "approved"))
+			// A service whose Agent the solver may not invoke.
+			otherServiceName := "e2e-target-other-svc-" + string(cred)
+			adminCreate(t, "agentservices", agentService(otherServiceName, "payroll"))
 
 			solver := customRole(t, cred, "e2e-solver", []rbacv1.PolicyRule{
 				kognitionRules([]string{"create"}, "solutions", "agentjobs", "workflowruns"),
@@ -78,14 +81,23 @@ func TestSolutionTargetsAreAuthorizedByTheDeployedWebhook(t *testing.T) {
 				kognitionRules([]string{"create"}, "solutions"),
 				named([]string{"invoke"}, "agents", "approved"),
 			})
+			// May write Solutions and use the Workflow, but may not start a run.
+			runless := customRole(t, cred, "e2e-solution-runless", []rbacv1.PolicyRule{
+				kognitionRules([]string{"create"}, "solutions"),
+				named([]string{"use"}, "workflows", "approved"),
+			})
 
 			expectAdmitted(t, "a Solution that targets the Agent its author may invoke", solver.dryRunCreate("solutions", nsA, solution("e2e-sol", "Agent", "approved")))
 			expectWebhookDenial(t, "a Solution that targets another Agent", solver.dryRunCreate("solutions", nsA, solution("e2e-sol", "Agent", "payroll")), "may not invoke agents payroll")
 			expectAdmitted(t, "a Solution that targets the Workflow its author may use", solver.dryRunCreate("solutions", nsA, solution("e2e-sol", "Workflow", "approved")))
 			expectWebhookDenial(t, "a Solution that targets another Workflow", solver.dryRunCreate("solutions", nsA, solution("e2e-sol", "Workflow", "payroll")), "may not use workflows payroll")
 			expectAdmitted(t, "a Solution that targets a service of the Agent its author may invoke", solver.dryRunCreate("solutions", nsA, solution("e2e-sol", "AgentService", serviceName)))
+			// The service exists and the author may create jobs, so only the Agent
+			// behind the service decides: the reason names that Agent, not the service.
+			expectWebhookDenial(t, "a Solution that targets a service of an Agent its author may not invoke", solver.dryRunCreate("solutions", nsA, solution("e2e-sol", "AgentService", otherServiceName)), "may not invoke agents payroll")
 			expectWebhookDenial(t, "a Solution that targets a service that does not exist", solver.dryRunCreate("solutions", nsA, solution("e2e-sol", "AgentService", "no-such-service")), "cannot be resolved")
 			expectWebhookDenial(t, "a Solution from an author who may not start a job", writer.dryRunCreate("solutions", nsA, solution("e2e-sol", "Agent", "approved")), "may not create agentjobs")
+			expectWebhookDenial(t, "a Solution that targets a Workflow from an author who may not start a run", runless.dryRunCreate("solutions", nsA, solution("e2e-sol", "Workflow", "approved")), "may not create workflowruns")
 		})
 	}
 }
