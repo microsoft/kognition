@@ -88,7 +88,7 @@ type WorkflowCollaboration struct {
 	// not replace communication policy or add Workflow dependency edges.
 	AllowedInteractions []CollaborationInteraction `json:"allowedInteractions,omitempty" yaml:"allowedInteractions,omitempty"`
 
-	// Limits bounds the step. Every field is required and finite.
+	// Limits bounds the step, including optional invalid-reply correction turns.
 	Limits CollaborationLimits `json:"limits" yaml:"limits"`
 
 	// Guidance is author-written text on how the team should resolve the task, for
@@ -142,6 +142,12 @@ type CollaborationLimits struct {
 	MaxDelegationDepth int32 `json:"maxDelegationDepth" yaml:"maxDelegationDepth"`
 	MaxParallelTasks   int32 `json:"maxParallelTasks" yaml:"maxParallelTasks"`
 	MaxTokens          int64 `json:"maxTokens" yaml:"maxTokens"`
+	// MaxContentBytes is the user-defined UTF-8 byte limit for each input, goal,
+	// handoff context and result. It must be explicitly positive.
+	MaxContentBytes int64 `json:"maxContentBytes" yaml:"maxContentBytes"`
+	// MaxInvalidPayloadRetries allows correction turns per task after a completed
+	// reply fails payload validation. Omitted or zero disables correction.
+	MaxInvalidPayloadRetries int32 `json:"maxInvalidPayloadRetries,omitempty" yaml:"maxInvalidPayloadRetries,omitempty"`
 }
 
 // CollaborationSupervisor configures the Supervisor strategy.
