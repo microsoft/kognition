@@ -141,7 +141,7 @@ go test -tags integration -count=1 .\internal\k8s\accesscontrol
 # cluster with an isolated kubeconfig and never touches your current kubectl
 # context; it refuses any cluster whose context does not start with
 # kind-kog-access-. It needs kind, kubectl, helm, go and a running Docker, and
-# takes about ten minutes. It keeps an evidence record (one log per phase and
+# takes five to ten minutes. It keeps an evidence record (one log per phase and
 # summary.json) in artifacts/kubernetes-access-e2e/<run>. The nightly workflow
 # .github/workflows/access-e2e.yml runs it and uploads the same evidence; it also
 # runs on changes to the catalog, the role templates, the CRDs or the suite.

@@ -117,6 +117,9 @@ func setup(kubeconfig string) (*suite, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := requireDisposableNodes(kube, strings.TrimPrefix(raw.CurrentContext, "kind-")); err != nil {
+		return nil, err
+	}
 
 	crdDir := os.Getenv(crdDirEnv)
 	if crdDir == "" {
@@ -186,6 +189,28 @@ func setup(kubeconfig string) (*suite, error) {
 
 func principalName(role string, cred credential) string {
 	return "e2e-" + strings.TrimPrefix(role, "kognition-") + "-" + string(cred)
+}
+
+// requireDisposableNodes is a second guard behind the context name: a context can
+// be renamed, but the nodes of the kind cluster the script created are named after
+// it. The suite creates principals and bindings, so it must not run on any other
+// cluster.
+func requireDisposableNodes(kube kubernetes.Interface, clusterName string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	nodes, err := kube.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return fmt.Errorf("list nodes to confirm the cluster is disposable: %w", err)
+	}
+	if len(nodes.Items) == 0 {
+		return fmt.Errorf("the cluster reports no nodes, so it cannot be confirmed as disposable")
+	}
+	for _, node := range nodes.Items {
+		if !strings.HasPrefix(node.Name, clusterName+"-") {
+			return fmt.Errorf("refusing to run: node %q does not belong to the disposable cluster %q", node.Name, clusterName)
+		}
+	}
+	return nil
 }
 
 func ptr[T any](value T) *T { return &value }
@@ -356,7 +381,9 @@ func (st *suite) probe(role accesscatalog.Role) (authorizationv1.ResourceAttribu
 	return authorizationv1.ResourceAttributes{}, false
 }
 
-var standardVerbs = []string{"get", "list", "watch", "create", "update", "patch", "delete"}
+// deletecollection is listed on purpose: the catalog never ships it, because it
+// deletes every object of a kind in one request, so no role may hold it.
+var standardVerbs = []string{"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"}
 
 const recordName = "e2e-binding-record"
 
@@ -421,6 +448,10 @@ func eventually(t *testing.T, within time.Duration, what string, condition func(
 		ok, err := condition()
 		if err != nil {
 			t.Fatalf("%s: %v", what, err)
+		}
+		// A success that arrives after the window is not evidence for the bound.
+		if ok && time.Now().After(deadline) {
+			t.Fatalf("%s: became true only after the %s window", what, within)
 		}
 		if ok {
 			return
