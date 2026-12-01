@@ -38,8 +38,11 @@ func withRoles(t *testing.T) {
 	}
 }
 
+// attributes asks about no particular object: every shipped Kognition grant is
+// unrestricted by name, so a review that named one would pass for a role that had
+// been narrowed to that name.
 func attributes(crd accesscatalog.ShippedCRD, namespace, subresource, verb string) authorizationv1.ResourceAttributes {
-	return authorizationv1.ResourceAttributes{Namespace: namespace, Group: crd.Group, Resource: crd.Resource, Subresource: subresource, Verb: verb, Name: "x"}
+	return authorizationv1.ResourceAttributes{Namespace: namespace, Group: crd.Group, Resource: crd.Resource, Subresource: subresource, Verb: verb}
 }
 
 func namespacesFor(crd accesscatalog.ShippedCRD) []string {
@@ -308,6 +311,13 @@ func TestAccessAdminCanBindKognitionRolesButCannotEscalate(t *testing.T) {
 				}
 			}
 
+			// If the cluster wrongly allowed any of these, do not leave them behind.
+			t.Cleanup(func() {
+				background := context.Background()
+				_ = s.kube.RbacV1().ClusterRoleBindings().Delete(background, "e2e-esc-cluster", metav1.DeleteOptions{})
+				_ = s.kube.RbacV1().ClusterRoles().Delete(background, "e2e-esc-role", metav1.DeleteOptions{})
+				_ = s.kube.RbacV1().Roles(nsA).Delete(background, "e2e-esc-role", metav1.DeleteOptions{})
+			})
 			if _, err := admin.kube.RbacV1().ClusterRoleBindings().Create(ctx, &rbacv1.ClusterRoleBinding{
 				ObjectMeta: metav1.ObjectMeta{Name: "e2e-esc-cluster"},
 				RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "kognition-viewer"},
@@ -346,6 +356,11 @@ func TestAccessAdminCanBindKognitionRolesButCannotEscalate(t *testing.T) {
 					RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "kognition-viewer"},
 					Subjects:   []rbacv1.Subject{target},
 				}, metav1.CreateOptions{})
+				if err == nil {
+					t.Cleanup(func() {
+						_ = s.kube.RbacV1().RoleBindings(nsA).Delete(context.Background(), "e2e-nobind-"+role.Name+"-"+string(cred), metav1.DeleteOptions{})
+					})
+				}
 				if !apierrors.IsForbidden(err) {
 					t.Errorf("%s (%s) created a RoleBinding (err=%v)", role.Name, p.cred, err)
 				}
@@ -375,10 +390,11 @@ func TestRevokingABindingStopsAuthorizingWithinABoundedWindowAndStays(t *testing
 				_ = s.kube.RbacV1().RoleBindings(nsA).Delete(context.Background(), name, metav1.DeleteOptions{})
 			})
 
+			canRead := func(ctx context.Context, namespace string) (bool, error) {
+				return p.can(ctx, authorizationv1.ResourceAttributes{Namespace: namespace, Group: accesscatalog.APIGroup, Resource: "agents", Verb: "get"})
+			}
 			read := func(namespace string) func() (bool, error) {
-				return func() (bool, error) {
-					return p.can(ctx, authorizationv1.ResourceAttributes{Namespace: namespace, Group: accesscatalog.APIGroup, Resource: "agents", Verb: "get"})
-				}
+				return func() (bool, error) { return canRead(ctx, namespace) }
 			}
 			eventually(t, 20*time.Second, "the binding is observed", read(nsA))
 			if allowed, err := read(nsB)(); err != nil || allowed {
@@ -388,8 +404,12 @@ func TestRevokingABindingStopsAuthorizingWithinABoundedWindowAndStays(t *testing
 			if err := s.kube.RbacV1().RoleBindings(nsA).Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
 				t.Fatal(err)
 			}
+			// The review itself is bound to the window, so a call that hangs cannot
+			// produce a late pass.
+			window, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
 			eventually(t, 10*time.Second, "the revoked binding is no longer used", func() (bool, error) {
-				allowed, err := read(nsA)()
+				allowed, err := canRead(window, nsA)
 				return !allowed, err
 			})
 			deadline := time.Now().Add(3 * time.Second)
@@ -500,7 +520,13 @@ func TestAuthListAndCanIAgreeWithTheClusterForBothCredentialTypes(t *testing.T) 
 				}
 				listed := map[string]map[string]bool{}
 				for _, row := range set.Rows {
-					if row.Wildcard || len(row.ResourceNames) > 0 || strings.Contains(row.Resource, "/") {
+					if strings.Contains(row.Resource, "/") {
+						continue
+					}
+					// The shipped roles are unrestricted by name and never use a wildcard,
+					// so a row that is either has been narrowed or widened by mistake.
+					if row.Wildcard || len(row.ResourceNames) > 0 {
+						t.Errorf("auth list shows a wildcard or name-restricted row for a shipped role: %+v", row)
 						continue
 					}
 					resource := row.Resource
@@ -523,13 +549,36 @@ func TestAuthListAndCanIAgreeWithTheClusterForBothCredentialTypes(t *testing.T) 
 						}
 					}
 				}
+				// Every verb the role allows must be listed, the custom ones included.
+				allVerbs := append(append([]string{}, standardVerbs...), customVerbs...)
 				for _, kind := range s.catalog.Kinds {
 					if kind.Scope != accesscatalog.ScopeNamespaced {
 						continue
 					}
-					for _, verb := range standardVerbs {
+					for _, verb := range allVerbs {
 						if s.catalog.Permits(role.Name, kind.Name, "", verb) && !listed[kind.Resource][verb] {
 							t.Errorf("auth list omits %s on %s, which the role allows", verb, kind.Resource)
+						}
+					}
+				}
+
+				// The production can-i must agree with an independent review of the same
+				// request for every kind, in the bound namespace and another, including
+				// cluster-scoped kinds, where the namespace must be ignored.
+				for _, crd := range s.crds {
+					for _, namespace := range namespacesFor(crd) {
+						for _, verb := range []string{"get", "create", "delete", "deletecollection", "use", "invoke", "approve"} {
+							decision, err := accesscheck.CanI(ctx, p.kube.AuthorizationV1(), accesscheck.Request{Verb: verb, Kind: crd.Kind, Namespace: namespace})
+							if err != nil {
+								t.Fatalf("can-i %s %s: %v", verb, crd.Kind, err)
+							}
+							independent, err := p.can(ctx, attributes(crd, namespace, "", verb))
+							if err != nil {
+								t.Fatal(err)
+							}
+							if decision.Allowed != independent {
+								t.Errorf("can-i %s %s in %q = %v, an independent review says %v", verb, crd.Kind, namespace, decision.Allowed, independent)
+							}
 						}
 					}
 				}
