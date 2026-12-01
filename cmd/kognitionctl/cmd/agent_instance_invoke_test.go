@@ -29,9 +29,9 @@ func TestInvokeInteractiveAgentK8sExplainsAForbiddenChatStep(t *testing.T) {
 		denyMake  bool
 		wantParts []string
 	}{
-		{name: "reading the Agent", denyGet: "agents", wantParts: []string{"get agents", "team-a", "auth can-i get agents"}},
-		{name: "creating the AgentInstance", denyMake: true, wantParts: []string{"create agentinstances", "team-a", "auth can-i create agentinstances", "ADR-0031", "AgentInstance"}},
-		{name: "reading the AgentInstance back", denyGet: "agentinstances", wantParts: []string{"get agentinstances", "team-a", "auth can-i get agentinstances"}},
+		{name: "reading the Agent", denyGet: "agents", wantParts: []string{"get agents", "team-a", "auth can-i get agents", "kognition-viewer"}},
+		{name: "creating the AgentInstance", denyMake: true, wantParts: []string{"create agentinstances", "team-a", "auth can-i create agentinstances", "kognition-chat", "invoke", "AgentInstance"}},
+		{name: "reading the AgentInstance back", denyGet: "agentinstances", wantParts: []string{"get agentinstances", "team-a", "auth can-i get agentinstances", "kognition-chat"}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

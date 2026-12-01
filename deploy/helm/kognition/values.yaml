@@ -60,14 +60,36 @@ runtimeAuth:
 rbac:
   humanRoles:
     # -- Install the kognition-* ClusterRoles that grant people access to
-    # Kognition resources. They are inert: the chart creates no bindings and no
-    # aggregation into the built-in view, edit or admin roles. Bind them to your
+    # Kognition resources. They are inert by default: the chart creates no bindings
+    # and no aggregation into the built-in view, edit or admin roles (see
+    # aggregateToBuiltIn to opt in). Bind them to your
     # users, groups and service accounts with RoleBindings in workload
     # namespaces (ClusterRoleBindings for kognition-class-viewer and
     # kognition-platform-admin). The role names are fixed and cluster-wide, so
     # install them from one release per cluster. The template is generated from
     # internal/accesscatalog; do not edit it by hand.
     enabled: true
+    # -- Opt-in aggregation into Kubernetes' built-in roles. Empty (the default)
+    # keeps the kognition-* roles inert. List "view" to let everyone who holds the
+    # built-in view role read the definitions kognition-viewer reads, and "edit" to
+    # let everyone who holds edit (and so admin, which includes edit) manage what
+    # kognition-builder and kognition-curator manage. Neither adds secrets,
+    # wildcards, grants' write access or any decision verb. "admin" is not a target:
+    # edit already flows into admin. Existing view and edit holders gain access, so
+    # review who holds them first.
+    aggregateToBuiltIn: []
+    # -- Optional hardening for kognition-access-admin, which can delete any
+    # RoleBinding in its namespace. When enabled (Kubernetes 1.30+), a
+    # ValidatingAdmissionPolicy denies updating or deleting a RoleBinding that
+    # carries the label kognition.dev/platform-binding=true unless the caller is in
+    # allowedGroups or is allowedUsers. system:masters and the Kubernetes namespace
+    # and garbage-collection controllers are always allowed. Add the group or user
+    # that runs your Helm or GitOps deployments, or it cannot update labeled
+    # bindings. Off by default; label the bindings you want protected.
+    protectPlatformBindings:
+      enabled: false
+      allowedGroups: []
+      allowedUsers: []
 
 # -- Security hardening for control-plane workloads (apiserver,
 # controller-manager, k8s-controller, memory-service). Their images are

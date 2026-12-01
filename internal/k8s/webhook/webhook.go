@@ -673,6 +673,42 @@ func (h *Handler) convertToInternal(kind string, raw []byte) (json.RawMessage, e
 			return nil, fmt.Errorf("unmarshal %s: %w", kind, err)
 		}
 		return json.Marshal(convert.AgentJobFromK8s(&obj))
+	case "ToolGrant":
+		var obj k8s.ToolGrant
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			return nil, fmt.Errorf("unmarshal %s: %w", kind, err)
+		}
+		return json.Marshal(convert.ToolGrantFromK8s(&obj))
+	case "ModelGrant":
+		var obj k8s.ModelGrant
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			return nil, fmt.Errorf("unmarshal %s: %w", kind, err)
+		}
+		return json.Marshal(convert.ModelGrantFromK8s(&obj))
+	case "MemoryGrant":
+		var obj k8s.MemoryGrant
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			return nil, fmt.Errorf("unmarshal %s: %w", kind, err)
+		}
+		return json.Marshal(convert.MemoryGrantFromK8s(&obj))
+	case "ExternalAgentGrant":
+		var obj k8s.ExternalAgentGrant
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			return nil, fmt.Errorf("unmarshal %s: %w", kind, err)
+		}
+		return json.Marshal(convert.ExternalAgentGrantFromK8s(&obj))
+	case "CrossNamespaceGrant":
+		var obj k8s.CrossNamespaceGrant
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			return nil, fmt.Errorf("unmarshal %s: %w", kind, err)
+		}
+		return json.Marshal(convert.CrossNamespaceGrantFromK8s(&obj))
+	case "AgentService":
+		var obj k8s.AgentService
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			return nil, fmt.Errorf("unmarshal %s: %w", kind, err)
+		}
+		return json.Marshal(convert.AgentServiceFromK8s(&obj))
 	case "Solution":
 		var obj k8s.Solution
 		if err := json.Unmarshal(raw, &obj); err != nil {

@@ -89,11 +89,71 @@ func TestRenderChartTemplateStructure(t *testing.T) {
 	if strings.Contains(out, "\r") {
 		t.Error("the template must use LF line endings")
 	}
-	for _, forbidden := range []string{"kind: RoleBinding", "kind: ClusterRoleBinding", "aggregate-to-", "aggregationRule", "subjects:"} {
+	for _, forbidden := range []string{"kind: RoleBinding", "kind: ClusterRoleBinding", "aggregationRule", "subjects:"} {
 		if strings.Contains(out, forbidden) {
 			t.Errorf("roles must be inert; found %q", forbidden)
 		}
 	}
+}
+
+// Aggregation into the built-in view and edit roles is opt-in (T-0444): every
+// label sits behind a value guard, and only the catalog's aggregating roles have one.
+func TestRenderChartTemplateGuardsEveryAggregationLabel(t *testing.T) {
+	out := string(renderOrFail(t))
+	want := 0
+	for _, role := range Default().Roles {
+		if role.AggregateTo != "" {
+			want++
+		}
+	}
+	if want == 0 {
+		t.Fatal("the catalog has no aggregating roles; the check would pass vacuously")
+	}
+	if got := strings.Count(out, "rbac.authorization.k8s.io/aggregate-to-"); got != want {
+		t.Fatalf("the template has %d aggregation labels, the catalog has %d aggregating roles", got, want)
+	}
+	lines := strings.Split(out, "\n")
+	for index, line := range lines {
+		if !strings.Contains(line, "rbac.authorization.k8s.io/aggregate-to-") {
+			continue
+		}
+		if index == 0 || !strings.Contains(lines[index-1], "if has ") || !strings.Contains(lines[index-1], ".Values.rbac.humanRoles.aggregateToBuiltIn") {
+			t.Errorf("an aggregation label is not behind the aggregateToBuiltIn guard:\n%s\n%s", lines[index-1], line)
+		}
+		if !strings.Contains(line, `: "true"`) {
+			t.Errorf("an aggregation label must be the string \"true\": %s", line)
+		}
+	}
+	for _, role := range Default().Roles {
+		block := roleBlock(out, role.Name)
+		hasLabel := strings.Contains(block, "aggregate-to-")
+		if hasLabel != (role.AggregateTo != "") {
+			t.Errorf("%s: aggregation label present=%v, catalog target %q", role.Name, hasLabel, role.AggregateTo)
+		}
+		if role.AggregateTo != "" && !strings.Contains(block, "aggregate-to-"+role.AggregateTo+":") {
+			t.Errorf("%s must aggregate to %s", role.Name, role.AggregateTo)
+		}
+	}
+}
+
+func TestOnlyViewAndEditAreAggregationTargets(t *testing.T) {
+	for _, role := range Default().Roles {
+		switch role.AggregateTo {
+		case "", "view", "edit":
+		default:
+			t.Errorf("%s aggregates to %q; the chart accepts only view and edit (edit already flows into admin)", role.Name, role.AggregateTo)
+		}
+	}
+}
+
+// roleBlock returns the template text of one ClusterRole document.
+func roleBlock(template, name string) string {
+	for _, block := range strings.Split(template, "\n---\n") {
+		if strings.Contains(block, "\n  name: "+name+"\n") {
+			return block
+		}
+	}
+	return ""
 }
 
 func TestRenderedRolesMatchTheCatalog(t *testing.T) {

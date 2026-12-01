@@ -31,8 +31,17 @@ page depends on a particular provider.
 
 With `rbac.humanRoles.enabled` set to `true` (the default) in Kubernetes mode,
 the chart installs the ClusterRoles in the [role reference](#role-reference).
-They are inert. The chart creates no bindings and does not add the roles to the
-built-in `view`, `edit` or `admin` roles.
+They are inert by default. The chart creates no bindings and does not add the
+roles to the built-in `view`, `edit` or `admin` roles.
+
+To opt in, set `rbac.humanRoles.aggregateToBuiltIn` to `["view"]`, `["edit"]` or
+both. `view` joins `kognition-viewer` into the built-in `view`, and `edit` joins
+`kognition-builder` and `kognition-curator` into the built-in `edit` (and so
+`admin`, which includes `edit`). Everyone who already holds those built-in roles
+gains the access, so review who holds them first. The aggregated roles hold no
+`secrets`, no wildcards and none of the delegation or decision verbs, and
+`kognition-viewer` still cannot read `SecretRef` objects. `admin` is not a target
+of its own.
 
 ```bash
 kubectl get clusterroles -l kognition.dev/access-role
@@ -90,6 +99,7 @@ These combinations are examples. They are not roles.
 | Knowledge engineer | `kognition-viewer`, `kognition-curator`, `kognition-class-viewer` |
 | Business approver | `kognition-approver`, `kognition-run-viewer` |
 | Application user | `kognition-consumer`, `kognition-run-viewer` |
+| Agent chat user | `kognition-chat`, `kognition-consumer`, `kognition-viewer` (see the chat limitation below) |
 
 Bind `kognition-consumer` and `kognition-approver` to different subjects when
 the person who starts a run must not approve it. See
@@ -103,15 +113,16 @@ RBAC verbs for them and asks the cluster whether the caller holds the verb.
 | Action | RBAC rule | Checked |
 | --- | --- | --- |
 | Use a workflow | `workflows`, verb `use`, optionally by name | At admission, for every `WorkflowRun` creation |
-| Invoke an agent | `agents`, verb `invoke`, optionally by name | At admission for an `AgentJob` that names an agent, and for a `Solution` target |
+| Invoke an agent | `agents`, verb `invoke`, optionally by name | At admission for an `AgentJob` that names an agent, for a `Solution` target, for an `AgentInstance` (chat) when it is created or its spec changes, and when a service that a `Solution` targets is repointed or created again |
 | Author through a job | `agents`, verb `create` | At admission, for an `AgentJob` with an inline agent spec |
 | Approve or reject a runtime approval | `runtimeapprovals/decision`, verbs `approve` and `reject` | By the decision endpoint |
 | Reconcile a runtime approval | `runtimeapprovals/reconcile`, verb `reconcile` | By the reconciliation endpoint |
 | Decide an autonomy review | `autonomyreviews/status`, verbs `update` and `patch` | At admission, and the recorded decider must be the caller |
 | Vote on a workflow approval gate | `approvaldecisions`, verb `create` | At admission, and the recorded approver must be the caller |
+| Delegate a grant | the target's resource (`tools`, `models`, `memoryclaims`, `externalagents`, `agentroles`, or the shared kind), verb `grant`, optionally by name | At admission, for every grant kind and for any update that delegates something new |
 
 Kubernetes does not create endpoints for custom verbs, so the rows differ in how
-you use them. Submissions (`WorkflowRun`, `AgentJob`, `Solution`), autonomy
+you use them. Submissions (`WorkflowRun`, `AgentJob`, `Solution`, a chat `AgentInstance`), grants, autonomy
 review decisions and workflow approval votes are ordinary Kubernetes writes, so
 `kubectl` works and the Kognition validating webhook checks them at admission.
 Deciding or reconciling a runtime approval is different: the webhook refuses a
@@ -166,21 +177,28 @@ checks that it can.
   durable submitter. For these, bind the consumer and approver roles to
   different subjects.
 - An `AgentJob` or a `Solution` cannot run something the requester could not run
-  directly at submission. Admission authorizes the requester, so a controller
-  does not become a path around RBAC. One gap remains for a `Solution` that
-  targets an `AgentService` (see the limitations).
+  directly. Admission authorizes the requester, including when someone repoints
+  an `AgentService` that a `Solution` targets, so a controller does not become a
+  path around RBAC.
 - A `WorkflowRun` needs `use` on the workflow named by the requester.
 
 ## Limitations
 
 Read these before you depend on the roles.
 
-- **Chat needs rights no role grants.** Chatting with an agent creates and reads
-  an `AgentInstance`. No shipped human role holds those rights, because RBAC
-  cannot limit reading to the caller's own conversations. A role that did would
-  show every user's prompts and results in the namespace. The `invoke` verb in
-  `kognition-consumer` supports `AgentJob` submission and workflow checks. It
-  does not make chat work by itself. A decision on how to grant chat is pending.
+- **Chat shows every conversation in the namespace.** Chatting with an agent
+  creates an `AgentInstance` and reads its result. `kognition-chat` holds
+  `create` and `get` on `agentinstances`, and admission requires the person to
+  hold `invoke` on the agent they talk to, the same right that running an
+  `AgentJob` needs. RBAC cannot limit a reader to the instances they created, so
+  every holder of `kognition-chat`, `kognition-run-viewer` and
+  `kognition-auditor` can read the prompts, outputs and tool-call details of
+  every chat in that namespace. `kognition-chat` is a separate role, and is not
+  part of `kognition-consumer`, so that exposure is an explicit binding. Give
+  people who must not see each other's conversations their own namespaces. The
+  chat command also reads the agent, so bind `kognition-viewer` (or `get` on
+  `agents`) with it. Per-person isolation inside one namespace needs a later,
+  separately approved design.
 - **Visibility is per namespace.** RBAC cannot scope reads to the creator.
   `kognition-run-viewer` shows every run and result in the namespace.
   `kognition-data-reader` shows stored memory content. Bind them narrowly and
@@ -190,32 +208,50 @@ Read these before you depend on the roles.
   cluster-bound roles. It can delete any `RoleBinding` in its namespace, not
   only the ones it created, because Kubernetes does not restrict deletion by
   role reference. Treat it as a namespace administrator for Kognition access.
+  To protect the bindings your platform relies on, label them
+  `kognition.dev/platform-binding=true` and set
+  `rbac.humanRoles.protectPlatformBindings.enabled=true` (Kubernetes 1.30 or
+  later, off by default). A `ValidatingAdmissionPolicy` then denies updating or
+  deleting a labeled `RoleBinding` unless the caller is in `allowedGroups` or is
+  `allowedUsers`; `system:masters` and the Kubernetes namespace and
+  garbage-collection controllers are always allowed. Add the identity that runs
+  your Helm or GitOps deployments, or it cannot update labeled bindings. Creating
+  a binding is never blocked, and unlabeled bindings keep the behavior above.
 - **The `credential` class.** `kognition-grant-admin` manages grants and
   `SecretRef` objects. With the `internal` backend, a `SecretRef` carries the
   credential value in its `kognition.dev/internal-secret-data` annotation, so
   reading one discloses the credential itself. Other backends reveal only where
   the credential is held. Treat `get`, `list` and `watch` on `secretrefs` as
   access to the credential. No shipped role grants access to `secrets`.
-- **Repointing an `AgentService` changes what existing Solutions run.** For a
-  `Solution` that targets an `AgentService`, admission checks `invoke` on the
-  Agent the service names at that moment. It does not check again when the
-  service's `agentRef` changes, so a holder of `update` on `agentservices` can
-  change which Agent callers' Solutions run without reauthorizing them. Keep
-  `agentservices` write access with the people who may invoke every Agent they
-  point to. This is tracked as T-0474.
-- **Grants are not constrained yet.** A holder of `kognition-grant-admin` can
-  create a grant for any capability. Limiting what a grant administrator can
-  delegate is an open decision.
+- **Grants are checked, with limits.** Admission asks whether you hold the
+  `grant` verb on what a grant names before it accepts a `ToolGrant`,
+  `ModelGrant`, `MemoryGrant`, `ExternalAgentGrant`, `AgentRole`,
+  `AgentRoleBinding` or `CrossNamespaceGrant`. Without it, any role that could
+  write a grant could delegate anything in its namespace. `kognition-grant-admin`
+  holds `grant` in its namespace on the authored definitions and knowledge
+  (`config` and `knowledge`), `Memory`, `ExternalAgent` and `AgentRole`. It does
+  not hold it on `SecretRef`, so it cannot create an `AgentRole` over one. A
+  `CrossNamespaceGrant` must live in the namespace named by `spec.from`. A
+  wildcard name or `to: "*"` needs `grant` cluster-wide, which no shipped role
+  holds; write a `ClusterRole` and bind it with a `ClusterRoleBinding` for the few
+  people who may do that. The rules of an `AgentRole` are agent runtime verbs, so
+  the check covers the kinds a rule names, not its verbs. Scope `grant` to named
+  objects with `resourceNames`. The check does not stop a trusted holder of
+  `grant` from granting to the wrong agent. The check runs on creation and on every
+  update that is not covered by the previous grant: a new recipient, a wider verb or
+  a different destination needs `grant` too, even when the target is unchanged. An
+  update that changes nothing or only narrows, and delete, are never reviewed. A wildcard `verbs` rule in your own
+  role would also hold `grant`, `use`, `invoke` and `approve`; list verbs.
 - **Admission must fail closed.** The submission checks run in a webhook, so
   `webhook.failurePolicy` must be `Fail`, which is the default. The chart refuses
   `Ignore` unless you also set `webhook.allowFailOpen` to `true`, which is not
   supported for production.
 - **Decision endpoints accept bearer tokens.** Users that cannot present a
   bearer token, such as client-certificate users, cannot call them.
-- **A broken binding blocks approval.** If an authorization review returns an
-  error, the decision endpoints answer 503 rather than allowing. Repair a
-  dangling binding to restore approvals.
-- **Revocation takes time.** Kubernetes checks RBAC on every request, but group
+- **Approvals fail closed when authorization is unavailable.** If the cluster
+  reports an error evaluating the review (for example a webhook authorizer in your
+  chain is down and nothing else allows), the decision endpoints answer 503 rather than allowing. A dangling RoleBinding does not cause this with native RBAC: it only appears in the denial reason.
+- **Revocation takes time.** Kubernetes keeps no RBAC decision cache, but a deleted binding stops authorizing only once the API server's watch delivers the deletion (typically milliseconds on one API server, and each API server in a highly available control plane learns of it separately). Group
   membership and token lifetime depend on your identity integration.
 
 ## Role reference
@@ -238,12 +274,13 @@ Access shows what each role grants. `read` is `get`, `list` and `watch`. `manage
 | `kognition-builder` | RoleBinding | Create and change agent, workflow, prompt, model and tool definitions, and run evaluations. | `config`: manage; `EvaluationRun`: get, list, watch, create, delete |
 | `kognition-curator` | RoleBinding | Manage knowledge bases and their indexing. | `knowledge`: manage |
 | `kognition-consumer` | RoleBinding | Submit workflow runs and agent jobs and use authorized workflows and agents. | `WorkflowRun`, `AgentJob`: create; `Workflow`: use; `Agent`: invoke |
+| `kognition-chat` | RoleBinding | Chat with agents the caller may invoke. Holders can read every chat result in the namespace. | `AgentInstance`: create, get |
 | `kognition-operator` | RoleBinding | Inspect runs and reconcile runtime approvals. | `submit`, `runtime`, `decision`: read; `RuntimeApproval/reconcile`: reconcile |
 | `kognition-approver` | RoleBinding | Approve or reject runtime approvals and vote on workflow approval gates. | `RuntimeApproval`: read; `ApprovalDecision`: get, list, watch, create; `RuntimeApproval/decision`: approve, reject |
 | `kognition-autonomy-reviewer` | RoleBinding | Decide autonomy reviews. | `AutonomyReview`, `TrustProfile`: read; `AutonomyReview/status`: update, patch |
 | `kognition-policy-admin` | RoleBinding | Manage policy, quota, limit and trust configuration. | `governance`: manage |
-| `kognition-grant-admin` | RoleBinding | Manage grants, agent roles and secret references. | `grant`, `credential`: manage |
-| `kognition-access-admin` | RoleBinding | Bind the Kognition roles to users, groups and service accounts in a namespace. | `rbac.authorization.k8s.io roles`, `rbac.authorization.k8s.io rolebindings`: read; `rbac.authorization.k8s.io rolebindings`: create, update, patch, delete; `rbac.authorization.k8s.io clusterroles`: bind (limited to 13 named resources) |
+| `kognition-grant-admin` | RoleBinding | Manage grants, agent roles and secret references, and delegate the definitions they share. | `grant`, `credential`: manage; `config`, `knowledge`, `Memory`, `ExternalAgent`, `AgentRole`: grant |
+| `kognition-access-admin` | RoleBinding | Bind the Kognition roles to users, groups and service accounts in a namespace. | `rbac.authorization.k8s.io roles`, `rbac.authorization.k8s.io rolebindings`: read; `rbac.authorization.k8s.io rolebindings`: create, update, patch, delete; `rbac.authorization.k8s.io clusterroles`: bind (limited to 14 named resources) |
 | `kognition-auditor` | RoleBinding | Read all namespaced resources except stored memory content. | `config`, `knowledge`, `submit`, `runtime`, `grant`, `governance`, `decision`, `platform`, `system`: read |
 | `kognition-class-viewer` | ClusterRoleBinding | Read the cluster-scoped classes that definitions refer to. | `class`: read |
 | `kognition-platform-admin` | ClusterRoleBinding | Manage cluster-scoped classes and platform resources, and read internal controller state. | `class`, `platform`: manage; `system`: read |

@@ -133,9 +133,17 @@ func explainChatForbidden(err error, namespace, verb, resource, purpose string) 
 		return err
 	}
 	return fmt.Errorf("you are not allowed to %s %s in namespace %q, which chat needs to %s. "+
-		"Chat creates an AgentInstance for the Agent and polls it, and no shipped Kognition role grants that yet (ADR-0031, open decision OD-1); "+
-		"ask your platform administrator for access. Check with: kognitionctl auth can-i %s %s -n %s: %w",
-		verb, resource, namespace, purpose, verb, resource, namespace, err)
+		"Chat creates an AgentInstance for the Agent and polls it. %s "+
+		"Ask your platform administrator for access. Check with: kognitionctl auth can-i %s %s -n %s: %w",
+		verb, resource, namespace, purpose, chatAccessHint(resource), verb, resource, namespace, err)
+}
+
+// chatAccessHint names the role and the right that the failed step needs.
+func chatAccessHint(resource string) string {
+	if resource == "agents" {
+		return "Chat reads the Agent first; the kognition-viewer role includes that access."
+	}
+	return "Starting a conversation needs the kognition-chat role and the invoke right on that Agent (kognition-consumer includes it)."
 }
 
 func interactiveAgentRevision(namespace, agentName string) (int64, error) {

@@ -28,16 +28,11 @@ var verbPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 // the plural resource name and whether the kind is namespaced. It refuses anything
 // it cannot name exactly instead of guessing.
 func ResolveResource(input string) (resource string, namespaced bool, err error) {
-	name := strings.ToLower(strings.TrimSpace(input))
-	if name == "" || strings.ContainsAny(name, "/.* \t") {
+	kind, ok := accesscatalog.LookupKind(input)
+	if !ok {
 		return "", false, fmt.Errorf("%q is not a Kognition kind or resource name", input)
 	}
-	for _, kind := range accesscatalog.Default().Kinds {
-		if strings.ToLower(kind.Name) == name || kind.Resource == name {
-			return kind.Resource, kind.Scope == accesscatalog.ScopeNamespaced, nil
-		}
-	}
-	return "", false, fmt.Errorf("%q is not a Kognition kind or resource name", input)
+	return kind.Resource, kind.Scope == accesscatalog.ScopeNamespaced, nil
 }
 
 // Request is one question: may the caller perform Verb on a Kognition resource.

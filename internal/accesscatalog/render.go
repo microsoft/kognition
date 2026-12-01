@@ -23,6 +23,8 @@ const (
 	chartTemplateGuard = `{{- if and (eq .Values.mode "kubernetes") .Values.rbac.humanRoles.enabled }}`
 	chartTemplateEnd   = `{{- end }}`
 	chartLabelsHelper  = `{{- include "kognition.labels" . | nindent 4 }}`
+
+	aggregateLabelPrefix = "rbac.authorization.k8s.io/"
 )
 
 // RenderChartTemplate renders the human roles as a Helm template. The output is
@@ -33,6 +35,10 @@ func (c Catalog) RenderChartTemplate() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	aggregateTargets := map[string]string{}
+	for _, role := range c.Roles {
+		aggregateTargets[role.Name] = role.AggregateTo
+	}
 	var out bytes.Buffer
 	out.WriteString(chartTemplateHeader)
 	out.WriteString(chartTemplateGuard + "\n")
@@ -41,8 +47,15 @@ func (c Catalog) RenderChartTemplate() ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("render rules for %s: %w", role.Name, err)
 		}
-		fmt.Fprintf(&out, "---\napiVersion: %s\nkind: %s\nmetadata:\n  name: %s\n  labels:\n    %s\n    %s: %s\nrules:\n",
+		fmt.Fprintf(&out, "---\napiVersion: %s\nkind: %s\nmetadata:\n  name: %s\n  labels:\n    %s\n    %s: %s\n",
 			role.APIVersion, role.Kind, role.Name, chartLabelsHelper, RoleLabel, role.Labels[RoleLabel])
+		if target := aggregateTargets[role.Name]; target != "" {
+			// Opt-in: the label joins the role into the built-in role only when the
+			// operator lists the target in rbac.humanRoles.aggregateToBuiltIn.
+			fmt.Fprintf(&out, "    {{- if has %q .Values.rbac.humanRoles.aggregateToBuiltIn }}\n    %saggregate-to-%s: \"true\"\n    {{- end }}\n",
+				target, aggregateLabelPrefix, target)
+		}
+		out.WriteString("rules:\n")
 		for _, line := range strings.Split(strings.TrimRight(string(rules), "\n"), "\n") {
 			out.WriteString("  " + line + "\n")
 		}

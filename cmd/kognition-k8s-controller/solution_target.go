@@ -17,8 +17,9 @@ import (
 )
 
 // submissionAuthorizationHooks authorize the author of anything the controller
-// later starts on their behalf: a Solution target (T-0469), an AgentJob (T-0470)
-// and every WorkflowRun (T-0467).
+// later starts on their behalf: a Solution target (T-0469), an AgentJob (T-0470),
+// every WorkflowRun (T-0467), a conversation with an Agent (T-0468) and the grants
+// that delegate capability (T-0452, T-0474).
 func submissionAuthorizationHooks(config *rest.Config, st store.Store) ([]admission.ValidatingHook, error) {
 	clientset, err := kubernetes.NewForConfig(config)
 	if err != nil {
@@ -28,6 +29,9 @@ func submissionAuthorizationHooks(config *rest.Config, st store.Store) ([]admiss
 	return []admission.ValidatingHook{
 		admission.NewSolutionTargetAuthorizer(reviewer, st, solutionTargetExemptUsernamesFromEnv()...),
 		admission.NewAgentJobAuthorizer(reviewer, controllerUsernamesFromEnv()...),
+		admission.NewAgentServiceRepointAuthorizer(reviewer, st),
+		admission.NewGrantAuthorizer(reviewer, controllerUsernamesFromEnv()...),
+		admission.NewAgentInstanceAuthorizer(reviewer, controllerUsernamesFromEnv()...),
 		admission.NewWorkflowRunAuthorizer(reviewer, controllerUsernamesFromEnv()...),
 	}, nil
 }

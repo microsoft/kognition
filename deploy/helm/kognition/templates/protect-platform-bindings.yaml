@@ -1,0 +1,51 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+{{- if and (eq .Values.mode "kubernetes") .Values.rbac.humanRoles.enabled .Values.rbac.humanRoles.protectPlatformBindings.enabled }}
+{{- if not (semverCompare ">=1.30-0" .Capabilities.KubeVersion.Version) }}
+{{- fail "rbac.humanRoles.protectPlatformBindings needs Kubernetes >= 1.30 (ValidatingAdmissionPolicy is generally available from 1.30)" }}
+{{- end }}
+{{- $protect := .Values.rbac.humanRoles.protectPlatformBindings }}
+{{- /* The built-in identities keep namespace deletion and garbage collection working; system:masters is the cluster superuser. Operators add their own. */}}
+{{- $users := uniq (concat (list "system:serviceaccount:kube-system:namespace-controller" "system:serviceaccount:kube-system:generic-garbage-collector") ($protect.allowedUsers | default list)) }}
+{{- $groups := uniq (concat (list "system:masters") ($protect.allowedGroups | default list)) }}
+# Protects RoleBindings that carry the label kognition.dev/platform-binding=true.
+# kognition-access-admin may delete or edit any RoleBinding in its namespace
+# (Kubernetes checks escalation on create and change, not on delete); this policy
+# limits changes to the listed identities for the bindings an operator labels.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kognition-protect-platform-bindings
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["UPDATE", "DELETE"]
+        resources: ["rolebindings"]
+        scope: Namespaced
+  validations:
+    - expression: >-
+        !(has(oldObject.metadata.labels) &&
+          'kognition.dev/platform-binding' in oldObject.metadata.labels &&
+          oldObject.metadata.labels['kognition.dev/platform-binding'] == 'true') ||
+        request.userInfo.username in {{ $users | toJson }} ||
+        request.userInfo.groups.exists(g, g in {{ $groups | toJson }})
+      messageExpression: >-
+        'RoleBinding ' + oldObject.metadata.name + ' is a Kognition platform binding (label kognition.dev/platform-binding); only the platform administrators listed in the chart values may change or delete it'
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kognition-protect-platform-bindings
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+spec:
+  policyName: kognition-protect-platform-bindings
+  validationActions: ["Deny"]
+{{- end }}

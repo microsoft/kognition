@@ -866,6 +866,16 @@ func (d *K8sDispatcher) agentServiceEndpoint(ctx context.Context, instance *v1al
 		return "", false, nil
 	}
 	if instance.Spec.AgentRevision != nil {
+		// The pinned workload survives a later repin of the service, so readiness and
+		// the service's current pin do not matter here. Which Agent the service
+		// belongs to does: the destination must never be another Agent's workload.
+		service, err := getResource[v1alpha1.AgentService](ctx, d.store, "AgentService", instance.ObjectMeta.Namespace, serviceName)
+		if err != nil {
+			return "", true, fmt.Errorf("get routed AgentService %q: %w", serviceName, err)
+		}
+		if service.Spec.AgentRef.Name != instance.Spec.AgentRef.Name {
+			return "", true, fmt.Errorf("routed AgentService %q targets Agent %q, want %q", serviceName, service.Spec.AgentRef.Name, instance.Spec.AgentRef.Name)
+		}
 		namespace := instance.ObjectMeta.Namespace
 		if d.config.AgentNamespace != "" {
 			namespace = d.config.AgentNamespace
