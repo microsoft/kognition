@@ -34,6 +34,7 @@ param(
     [switch]$FullChart,
     [string]$ControllerImage = 'kognition-k8s-controller:access-e2e',
     [switch]$SkipImageBuild,
+    [switch]$InstallOnly,
     [switch]$KeepCluster
 )
 
@@ -273,6 +274,12 @@ try {
 
     Write-Host "== installing $(if ($FullChart) { 'the full chart' } else { 'the human roles as a Helm release' })"
     Install-Release
+    if ($InstallOnly) {
+        # For developing the suite: leave the installed cluster running.
+        $KeepCluster = $true
+        Write-Host "== installed; KUBECONFIG=$kubeconfig"
+        return
+    }
     Invoke-Phase 'install-inert' 'inert'
 
     Write-Host '== helm upgrade: aggregate into the built-in view and edit'
