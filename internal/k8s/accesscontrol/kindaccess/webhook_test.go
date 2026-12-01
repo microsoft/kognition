@@ -56,8 +56,8 @@ func newObject(kind, name string, spec map[string]any) *unstructured.Unstructure
 
 // dryRunCreate asks the cluster to admit the object without storing it, so the real
 // RBAC check and the deployed webhook both run and nothing is left behind.
-func (p *principal) dryRunCreate(ctx context.Context, resource string, namespace string, object *unstructured.Unstructured) error {
-	return retryThroughWebhookOutage(func() error {
+func (p *principal) dryRunCreate(resource string, namespace string, object *unstructured.Unstructured) error {
+	return retryThroughWebhookOutage(func(ctx context.Context) error {
 		_, err := p.dyn.Resource(kognitionResource(resource)).Namespace(namespace).Create(ctx, object.DeepCopy(), metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
 		return err
 	})
@@ -110,16 +110,15 @@ func TestForgedApprovalDecisionApproverIsRejectedByTheDeployedWebhook(t *testing
 	for _, cred := range credentials {
 		approver, viewer := s.byRole["kognition-approver"][cred], s.byRole["kognition-viewer"][cred]
 		t.Run(string(cred), func(t *testing.T) {
-			ctx := testContext(t)
 			vote := func(who string) *unstructured.Unstructured {
 				return newObject("ApprovalDecision", "e2e-vote", map[string]any{
 					"workflowRunRef": map[string]any{"name": "run"}, "step": "gate", "decision": "approve", "approver": who,
 				})
 			}
-			expectAdmitted(t, "a vote recorded under the caller's own identity", approver.dryRunCreate(ctx, "approvaldecisions", nsA, vote(approver.username())))
-			expectWebhookDenial(t, "a vote forged in another person's name", approver.dryRunCreate(ctx, "approvaldecisions", nsA, vote("the-ceo")), "must match the requesting user")
-			expectWebhookDenial(t, "a vote forged in the name of the other credential type's principal", approver.dryRunCreate(ctx, "approvaldecisions", nsA, vote(s.byRole["kognition-approver"][otherCredential(cred)].username())), "must match the requesting user")
-			if got := classifyRefusal(viewer.dryRunCreate(ctx, "approvaldecisions", nsA, vote(viewer.username()))); !got.byRBAC {
+			expectAdmitted(t, "a vote recorded under the caller's own identity", approver.dryRunCreate("approvaldecisions", nsA, vote(approver.username())))
+			expectWebhookDenial(t, "a vote forged in another person's name", approver.dryRunCreate("approvaldecisions", nsA, vote("the-ceo")), "must match the requesting user")
+			expectWebhookDenial(t, "a vote forged in the name of the other credential type's principal", approver.dryRunCreate("approvaldecisions", nsA, vote(s.byRole["kognition-approver"][otherCredential(cred)].username())), "must match the requesting user")
+			if got := classifyRefusal(viewer.dryRunCreate("approvaldecisions", nsA, vote(viewer.username()))); !got.byRBAC {
 				t.Errorf("a viewer must not be able to vote at all: %+v", got)
 			}
 		})
@@ -141,7 +140,7 @@ func TestForgedAutonomyReviewDeciderIsRejectedByTheDeployedWebhook(t *testing.T)
 			ctx := testContext(t)
 			name := "e2e-review-" + string(cred)
 			reviews := s.dyn.Resource(kognitionResource("autonomyreviews")).Namespace(nsA)
-			if err := retryThroughWebhookOutage(func() error {
+			if err := retryThroughWebhookOutage(func(ctx context.Context) error {
 				_, createErr := reviews.Create(ctx, newObject("AutonomyReview", name, map[string]any{
 					"agentRef": map[string]any{"name": "agent"}, "actionDescription": "raise the autonomy class",
 				}), metav1.CreateOptions{})
@@ -156,28 +155,42 @@ func TestForgedAutonomyReviewDeciderIsRejectedByTheDeployedWebhook(t *testing.T)
 				return approver.can(ctx, authorizationv1.ResourceAttributes{Namespace: nsA, Group: accesscatalog.APIGroup, Resource: "autonomyreviews", Subresource: "status", Verb: "update", Name: name})
 			})
 
-			decide := func(by string) *unstructured.Unstructured {
+			decide := func(ctx context.Context, decision, by, reason string) *unstructured.Unstructured {
 				review, err := reviews.Get(ctx, name, metav1.GetOptions{})
 				if err != nil {
 					t.Fatal(err)
 				}
 				review = review.DeepCopy()
-				_ = unstructured.SetNestedField(review.Object, "Approved", "status", "decision")
+				_ = unstructured.SetNestedField(review.Object, decision, "status", "decision")
 				_ = unstructured.SetNestedField(review.Object, by, "status", "decidedBy")
 				_ = unstructured.SetNestedField(review.Object, time.Now().UTC().Format(time.RFC3339), "status", "decidedAt")
+				if reason != "" {
+					_ = unstructured.SetNestedField(review.Object, reason, "status", "reason")
+				}
 				return review
 			}
-			status := func(p *principal, by string) error {
-				return retryThroughWebhookOutage(func() error {
-					_, err := p.dyn.Resource(kognitionResource("autonomyreviews")).Namespace(nsA).UpdateStatus(ctx, decide(by), metav1.UpdateOptions{DryRun: []string{metav1.DryRunAll}})
+			status := func(p *principal, decision, by, reason string) error {
+				return retryThroughWebhookOutage(func(ctx context.Context) error {
+					_, err := p.dyn.Resource(kognitionResource("autonomyreviews")).Namespace(nsA).UpdateStatus(ctx, decide(ctx, decision, by, reason), metav1.UpdateOptions{DryRun: []string{metav1.DryRunAll}})
 					return err
 				})
 			}
-			expectAdmitted(t, "a decision recorded under the caller's own identity", status(approver, approver.username()))
-			expectWebhookDenial(t, "a decision forged in another person's name", status(approver, "the-ceo"), "must match the authenticated reviewer")
-			expectWebhookDenial(t, "a decision claiming to be the platform's TTL expiry", status(approver, "system/ttl"), "must match the authenticated reviewer")
-			if got := classifyRefusal(status(viewer, viewer.username())); !got.byRBAC {
+			expectAdmitted(t, "a decision recorded under the caller's own identity", status(approver, "Approved", approver.username(), ""))
+			expectWebhookDenial(t, "a decision forged in another person's name", status(approver, "Approved", "the-ceo", ""), "must match the authenticated reviewer")
+			expectWebhookDenial(t, "an approval claiming to be the platform's TTL expiry", status(approver, "Approved", "system/ttl", ""), "must match the authenticated reviewer")
+			if got := classifyRefusal(status(viewer, "Approved", viewer.username(), "")); !got.byRBAC {
 				t.Errorf("a viewer must not be able to decide at all: %+v", got)
+			}
+
+			// The TTL denial branch is reserved for ServiceAccounts: a person's
+			// client certificate cannot apply it. The webhook checks only the
+			// ServiceAccount prefix, so the token principal, itself a ServiceAccount,
+			// is still accepted; narrowing this to the controller's identity is T-0477.
+			ttlDenial := status(approver, "Denied", "system/ttl", "TTL expired")
+			if cred == certificate {
+				expectWebhookDenial(t, "a TTL denial from a person's client certificate", ttlDenial, "only a controller service account may apply a TTL denial")
+			} else {
+				expectAdmitted(t, "a TTL denial from a ServiceAccount principal (the webhook checks only the ServiceAccount prefix)", ttlDenial)
 			}
 		})
 	}
@@ -220,7 +233,6 @@ func TestSubmissionsAreAuthorizedByTheDeployedWebhook(t *testing.T) {
 	withWebhook(t)
 	for _, cred := range credentials {
 		t.Run(string(cred), func(t *testing.T) {
-			ctx := testContext(t)
 			group := []string{accesscatalog.APIGroup}
 			submitter := customRole(t, cred, "e2e-submitter", []rbacv1.PolicyRule{
 				{APIGroups: group, Resources: []string{"workflowruns", "agentjobs", "agentinstances"}, Verbs: []string{"create"}},
@@ -242,19 +254,19 @@ func TestSubmissionsAreAuthorizedByTheDeployedWebhook(t *testing.T) {
 				return object
 			}
 
-			expectAdmitted(t, "a run of the workflow the person may use", submitter.dryRunCreate(ctx, "workflowruns", nsA, run("approved")))
-			expectWebhookDenial(t, "a run of another workflow", submitter.dryRunCreate(ctx, "workflowruns", nsA, run("payroll")), "may not use workflow payroll")
+			expectAdmitted(t, "a run of the workflow the person may use", submitter.dryRunCreate("workflowruns", nsA, run("approved")))
+			expectWebhookDenial(t, "a run of another workflow", submitter.dryRunCreate("workflowruns", nsA, run("payroll")), "may not use workflow payroll")
 
-			expectAdmitted(t, "a job for the agent the person may invoke", submitter.dryRunCreate(ctx, "agentjobs", nsA, job("approved")))
-			expectWebhookDenial(t, "a job for another agent", submitter.dryRunCreate(ctx, "agentjobs", nsA, job("payroll")), "may not invoke agents payroll")
-			expectWebhookDenial(t, "a job with the controller-only routing annotation", submitter.dryRunCreate(ctx, "agentjobs", nsA, routed(job("approved"))), "set only by the controller")
+			expectAdmitted(t, "a job for the agent the person may invoke", submitter.dryRunCreate("agentjobs", nsA, job("approved")))
+			expectWebhookDenial(t, "a job for another agent", submitter.dryRunCreate("agentjobs", nsA, job("payroll")), "may not invoke agents payroll")
+			expectWebhookDenial(t, "a job with the controller-only routing annotation", submitter.dryRunCreate("agentjobs", nsA, routed(job("approved"))), "set only by the controller")
 
-			expectAdmitted(t, "a conversation with the agent the person may invoke", submitter.dryRunCreate(ctx, "agentinstances", nsA, chat("approved")))
-			expectWebhookDenial(t, "a conversation with another agent", submitter.dryRunCreate(ctx, "agentinstances", nsA, chat("payroll")), "may not invoke agents payroll")
-			expectWebhookDenial(t, "an instance with the controller-only routing annotation", submitter.dryRunCreate(ctx, "agentinstances", nsA, routed(chat("approved"))), "set only by the controller")
+			expectAdmitted(t, "a conversation with the agent the person may invoke", submitter.dryRunCreate("agentinstances", nsA, chat("approved")))
+			expectWebhookDenial(t, "a conversation with another agent", submitter.dryRunCreate("agentinstances", nsA, chat("payroll")), "may not invoke agents payroll")
+			expectWebhookDenial(t, "an instance with the controller-only routing annotation", submitter.dryRunCreate("agentinstances", nsA, routed(chat("approved"))), "set only by the controller")
 
 			// RBAC still stops a request in another namespace before the webhook runs.
-			if got := classifyRefusal(submitter.dryRunCreate(ctx, "workflowruns", nsB, run("approved"))); !got.byRBAC {
+			if got := classifyRefusal(submitter.dryRunCreate("workflowruns", nsB, run("approved"))); !got.byRBAC {
 				t.Errorf("a binding in team-a reached team-b: %+v", got)
 			}
 		})
@@ -265,7 +277,6 @@ func TestGrantsAreAuthorizedByTheDeployedWebhook(t *testing.T) {
 	withWebhook(t)
 	for _, cred := range credentials {
 		t.Run(string(cred), func(t *testing.T) {
-			ctx := testContext(t)
 			role := func() *unstructured.Unstructured {
 				object := newObject("AgentRole", "e2e-role", nil)
 				object.Object["rules"] = []any{map[string]any{"resources": []any{"Tool"}, "verbs": []any{"get"}}}
@@ -276,8 +287,8 @@ func TestGrantsAreAuthorizedByTheDeployedWebhook(t *testing.T) {
 			author := customRole(t, cred, "e2e-author", []rbacv1.PolicyRule{
 				{APIGroups: []string{accesscatalog.APIGroup}, Resources: []string{"agentroles"}, Verbs: []string{"create"}},
 			})
-			expectWebhookDenial(t, "an agent role from a person without the grant verb", author.dryRunCreate(ctx, "agentroles", nsA, role()), "may not grant")
-			expectAdmitted(t, "an agent role from the shipped grant-admin", s.byRole["kognition-grant-admin"][cred].dryRunCreate(ctx, "agentroles", nsA, role()))
+			expectWebhookDenial(t, "an agent role from a person without the grant verb", author.dryRunCreate("agentroles", nsA, role()), "may not grant")
+			expectAdmitted(t, "an agent role from the shipped grant-admin", s.byRole["kognition-grant-admin"][cred].dryRunCreate("agentroles", nsA, role()))
 		})
 	}
 }

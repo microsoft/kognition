@@ -395,17 +395,25 @@ var standardVerbs = []string{"get", "list", "watch", "create", "update", "patch"
 // unavailable. The webhook fails closed (failurePolicy Fail), so an outage refuses
 // requests with an internal error and never admits one; it becomes unavailable
 // when the node's kernel clock is not synchronized, which a VM can toggle. Any
-// other outcome is returned at once.
-func retryThroughWebhookOutage(call func() error) error {
-	deadline := time.Now().Add(6 * time.Minute)
+// other outcome is returned at once. Every attempt gets its own bounded context,
+// so the retry budget does not depend on the lifetime of the caller's context.
+func retryThroughWebhookOutage(call func(ctx context.Context) error) error {
+	deadline := time.Now().Add(webhookRetryBudget)
 	for {
-		err := call()
+		ctx, cancel := context.WithTimeout(context.Background(), webhookAttemptTimeout)
+		err := call(ctx)
+		cancel()
 		if err == nil || !strings.Contains(err.Error(), "failed calling webhook") || time.Now().After(deadline) {
 			return err
 		}
 		time.Sleep(2 * time.Second)
 	}
 }
+
+const (
+	webhookRetryBudget    = 6 * time.Minute
+	webhookAttemptTimeout = 30 * time.Second
+)
 
 const recordName = "e2e-binding-record"
 
