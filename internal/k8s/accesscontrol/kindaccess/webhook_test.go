@@ -182,16 +182,13 @@ func TestForgedAutonomyReviewDeciderIsRejectedByTheDeployedWebhook(t *testing.T)
 				t.Errorf("a viewer must not be able to decide at all: %+v", got)
 			}
 
-			// The TTL denial branch is reserved for ServiceAccounts: a person's
-			// client certificate cannot apply it. The webhook checks only the
-			// ServiceAccount prefix, so the token principal, itself a ServiceAccount,
-			// is still accepted; narrowing this to the controller's identity is T-0477.
-			ttlDenial := status(approver, "Denied", "system/ttl", "TTL expired")
-			if cred == certificate {
-				expectWebhookDenial(t, "a TTL denial from a person's client certificate", ttlDenial, "only a controller service account may apply a TTL denial")
-			} else {
-				expectAdmitted(t, "a TTL denial from a ServiceAccount principal (the webhook checks only the ServiceAccount prefix)", ttlDenial)
-			}
+			// A TTL denial is the platform's own record of an expiry, so the webhook
+			// accepts it from the controller's identity alone: not from a person's
+			// client certificate, and not from a ServiceAccount such as the token
+			// principal. The controller's own TTL denial is covered by
+			// TestControllerRecordsAutonomyReviewExpiryAndTTLDenialThroughTheDeployedWebhook.
+			expectWebhookDenial(t, "a TTL denial from this principal", status(approver, "Denied", "system/ttl", "TTL expired"), "only the controller may apply a TTL denial")
+			expectWebhookDenial(t, "a TTL denial from this principal in its own name", status(approver, "Denied", approver.username(), "TTL expired"), "only the controller may apply a TTL denial")
 		})
 	}
 }

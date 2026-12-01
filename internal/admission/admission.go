@@ -148,7 +148,7 @@ func ProductionHooksWithExecutionAuthority(st store.Store, policyEngine *opa.Eng
 			NewKnowledgeBaseIndexRunValidator(),
 			NewKnowledgeBaseIndexScheduleValidator(st),
 			NewApprovalDecisionValidator(),
-			NewAutonomyReviewValidator(),
+			NewAutonomyReviewValidator(controllerUsername),
 			NewIntentGatewayValidator(),
 			NewAgentIdentityValidator(controllerUsername),
 			NewExternalAgentValidator(),
