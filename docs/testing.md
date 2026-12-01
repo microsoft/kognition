@@ -153,7 +153,8 @@ go test -tags integration -count=1 .\internal\k8s\accesscontrol
 # runtime secrets itself, and installs the chart with the gateways, memory service
 # and PostgreSQL switched off. On top of the role checks it proves, with both
 # credential types, that the webhook refuses a forged ApprovalDecision approver or
-# AutonomyReview decider, authorizes runs, jobs, chat and grants, and that a
+# AutonomyReview decider, authorizes runs, jobs, chat and grants, that only the
+# controller's identity may write a review's expiry and TTL denial, and that a
 # helm upgrade of the whole chart keeps operator bindings. Add -SkipImageBuild to
 # reuse an image you already built. It takes about fifteen minutes. The chart's
 # webhook is not ready while the node's kernel clock is unsynchronized, and a
