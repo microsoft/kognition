@@ -25,12 +25,15 @@ const (
 	// ExecutorOrigin labels content that the trusted executor produced.
 	ExecutorOrigin = "executor"
 
-	// MaxContentBytes bounds one inline content item.
-	MaxContentBytes = 8 << 10
-
 	// MaxStateBytes bounds the encoded ledger. It stays below the 1 MiB
-	// Kubernetes object limit; the engine fails closed when it is exceeded.
+	// Kubernetes object limit; the engine fails closed when it is exceeded, for
+	// terminal ledgers too: a terminal ledger over the budget is compacted into a
+	// persistable StateTooLarge failure (see compactTerminal).
 	MaxStateBytes = 900 << 10
+
+	// MaxPersistedStateBytes is the hard ceiling for any persisted ledger. Decode
+	// rejects a larger one, so Encode must never produce it.
+	MaxPersistedStateBytes = 1 << 20
 
 	// FinalizationReserveDivisor reserves MaxTokens/divisor for final tasks so
 	// that intermediate work cannot starve the result-producing turn.
@@ -39,20 +42,21 @@ const (
 
 // Failure and stop reasons recorded in the ledger.
 const (
-	ReasonTurnLimit        = "TurnLimitExceeded"
-	ReasonMessageLimit     = "MessageLimitExceeded"
-	ReasonDelegationLimit  = "DelegationLimitExceeded"
-	ReasonDepthLimit       = "DelegationDepthExceeded"
-	ReasonTokenBudget      = "TokenBudgetExhausted"
-	ReasonRequiredTask     = "RequiredTaskFailed"
-	ReasonInvalidProposal  = "InvalidProposal"
-	ReasonDispatchRefused  = "DispatchRefused"
-	ReasonPeerQuiescence   = "PeerQuiescence"
-	ReasonNoProgress       = "NoProgress"
-	ReasonStateTooLarge    = "StateTooLarge"
-	ReasonCancelled        = "Cancelled"
-	ReasonDeadlineExceeded = "DeadlineExceeded"
-	ReasonHandoffLimit     = "HandoffLimitExceeded"
+	ReasonTurnLimit         = "TurnLimitExceeded"
+	ReasonMessageLimit      = "MessageLimitExceeded"
+	ReasonDelegationLimit   = "DelegationLimitExceeded"
+	ReasonDepthLimit        = "DelegationDepthExceeded"
+	ReasonTokenBudget       = "TokenBudgetExhausted"
+	ReasonRequiredTask      = "RequiredTaskFailed"
+	ReasonInvalidProposal   = "InvalidProposal"
+	ReasonDispatchRefused   = "DispatchRefused"
+	ReasonPeerQuiescence    = "PeerQuiescence"
+	ReasonNoProgress        = "NoProgress"
+	ReasonStateTooLarge     = "StateTooLarge"
+	ReasonCancelled         = "Cancelled"
+	ReasonDeadlineExceeded  = "DeadlineExceeded"
+	ReasonHandoffLimit      = "HandoffLimitExceeded"
+	ReasonPayloadRetryLimit = "InvalidPayloadRetriesExhausted"
 )
 
 var (
@@ -146,8 +150,10 @@ type Task struct {
 	// Lineage is the union of origins released to this task.
 	Lineage []string `json:"lineage,omitempty"`
 
-	TransferID    string `json:"transferId,omitempty"`
-	CancelRequest bool   `json:"cancelRequested,omitempty"`
+	TransferID     string `json:"transferId,omitempty"`
+	CancelRequest  bool   `json:"cancelRequested,omitempty"`
+	PayloadRetries int32  `json:"payloadRetries,omitempty"`
+	RetryOf        string `json:"retryOf,omitempty"`
 }
 
 // DispatchKind classifies a dispatch intent.
@@ -182,19 +188,20 @@ const (
 // Dispatch is a persisted intent to contact a member. The intent is recorded
 // before any contact so that recovery resolves the same operation.
 type Dispatch struct {
-	ID         string          `json:"id"`
-	Kind       DispatchKind    `json:"kind"`
-	TaskID     string          `json:"taskId"`
-	Recipient  string          `json:"recipient"`
-	Turn       int32           `json:"turn,omitempty"`
-	Epoch      uint64          `json:"epoch"`
-	TransferID string          `json:"transferId,omitempty"`
-	Inputs     []string        `json:"inputs,omitempty"` // child task IDs whose results are released
-	Note       string          `json:"note,omitempty"`
-	Allowance  int64           `json:"allowance,omitempty"`
-	Allowed    []OperationKind `json:"allowed,omitempty"` // operations the recipient was offered at intent time
-	Status     DispatchStatus  `json:"status"`
-	Reason     string          `json:"reason,omitempty"`
+	ID           string          `json:"id"`
+	Kind         DispatchKind    `json:"kind"`
+	TaskID       string          `json:"taskId"`
+	Recipient    string          `json:"recipient"`
+	Turn         int32           `json:"turn,omitempty"`
+	Epoch        uint64          `json:"epoch"`
+	TransferID   string          `json:"transferId,omitempty"`
+	Inputs       []string        `json:"inputs,omitempty"` // child task IDs whose results are released
+	Note         string          `json:"note,omitempty"`
+	Allowance    int64           `json:"allowance,omitempty"`
+	Allowed      []OperationKind `json:"allowed,omitempty"` // operations the recipient was offered at intent time
+	Status       DispatchStatus  `json:"status"`
+	Reason       string          `json:"reason,omitempty"`
+	PayloadError string          `json:"payloadError,omitempty"`
 }
 
 // TransferStatus is the state of a handoff transfer.
@@ -365,9 +372,12 @@ func unionOrigins(sets ...[]string) []string {
 	return out
 }
 
-func contentErr(field, text string) error {
-	if len(text) > MaxContentBytes {
-		return fmt.Errorf("%s exceeds %d bytes", field, MaxContentBytes)
+func contentErr(field, text string, maxContentBytes int64) error {
+	if maxContentBytes < 1 {
+		return errors.New("limits.maxContentBytes must be positive")
+	}
+	if int64(len(text)) > maxContentBytes {
+		return fmt.Errorf("%s exceeds %d bytes", field, maxContentBytes)
 	}
 	return nil
 }

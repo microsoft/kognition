@@ -79,6 +79,18 @@ func TestBuildCollabStepSeparatesAnsweringFromIdleMembers(t *testing.T) {
 	}
 }
 
+func TestBuildCollabStepIncludesPayloadCorrectionState(t *testing.T) {
+	spec := collabTestSpec()
+	spec.Limits.MaxInvalidPayloadRetries = 2
+	st := collabTestState()
+	st.Tasks[0].PayloadRetries = 1
+	st.Dispatches[0].PayloadError = "InvalidPayload: trailing data"
+	got := buildCollabStep(collabRunStep{name: "prepare-answer", collaboration: spec}, st, nil)
+	if got.Limits.MaxInvalidPayloadRetries != 2 || got.Tasks[0].PayloadRetries != 1 ||
+		got.Dispatches[0].PayloadError != st.Dispatches[0].PayloadError {
+		t.Fatalf("Studio trace hid configured retries or correction diagnostic: %+v", got)
+	}
+}
 func TestCollabExcerptTruncatesByRune(t *testing.T) {
 	long := strings.Repeat("é", collabTextLimit+5)
 	got := collabExcerpt(long)

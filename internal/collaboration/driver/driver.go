@@ -52,11 +52,12 @@ type Observation struct {
 	// Accepted answers a handoff Prepare dispatch.
 	Accepted bool
 
-	Status      collaboration.ReportStatus
-	Operations  []collaboration.Operation
-	Failure     string
-	TokensUsed  int64
-	TokensKnown bool
+	Status         collaboration.ReportStatus
+	Operations     []collaboration.Operation
+	Failure        string
+	TokensUsed     int64
+	TokensKnown    bool
+	InvalidPayload bool
 }
 
 // Transport performs governed contact with members. Admit is the final
@@ -267,6 +268,7 @@ func event(msg collaboration.Message, obs Observation) (collaboration.Event, boo
 		TaskID: msg.TaskID, Turn: msg.Turn, Actor: obs.Actor, Epoch: msg.Epoch,
 		Status: obs.Status, Operations: obs.Operations, Failure: obs.Failure,
 		TokensUsed: obs.TokensUsed, TokensKnown: obs.TokensKnown,
+		InvalidPayload: obs.InvalidPayload,
 	}, true
 }
 
