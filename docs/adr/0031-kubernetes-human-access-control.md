@@ -409,7 +409,9 @@ security owners are asked to confirm them before the ADR moves to Accepted.
 ## Out of scope
 
 - **Standalone mode.** Its `ControlPlaneRole` model is unchanged. Compatibility is
-  a separate follow-on.
+  a separate follow-on. [ADR-0032](0032-hosted-studio-identity.md) records where
+  standalone stands today: single team or trusted group, not per-person
+  least-privilege access.
 - **Aggregated action API.** A Kubernetes extension API for `invoke`, approvals
   and similar actions is staged after the native roles and needs its own approval
   and security review.
