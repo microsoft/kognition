@@ -161,6 +161,24 @@ tests:
           path: webhooks[0].rules[1].resources
           content: toolclasses
 
+  - it: should record the submitter of runs and the author of Solutions at admission
+    template: templates/mutating-webhook-configuration.yaml
+    set:
+      mode: kubernetes
+    asserts:
+      - contains:
+          path: webhooks[0].rules[2].resources
+          content: workflowruns
+      - contains:
+          path: webhooks[0].rules[2].resources
+          content: solutions
+      - equal:
+          path: webhooks[0].rules[2].scope
+          value: Namespaced
+      - equal:
+          path: webhooks[0].rules[2].operations
+          value: ["CREATE", "UPDATE"]
+
   - it: should render webhook certificate in kubernetes mode
     template: templates/webhook-certificate.yaml
     set:

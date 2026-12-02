@@ -45,6 +45,13 @@ webhooks:
         resources:
           - toolclasses
         scope: Cluster
+      - apiGroups: ["kognition.dev"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources:
+          - workflowruns
+          - solutions
+        scope: Namespaced
   {{- if .Values.k8sController.workflowExecutor.enabled }}
   - name: workflow-submission.kognition.dev
     admissionReviewVersions: ["v1"]
