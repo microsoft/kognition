@@ -143,7 +143,7 @@ All identifiers follow the schema defined in PROJECT.md Section 0.5.
 | EPIC-0022 | Demo Trustworthiness Hardening | MVP-3, MVP-4, MVP-7 | US-0088..US-0090 | EPIC-0008, EPIC-0009, EPIC-0014, EPIC-0018 | In progress |
 | EPIC-0023 | Kognition Studio Authoring Completion | MVP-1, MVP-3, MVP-4, MVP-7 | US-0092..US-0099 | Existing API slices of EPIC-0001, EPIC-0004, EPIC-0005, EPIC-0006, EPIC-0008, EPIC-0009, EPIC-0013, EPIC-0018, EPIC-0021 | In progress: authoring and core tutorial locally verified; installed/protected-action and pilot qualification open |
 | EPIC-0024 | External A2A Agents (ExternalAgent) | MVP-3, MVP-4 (security support) | US-0100..US-0113 | EPIC-0003, EPIC-0004, EPIC-0006, EPIC-0008, EPIC-0009, EPIC-0019, EPIC-0023 | Planned: v1 (US-0100..US-0106) approved; later evolution (US-0107..US-0113) designed, not approved |
-| EPIC-0025 | Kubernetes Human Access Control | MVP-3 (security support) | US-0114..US-0123 | EPIC-0008, EPIC-0009, EPIC-0015, EPIC-0018, EPIC-0023 | In progress: US-0114 done; US-0115 and US-0116 in progress; stack 1 (US-0114..US-0120) owner-directed 2026-11-27; US-0121..US-0123 designed, not approved |
+| EPIC-0025 | Kubernetes Human Access Control | MVP-3 (security support) | US-0114..US-0123 | EPIC-0008, EPIC-0009, EPIC-0015, EPIC-0018, EPIC-0023 | In progress: stack 1 (US-0114..US-0120) delivered; ADR-0031..0034 accepted 2026-12-02; US-0122 and US-0123 approved for implementation; US-0121 needs its own ADR (T-0461) |
 
 ---
 
@@ -3544,10 +3544,10 @@ US-0109/US-0108.
 ### EPIC-0025 - Kubernetes Human Access Control - IN PROGRESS
 
 > **Goal:** Give people and automation a maintained, least-privilege way to use Kognition in Kubernetes mode: native Kubernetes roles for every resource kind and action, proven against a real API server and documented with an explicit responsibility boundary. Identity-provider integration stays with the platform operator.
-> **Design:** [Access control plan](docs/development-plans/features/kubernetes-access-control/plan.md) and [ADR-0031](docs/adr/0031-kubernetes-human-access-control.md) (Proposed). Requirements: FR-0410..FR-0419 in [PROJECT.md](PROJECT.md).
+> **Design:** [Access control plan](docs/development-plans/features/kubernetes-access-control/plan.md) and [ADR-0031](docs/adr/0031-kubernetes-human-access-control.md) (Accepted 2026-12-02). Requirements: FR-0410..FR-0419 in [PROJECT.md](PROJECT.md).
 > **Builds on:** identity and approvals (EPIC-0008, EPIC-0009), the Kubernetes CRDs and webhooks (EPIC-0018), the chart (EPIC-0015) and Studio (EPIC-0023).
-> **Scope directed by the owner, 2026-11-27:** stack 1, US-0114..US-0120. US-0121..US-0123 are designed but **not approved**; each needs its own ADR, approval and security review. Standalone-mode alignment is a separate follow-on epic.
-> **Open decisions:** OD-1..OD-5 in ADR-0031. A task that depends on one says so. ADR-0031 stays Proposed until reviewed.
+> **Scope directed by the owner, 2026-11-27:** stack 1, US-0114..US-0120. **Update 2026-12-02:** the owners accepted ADR-0031, ADR-0032, ADR-0033 and ADR-0034 with their proposed defaults, which approves US-0122 and US-0123 for implementation. US-0121 (the aggregated action API) is still not approved: it needs its own ADR and threat model (T-0461). Standalone-mode alignment is ADR-0034.
+> **Open decisions:** OD-1..OD-5 in ADR-0031 were all decided and confirmed on 2026-12-02.
 > **Behavior preserved:** no existing authorization check changes meaning. Tasks that add a check (T-0450, T-0452) start with a failing characterization test.
 > **Release gate:** the chart-shipped `kognition-consumer` role holds `create` on `agentjobs` (US-0115). That permission lets a consumer author an Agent through an inline `spec.agentSpec` and run any Agent until T-0470 (US-0117) adds the caller-identity admission checks. The stack must not be released, and US-0115 must not be merged to a release branch, without T-0470 and its tests (TC-0417). Merge US-0115 through US-0117 together, or withhold the permission until the checks pass.
 
@@ -3564,7 +3564,8 @@ US-0109/US-0108.
 | 5 | US-0118 Documentation | US-0115, US-0116 | P1 |
 | 6 | US-0119 Access check and denial experience | US-0116 | P2 (T-0458 P3) |
 | 7 | US-0120 Kind end-to-end qualification | US-0115 | P2 |
-| Later | US-0121, US-0122, US-0123 | US-0120 acceptance | Not approved |
+| Later | US-0122, US-0123 | US-0120 acceptance | Approved 2026-12-02 (ADR-0032, ADR-0033) |
+| Later | US-0121 | T-0461 (its own ADR) | Not approved |
 
 **Final-state definition of done (stack 1):** an operator installs the chart, binds
 existing users and groups to documented Kognition roles in a namespace, and each role
@@ -3738,7 +3739,7 @@ endpoints, non-CRD audit evidence) are stated, not hidden.
 | TC-0410 | **Not scheduled:** A consumer invokes an authorized Agent without reading other callers' results; a wrong Agent or namespace is denied; forged forwarded identity headers are rejected. | FR-0416, MVP-3 |
 | TC-0415 | **Passing (interim, T-0468):** A principal without `invoke` on Agent B cannot create an `AgentInstance` for B; a principal with `invoke` on A can, and a `resourceNames`-scoped grant limits which Agent; an evaluation error, a missing reviewer and an anonymous user reject the create; changing the spec of an instance (the prompt, the session context, a pinned revision or the Agent) is reviewed like a create, the `kognition.dev/agent-service` routing annotation is refused from anyone but the controller (on an `AgentJob` too), and the dispatcher refuses a routed service that belongs to another Agent (found by review of #69); the chat role cannot list, watch, update or delete instances and is the only role that can create one; the consumer alone cannot chat; a binding does not cross namespaces; the namespace-wide readability of chat results is pinned by a characterization test; verified on a real API server. Per-caller isolation (TC-0410) remains not scheduled. | FR-0416, FR-0414, MVP-3 |
 
-#### US-0122 - Hosted Studio Per-User Identity - NOT APPROVED
+#### US-0122 - Hosted Studio Per-User Identity - APPROVED (ADR-0032, 2026-12-02)
 
 > As **Gabriela**, I want a centrally hosted Studio to act as each signed-in person and never as a shared privileged identity, so that per-user authorization and audit survive the hosted deployment.
 
@@ -3746,7 +3747,7 @@ endpoints, non-CRD audit evidence) are stated, not hidden.
 
 | ID | Task | US |
 |---|---|---|
-| T-0463 | **Drafted** as [ADR-0032](docs/adr/0032-hosted-studio-identity.md) (Proposed, awaiting owner review): the person's own token forwarded by a backend-for-frontend, session and expiry that fail closed, and impersonation excluded until constrained impersonation is stable. Traces: FR-0417. | US-0122 |
+| T-0463 | **Done.** [ADR-0032](docs/adr/0032-hosted-studio-identity.md) accepted 2026-12-02 with every proposed default: the person's own token forwarded by a backend-for-frontend, session and expiry that fail closed, and impersonation excluded until constrained impersonation is stable. Traces: FR-0417. | US-0122 |
 | T-0464 | After ADR-0032 is accepted, implement it: the hosted Studio backend-for-frontend (OIDC authorization code with PKCE, server-side tokens, expiry that never falls back), the chart's assertion that the Studio account holds no `impersonate`, `bind` or `escalate`, and the hosted-Studio deployment contract. Traces: FR-0417. | US-0122 |
 
 | ID | Test | Traces |
@@ -3877,20 +3878,17 @@ only T-0458 with Studio work, which is the lowest priority and waits.
 | Rank | Priority | Work | Readiness and dependencies | Completion evidence |
 |---|---|---|---|---|
 | 1 | P1 | US-0114: T-0440..T-0442 | Done in the first implementation PR of the stack. Design is [ADR-0031](docs/adr/0031-kubernetes-human-access-control.md) and the [plan](docs/development-plans/features/kubernetes-access-control/plan.md). | TC-0388..TC-0390 pass; every kind classified. The CI drift check that runs `tools/access-catalog --check` is T-0445 and starts once the template exists (US-0115). |
-| 2 | P1 | US-0115: T-0443, T-0444, T-0445 (all done) | OD-3 (install default) is implemented as the proposed default (enabled) and still needs maintainer confirmation. **Release gate:** the consumer role's `agentjobs` permission is unsafe until T-0470 (rank 4) lands, so ranks 2 to 4 are released together (see the EPIC release gate). | TC-0391, TC-0392, TC-0393 pass in the Go chart tests; the regression suite and the CI drift step pass. |
+| 2 | P1 | US-0115: T-0443, T-0444, T-0445 (all done) | OD-3 (install default) is implemented as the proposed default (enabled) and was confirmed by the owners on 2026-12-02. **Release gate:** the consumer role's `agentjobs` permission is unsafe until T-0470 (rank 4) lands, so ranks 2 to 4 are released together (see the EPIC release gate). | TC-0391, TC-0392, TC-0393 pass in the Go chart tests; the regression suite and the CI drift step pass. |
 | 3 | P1 | US-0116: T-0446..T-0449 (all done) | Done in the third implementation PR. The forged-identity admission proof is in the kind tier (T-0475, TC-0422, TC-0423). The envtest API server enforces RBAC. | TC-0394, TC-0395, TC-0396, TC-0397 pass in the `integration` tier against Kubernetes 1.30.x. |
-| 4 | P1 | US-0117: T-0450, T-0451, T-0452, T-0467, T-0469, T-0470, T-0471, T-0472, T-0473, T-0474 (all done) | OD-2 option C and the T-0474 and T-0471 choices were approved by the maintainer in the implementation session; ADR-0031 records them and stays Proposed until the platform and security owners confirm. | TC-0398 (partial, residual recorded), TC-0399, TC-0400, TC-0414, TC-0416, TC-0417, TC-0418, TC-0419, TC-0420 and TC-0421 pass; the review record lists accepted residuals. |
+| 4 | P1 | US-0117: T-0450, T-0451, T-0452, T-0467, T-0469, T-0470, T-0471, T-0472, T-0473, T-0474 (all done) | OD-2 option C and the T-0474 and T-0471 choices were approved by the maintainer in the implementation session; ADR-0031 records them and was accepted by the owners on 2026-12-02. | TC-0398 (partial, residual recorded), TC-0399, TC-0400, TC-0414, TC-0416, TC-0417, TC-0418, TC-0419, TC-0420 and TC-0421 pass; the review record lists accepted residuals. |
 | 5 | P1 | US-0118: T-0453..T-0455 (done) | After ranks 2 and 3, so documentation states only verified behavior. Website build and link check need Node 24 and run in CI. | TC-0401 passes; TC-0402 passes locally for the page set and awaits CI for the build and link check. |
 | 6 | P2 | US-0119: T-0456, T-0457 (done) | T-0458 (Studio advisory) remains at P3: it needs the Studio browser test harness (Playwright, not installed locally and not run by the CI workflows reviewed), so it is not started rather than shipped unverified. | TC-0403, TC-0404 pass. |
 | 7 | P2 | US-0120: T-0459, T-0460, T-0475, T-0476, T-0477 (done) | After rank 2; needs the kind tier. The roles tier, the full-chart tier and the deployed-webhook checks are done. The TC-0407 group-membership case is open. | TC-0406, TC-0408, TC-0422 and TC-0423 pass with a retained evidence record; TC-0407 passes except the group case. |
 | 8 | P3 | T-0458 Studio advisory | After the Studio browser harness is available. | TC-0405. |
 | Done | P1 | T-0468 (chat, OD-1 option C) and TC-0415 | Admission `invoke` check plus the opt-in `kognition-chat` role; namespace-wide result visibility accepted. Per-caller isolation stays with US-0121. | TC-0415 passes (interim). |
-| Not approved | — | US-0121..US-0123 | Each needs an ADR, approval and security review after stack 1. Not scheduled. | — |
+| Not approved | — | US-0121 | Needs its own ADR and threat model (T-0461), approval and security review. Not scheduled. | — |
 
-**Decisions needed from the maintainer:** OD-3 confirmation, and review of the
-proposals for OD-4 ([ADR-0032](docs/adr/0032-hosted-studio-identity.md)) and OD-5
-([ADR-0033](docs/adr/0033-auditor-access-to-evidence.md)). OD-1 and OD-2 were decided as recorded in the ADR decision record; the
-owners are asked to confirm them.
+**Decisions recorded 2026-12-02:** the owners accepted ADR-0031 (OD-1 to OD-5, including OD-3), ADR-0032 (OD-4a to OD-4f), ADR-0033 (OD-5a to OD-5j) and ADR-0034 (OD-6a to OD-6d) with their proposed defaults.
 
 **Stacked pull requests:** one per story, each based on the previous branch, so
 each review is bounded and the stack can merge in order. Documentation and
