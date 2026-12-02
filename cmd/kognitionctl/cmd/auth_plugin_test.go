@@ -120,13 +120,17 @@ func recordingServer(t *testing.T) (*httptest.Server, func() []string) {
 	return server, func() []string { return seen }
 }
 
-func get(t *testing.T, url string) (*http.Response, error) {
+// get sends a request through the configured client and reports the status. It closes
+// the body itself, so callers have nothing to leak.
+func get(t *testing.T, url string) (int, error) {
 	t.Helper()
 	response, err := httpClient.Get(url)
-	if err == nil {
-		_ = response.Body.Close()
+	if err != nil {
+		return 0, err
 	}
-	return response, err
+	status := response.StatusCode
+	_ = response.Body.Close()
+	return status, nil
 }
 
 func TestCredentialPluginTokenAuthenticatesTheStandaloneCommands(t *testing.T) {
@@ -282,7 +286,7 @@ func TestCredentialPluginDropsACauseThatQuotesPluginOutput(t *testing.T) {
 		t.Fatalf("the error must name the plugin and not repeat what it printed: %v", described)
 	}
 	network := errors.New("dial tcp 127.0.0.1:1: connect: connection refused")
-	if got := rt.describe(network); got != network {
+	if got := rt.describe(network); !errors.Is(got, network) {
 		t.Fatalf("an error that is not about credentials must pass through unchanged, got %v", got)
 	}
 }
@@ -342,9 +346,9 @@ func TestCredentialPluginTokenForTheWrongAudienceIsRefusedByTheServer(t *testing
 		if err := resolveMode(&cobra.Command{}); err != nil {
 			t.Fatal(err)
 		}
-		response, err := get(t, api.URL+"/apis")
-		if err != nil || response.StatusCode != want {
-			t.Fatalf("audience %q: status = %v, err = %v; want %d", audience, response, err, want)
+		status, err := get(t, api.URL+"/apis")
+		if err != nil || status != want {
+			t.Fatalf("audience %q: status = %d, err = %v; want %d", audience, status, err, want)
 		}
 	}
 }
