@@ -221,34 +221,50 @@ func requireDisposableNodes(kube kubernetes.Interface, clusterName string) error
 
 func ptr[T any](value T) *T { return &value }
 
+// identity says who a principal authenticates as beyond its name. A certificate
+// presents the groups in its organization fields; a token presents the groups of
+// its ServiceAccount's namespace, so the namespace is what selects them.
+type identity struct {
+	groups    []string
+	namespace string
+}
+
 // newPrincipal returns a principal with its own credential. A certificate principal
 // gets a client certificate signed through the CSR API (the identity is its common
 // name); a token principal is a ServiceAccount with a TokenRequest token.
 func (st *suite) newPrincipal(ctx context.Context, name string, cred credential) (*principal, error) {
+	return st.newPrincipalAs(ctx, name, cred, identity{})
+}
+
+func (st *suite) newPrincipalAs(ctx context.Context, name string, cred credential, who identity) (*principal, error) {
 	cfg := &rest.Config{Host: st.admin.Host, QPS: 2000, Burst: 4000}
 	cfg.TLSClientConfig = rest.TLSClientConfig{CAData: st.admin.CAData, CAFile: st.admin.CAFile, ServerName: st.admin.ServerName}
 	p := &principal{name: name, cred: cred}
 
 	switch cred {
 	case certificate:
-		certPEM, keyPEM, err := st.issueClientCertificate(ctx, name)
+		certPEM, keyPEM, err := st.issueClientCertificate(ctx, name, who.groups...)
 		if err != nil {
 			return nil, err
 		}
 		cfg.TLSClientConfig.CertData, cfg.TLSClientConfig.KeyData = certPEM, keyPEM
 		p.subject = rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: name}
 	case token:
-		if _, err := st.kube.CoreV1().ServiceAccounts(identityNS).Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: name}}, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
+		namespace := who.namespace
+		if namespace == "" {
+			namespace = identityNS
+		}
+		if _, err := st.kube.CoreV1().ServiceAccounts(namespace).Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: name}}, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
 			return nil, err
 		}
-		issued, err := st.kube.CoreV1().ServiceAccounts(identityNS).CreateToken(ctx, name, &authenticationv1.TokenRequest{
+		issued, err := st.kube.CoreV1().ServiceAccounts(namespace).CreateToken(ctx, name, &authenticationv1.TokenRequest{
 			Spec: authenticationv1.TokenRequestSpec{ExpirationSeconds: ptr(int64(3600))},
 		}, metav1.CreateOptions{})
 		if err != nil {
 			return nil, fmt.Errorf("request a token for %s: %w", name, err)
 		}
 		cfg.BearerToken = issued.Status.Token
-		p.subject = rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: name, Namespace: identityNS}
+		p.subject = rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: name, Namespace: namespace}
 	default:
 		return nil, fmt.Errorf("unknown credential type %q", cred)
 	}
@@ -263,12 +279,12 @@ func (st *suite) newPrincipal(ctx context.Context, name string, cred credential)
 	return p, nil
 }
 
-func (st *suite) issueClientCertificate(ctx context.Context, commonName string) (certPEM, keyPEM []byte, err error) {
+func (st *suite) issueClientCertificate(ctx context.Context, commonName string, groups ...string) (certPEM, keyPEM []byte, err error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, nil, err
 	}
-	request, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: commonName}}, key)
+	request, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: commonName, Organization: groups}}, key)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -317,8 +333,13 @@ func (st *suite) issueClientCertificate(ctx context.Context, commonName string) 
 // cluster-bound ones. It is idempotent so a second phase reuses the first phase's
 // bindings, which is what the upgrade check relies on.
 func (st *suite) bind(ctx context.Context, name, clusterRole string, clusterBound bool, p *principal) error {
+	return st.bindSubject(ctx, name, clusterRole, clusterBound, p.subject)
+}
+
+// bindSubject is bind for any subject, such as a group an identity provider fills.
+func (st *suite) bindSubject(ctx context.Context, name, clusterRole string, clusterBound bool, subject rbacv1.Subject) error {
 	ref := rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: clusterRole}
-	subjects := []rbacv1.Subject{p.subject}
+	subjects := []rbacv1.Subject{subject}
 	var err error
 	if clusterBound {
 		_, err = st.kube.RbacV1().ClusterRoleBindings().Create(ctx, &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name}, RoleRef: ref, Subjects: subjects}, metav1.CreateOptions{})
