@@ -126,6 +126,7 @@ opt-out is accepted and logged; and the documentation states the position.
 | OD-6b | How does the CLI get a credential? | Exec credential plugin, after a prototype; no built-in login. | CLI work |
 | OD-6c | Does the username default change for existing installs? | No: opt-in through prefixes; new installs default to issuer-qualified. | Identity hardening |
 | OD-6d | Is refusing an unauthenticated non-loopback start acceptable as a default? | Yes, with an explicit opt-out. | Secure default |
+| OD-6e | Which claim is the username by default? | **Open, raised in implementation.** Today `email`, accepted when `email_verified` is absent. Recommendation: `sub` (Kubernetes' default and Microsoft's advice), as a major-version change with a migration note; until then the server warns and the guide recommends `sub` or `oid`. | Default identity |
 
 **Owner confirmation, 2026-12-02.** The owners accepted every proposed default above:
 standalone stays single team (OD-6a); the credential comes from an exec plugin, after a
@@ -134,8 +135,9 @@ unauthenticated non-loopback start is refused by default (OD-6d).
 
 ## Implementation notes (2026-12-02)
 
-Three points where the implementation refines the wording above. The owners are asked
-to confirm them on the pull request; none changes a decision.
+Four points where the implementation refines or goes beyond the wording above. The
+owners are asked to confirm them on the pull request; the first three do not change a
+decision, and the fourth is a new open decision (OD-6e).
 
 1. **Email verification follows Kubernetes, not the literal wording.** Decision 3 says
    to require `email_verified` to be true. Kubernetes refuses an email whose
@@ -146,20 +148,37 @@ to confirm them on the pull request; none changes a decision.
    username claim), and treats any non-boolean value as not verified.
    `requireEmailVerifiedClaim` makes a missing claim a refusal too, for providers that
    always send it.
-2. **"New installs default to issuer-qualified" cannot be decided by the server or the
-   chart.** Neither can tell a first install from an upgrade: a GitOps tool renders the
-   chart without any release state, and nothing persists the choice. A default that
-   silently changed usernames on upgrade would break approvals and quorum counts, which
-   is what OD-6c exists to prevent. So the default stays "no prefix", `issuer` is the
-   recommended value for a new install (documented in the security guide), `-` states
-   the legacy behavior explicitly, and the upgrade note says what changes. If the
-   owners prefer the default to flip for everyone, that is a one-line chart change and
-   a major-version note.
+2. **"New installs default to issuer-qualified" is replaced by an explicit choice.**
+   Neither the server nor the chart can tell a first install from an upgrade (a GitOps
+   tool renders the chart with no release state, and nothing persists the choice), so
+   any default would either change usernames on upgrade, which breaks approvals and
+   quorum counts, or leave two issuers able to present the same name. Kubernetes' own
+   structured authentication configuration faces the same problem and makes
+   `username.prefix` required whenever a claim is set ("explicitly set it to "" if no
+   prefix is desired"). The chart does the same: with an OIDC issuer and a
+   `usernameClaim` other than `email`, `usernamePrefix` must be set, and the render
+   fails naming the setting and the two answers (`issuer`, or `-` to keep every
+   username as it is). Outside the chart the server does not fail; it warns at every
+   start. The email claim needs no prefix. Flipping a default is a later, major-version
+   decision for the owners (OD-6e).
 3. **The start-up log is keyed on authentication, not on "no per-resource
    authorization".** Whether policies exist lives in the database, which the server
    does not read at start. The position is logged at every start when authentication is
    on, with the required groups when a gate is set, and is not logged when
    authentication is off (the open-server warning already says so).
+4. **The username claim is itself a risk, and the default is `email`.** Microsoft's
+   guidance for Entra ID is never to use `email`, `preferred_username` or `unique_name`
+   to decide who has access, because they are not unique and administrators (sometimes
+   users) can change them; it recommends the immutable `tid` plus `oid`, or `sub`.
+   Kubernetes defaults to `sub` and requires a verified email. Kognition records the
+   username on approvals, quorum counts, control-plane bindings and audit, and its
+   default is `email` with a missing `email_verified` accepted, which Entra never sends.
+   Within one tenant's issuer this is not the cross-tenant takeover that affects
+   multi-tenant applications, but it is weaker than the guidance. This ADR does not
+   change the default silently. It makes the risk visible (a warning at every start for
+   an email or mutable-claim mapping), documents `sub` and `oid` as the recommended
+   claims with a table of which claims are safe, and asks the owners to decide the
+   default (OD-6e).
 
 The unauthenticated-start refusal covers the API and the gRPC address. The chart fails
 to render, naming the fix, when authentication is off and

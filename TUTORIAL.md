@@ -2055,13 +2055,16 @@ apiserver:
     oidc:
       issuer: "https://login.microsoftonline.com/<tenant-id>/v2.0"  # Entra ID
       audience: "<app-or-client-id>"
-      usernameClaim: "preferred_username"
+      usernameClaim: "oid"        # immutable; not email or preferred_username
+      usernamePrefix: "issuer"    # required when the claim is not email
       requiredGroups: ["kognition-operators"]   # optional coarse authorization
 ```
 
 Invalid or missing tokens get `401`; callers outside `requiredGroups` get `403`.
 The verified identity is used by identity-sensitive handlers (e.g. approval
-quorum), replacing the previously caller-asserted `approver` field.
+quorum), replacing the previously caller-asserted `approver` field. See
+[Securing a Kognition deployment](docs/security.md) for which claim to use as the
+username, and for the upgrade notes.
 
 ### TLS
 

@@ -144,18 +144,27 @@ Assert-NotContains $authAndOptOut "KOGNITION_ALLOW_UNAUTHENTICATED_NON_LOOPBACK"
 $kubernetesNoAPIServer = Invoke-HelmTemplate -SetValues @("mode=kubernetes", "apiserver.auth.allowUnauthenticated=false")
 Assert-NotContains $kubernetesNoAPIServer "-apiserver" "TC-0428: Kubernetes mode renders no standalone API server and needs no opt-out"
 
-# ADR-0034 decision 3 (TC-0427): identity mapping settings reach the server, and a chart
-# that does not set them keeps the usernames an existing install already has.
-$identityDefault = Invoke-HelmTemplate -SetValues @("mode=standalone", "apiserver.auth.enabled=true", "apiserver.auth.oidc.issuer=https://issuer.example", "apiserver.auth.oidc.audience=kognition")
-Assert-NotContains $identityDefault "KOGNITION_OIDC_USERNAME_PREFIX" "TC-0427: no username prefix is rendered by default, so existing usernames do not change"
+# ADR-0034 decision 3 (TC-0427): identity mapping settings reach the server. A username
+# taken from a claim other than email needs an explicit prefix decision, as Kubernetes'
+# structured authentication configuration requires, because nothing can tell a first
+# install from an upgrade and a silent default would either change usernames (breaking
+# recorded approvals) or leave two issuers able to present the same name.
+$identityBase = @("mode=standalone", "apiserver.auth.enabled=true", "apiserver.auth.oidc.issuer=https://issuer.example", "apiserver.auth.oidc.audience=kognition")
+$identityDefault = Invoke-HelmTemplate -SetValues $identityBase
+Assert-NotContains $identityDefault "KOGNITION_OIDC_USERNAME_PREFIX" "TC-0427: the email claim needs no prefix and none is rendered"
 Assert-NotContains $identityDefault "KOGNITION_OIDC_GROUPS_PREFIX" "TC-0427: no groups prefix is rendered by default"
 Assert-NotContains $identityDefault "KOGNITION_OIDC_REQUIRE_EMAIL_VERIFIED_CLAIM" "TC-0427: strict email verification is off by default"
-$identitySet = Invoke-HelmTemplate -SetValues @("mode=standalone", "apiserver.auth.enabled=true", "apiserver.auth.oidc.issuer=https://issuer.example", "apiserver.auth.oidc.audience=kognition", "apiserver.auth.oidc.usernamePrefix=issuer", "apiserver.auth.oidc.groupsPrefix=oidc:", "apiserver.auth.oidc.requireEmailVerifiedClaim=true")
+$sameClaim = Invoke-HelmTemplate -SetValues ($identityBase + @("apiserver.auth.oidc.usernameClaim=email"))
+Assert-NotContains $sameClaim "KOGNITION_OIDC_USERNAME_PREFIX" "TC-0427: an explicit email claim needs no prefix either"
+Assert-HelmTemplateFails -SetValues ($identityBase + @("apiserver.auth.oidc.usernameClaim=sub", "networkPolicy.kubeletProbeIngressCIDRs[0]=172.16.0.0/12")) -Pattern @("apiserver.auth.oidc.usernamePrefix") -TestName "TC-0427: a username claim other than email without a prefix decision fails to render and names the setting"
+$bootstrapOnly = Invoke-HelmTemplate -SetValues @("mode=standalone", "apiserver.auth.enabled=true", "apiserver.auth.bootstrapToken.secretName=bootstrap", "apiserver.auth.oidc.usernameClaim=sub")
+Assert-Contains $bootstrapOnly "KOGNITION_AUTH_ENABLED" "TC-0427: without an OIDC issuer there is no username mapping to decide, so the install renders"
+$identitySet = Invoke-HelmTemplate -SetValues ($identityBase + @("apiserver.auth.oidc.usernameClaim=sub", "apiserver.auth.oidc.usernamePrefix=issuer", "apiserver.auth.oidc.groupsPrefix=oidc:", "apiserver.auth.oidc.requireEmailVerifiedClaim=true"))
 Assert-RegexMatch $identitySet '(?s)name: KOGNITION_OIDC_USERNAME_PREFIX\s+value: "issuer"' "TC-0427: the username prefix reaches the server"
 Assert-RegexMatch $identitySet '(?s)name: KOGNITION_OIDC_GROUPS_PREFIX\s+value: "oidc:"' "TC-0427: the groups prefix reaches the server"
 Assert-RegexMatch $identitySet '(?s)name: KOGNITION_OIDC_REQUIRE_EMAIL_VERIFIED_CLAIM\s+value: "true"' "TC-0427: strict email verification reaches the server"
-$identityDash = Invoke-HelmTemplate -SetValues @("mode=standalone", "apiserver.auth.enabled=true", "apiserver.auth.oidc.issuer=https://issuer.example", "apiserver.auth.oidc.audience=kognition", "apiserver.auth.oidc.usernamePrefix=-")
-Assert-RegexMatch $identityDash '(?s)name: KOGNITION_OIDC_USERNAME_PREFIX\s+value: "-"' "TC-0427: an explicit dash is rendered so an operator can state the legacy behavior"
+$identityDash = Invoke-HelmTemplate -SetValues ($identityBase + @("apiserver.auth.oidc.usernameClaim=sub", "apiserver.auth.oidc.usernamePrefix=-"))
+Assert-RegexMatch $identityDash '(?s)name: KOGNITION_OIDC_USERNAME_PREFIX\s+value: "-"' "TC-0427: an explicit dash is rendered so an operator can record the legacy behavior as a choice"
 Assert-NotContains $workflowDefault "KOGNITION_WORKFLOW_EXECUTOR_PRINCIPALS" "Default profile does not invent an executor"
 Assert-NotContains $workflowDefault "name: workflow-executor-token" "Default profile does not mount an executor credential"
 Assert-Contains $workflowDefault "name: workflow-records.kognition.dev" "Default profile protects private execution records"
@@ -984,6 +993,7 @@ $notesTemplate = Get-Content (Join-Path $ChartPath "templates/NOTES.txt") -Raw
 Assert-Contains $notesTemplate 'if eq .Values.mode "standalone"' "Bug4: NOTES.txt branches on standalone mode"
 Assert-RegexMatch $notesTemplate "(?i)Mode: Standalone" "Bug4: NOTES.txt labels standalone mode"
 Assert-RegexMatch $notesTemplate "(?i)Mode: Kubernetes" "Bug4: NOTES.txt labels kubernetes mode"
+Assert-RegexMatch $notesTemplate "(?s)allowUnauthenticated.{0,200}WITHOUT authentication" "TC-0428: NOTES.txt warns when the install is deployed without authentication"
 
 # ============================================================
 # TEST GROUP 11: Helm lint passes all combinations

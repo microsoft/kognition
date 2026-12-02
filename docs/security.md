@@ -611,9 +611,9 @@ apiserver:
       # Microsoft Entra ID example (v2.0 issuer):
       issuer: "https://login.microsoftonline.com/<tenant-id>/v2.0"
       audience: "<app-or-client-id>"
-      usernameClaim: "preferred_username"   # default: email
+      usernameClaim: "oid"                   # an immutable identifier; see "Which claim" below
+      usernamePrefix: "issuer"               # required when the claim is not email
       groupsClaim: "groups"                  # default: groups
-      usernamePrefix: "issuer"               # recommended for a new install, see below
       requiredGroups: ["kognition-operators"]  # optional coarse authorization
     # Optional bootstrap token for service-to-service / admin use:
     bootstrapToken:
@@ -629,27 +629,48 @@ Behavior:
   identity-sensitive handlers (e.g. approval quorum counts the authenticated
   principal, not a caller-asserted field).
 
+**Which claim is the username.** The username is the identity recorded on approvals,
+quorum counts, control-plane bindings and audit entries, so it must identify one
+person for good and must not be something a user or a tenant administrator can change.
+
+| Claim | Use it? |
+| --- | --- |
+| `sub` | Yes. Unique and immutable per issuer; opaque. This is Kubernetes' default. |
+| `oid` (Microsoft Entra ID) | Yes. Immutable; with the issuer prefix the username is unique across tenants. Microsoft recommends `tid` plus `oid` (or `sub`) for deciding who has access. |
+| `email` | Only where the provider guarantees it. An address can be reassigned, and a provider that does not send `email_verified` lets a user present an address that is not theirs. Set `requireEmailVerifiedClaim` where the provider always sends the claim. The server warns at every start while this is the mapping. |
+| `preferred_username`, `upn`, `unique_name`, `name` | No. These can be changed by administrators or users and are not guaranteed unique; Microsoft's guidance is never to use them to decide who has access. The server warns at every start. |
+
+A person's readable name is better shown beside the identifier than used as it.
+
 **How a token becomes a username.** The username is the claim named by
-`usernameClaim`, then the email, then the subject, as before. Three settings follow
-Kubernetes' own OIDC practice:
+`usernameClaim` (default `email`), then the email, then the subject. Three settings
+follow Kubernetes' own OIDC practice:
 
 | Setting | What it does |
 | --- | --- |
-| `usernamePrefix` | Empty or `-` keeps usernames unchanged. `issuer` puts `<issuer>#` in front of a username that is not the email claim, so two issuers cannot present the same name. Any other value is a literal prefix. |
+| `usernamePrefix` | Required when `usernameClaim` is set to anything but `email`, as in Kubernetes' structured authentication configuration, where the choice is explicit. `issuer` puts `<issuer>#` in front of a username that is not the email claim, so two issuers cannot present the same name. `-` keeps the username exactly as the claim has it. Any other value is a literal prefix. |
 | `groupsPrefix` | A literal prefix for every group. `requiredGroups` and `controlPlaneAdminGroups` are compared after the prefix. |
-| `requireEmailVerifiedClaim` | An email used as the username is refused when `email_verified` is present and not `true`. With this on, a missing claim is refused too. It is off by default because some providers, Microsoft Entra ID among them, do not send the claim. |
+| `requireEmailVerifiedClaim` | An email used as the username is refused when `email_verified` is present and not `true`. With this on, a missing claim is refused too. It is off by default because some providers, Microsoft Entra ID among them, do not send the claim (Entra offers `xms_edov` instead). |
 
 The email check applies whenever the email is the username, including when it is the
 fallback for a missing `usernameClaim`.
 
-> **Upgrading.** Approvals and quorum counts record the username they were made
-> under. A prefix changes every username it applies to, so nothing is rendered by
-> default and an existing install keeps its usernames. Use `issuer` on a new install,
-> before the first approval. To adopt it on an existing install, plan for the change:
-> earlier approvals stay recorded under the old name and are not counted for the new
-> one, and any `requiredGroups` or admin-group entry must be rewritten with the new
-> prefix. State `-` explicitly if you want the current behavior to be a recorded
-> choice.
+> **Upgrading from an earlier release.** Two settings now need a decision, and the
+> chart fails to render, naming the setting, until you make it:
+>
+> 1. **`apiserver.auth.enabled` or `apiserver.auth.allowUnauthenticated`.** A
+>    standalone install with neither no longer renders; see above.
+> 2. **`apiserver.auth.oidc.usernamePrefix`**, if `usernameClaim` is set to anything
+>    but `email`. Use `-` to keep every username exactly as it is today, which is the
+>    choice that changes nothing. Use `issuer` to adopt issuer-qualified usernames: it
+>    changes every username, so earlier approvals stay recorded under the old name and
+>    are not counted for the new one, and any `requiredGroups` or admin-group entry
+>    must be rewritten with the prefix. Decide before the first approval on a new
+>    install.
+>
+> Nothing else changes. An install that uses the default `email` claim keeps its
+> usernames. Outside the chart, the server does not fail: it logs a warning at every
+> start while a username mapping can collide or be asserted by a user.
 
 Under the hood the deployment sets `KOGNITION_AUTH_ENABLED`,
 `KOGNITION_OIDC_ISSUER`, `KOGNITION_OIDC_AUDIENCE`,

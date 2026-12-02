@@ -126,6 +126,9 @@ func runAPIServerCommand(
 	if authEnabled {
 		logger.Info("API authentication enabled")
 		logStandalonePosition(logger, authEnabled, splitCSV(os.Getenv("KOGNITION_OIDC_REQUIRED_GROUPS")))
+		if issuer := os.Getenv("KOGNITION_OIDC_ISSUER"); issuer != "" {
+			logIdentityMappingAdvice(logger, auth.ProviderConfigFromEnvironment(issuer))
+		}
 	} else {
 		logger.Warn("API authentication is DISABLED; do not expose this server to untrusted networks " +
 			"(set KOGNITION_AUTH_ENABLED=true with KOGNITION_OIDC_ISSUER)")

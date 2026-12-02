@@ -5,6 +5,10 @@
 {{- if and (not .Values.apiserver.auth.enabled) (not .Values.apiserver.auth.allowUnauthenticated) }}
 {{- fail "apiserver.auth.enabled is false, and the standalone API server refuses to start unauthenticated on a network address. Enable authentication (apiserver.auth.enabled=true with apiserver.auth.oidc.issuer and apiserver.auth.oidc.audience), or set apiserver.auth.allowUnauthenticated=true to accept an open server (ADR-0034)." }}
 {{- end }}
+{{- $oidc := .Values.apiserver.auth.oidc }}
+{{- if and .Values.apiserver.auth.enabled $oidc.issuer $oidc.usernameClaim (ne $oidc.usernameClaim "email") (not $oidc.usernamePrefix) }}
+{{- fail (printf "apiserver.auth.oidc.usernameClaim is %q, so apiserver.auth.oidc.usernamePrefix must be set explicitly (ADR-0034). Use \"issuer\" to qualify every username with its issuer, which stops two issuers presenting the same name and is recommended for a new install; it changes the usernames that earlier approvals recorded. Use \"-\" to keep usernames exactly as they are. Kubernetes' own OIDC configuration requires the same explicit choice." $oidc.usernameClaim) }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

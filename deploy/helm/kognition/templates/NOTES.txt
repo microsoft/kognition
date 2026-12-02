@@ -22,6 +22,11 @@ To access the API server locally:
   kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "kognition.fullname" . }}-apiserver {{ .Values.apiserver.service.port }}:{{ .Values.apiserver.service.port }}
 
 Then open: http://localhost:{{ .Values.apiserver.service.port }}/healthz
+{{- if and .Values.apiserver.auth.allowUnauthenticated (not .Values.apiserver.auth.enabled) }}
+
+WARNING: the API server is deployed WITHOUT authentication (apiserver.auth.allowUnauthenticated=true).
+Anyone who can reach it can use the whole API. Enable apiserver.auth for anything beyond a trusted network.
+{{- end }}
 {{- else }}
 Mode: Kubernetes (CRD operator)
 
