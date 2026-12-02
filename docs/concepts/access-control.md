@@ -262,8 +262,7 @@ Read these before you depend on the roles.
 - **Approvals fail closed when authorization is unavailable.** If the cluster
   reports an error evaluating the review (for example a webhook authorizer in your
   chain is down and nothing else allows), the decision endpoints answer 503 rather than allowing. A dangling RoleBinding does not cause this with native RBAC: it only appears in the denial reason.
-- **Revocation takes time.** Kubernetes keeps no RBAC decision cache, but a deleted binding stops authorizing only once the API server's watch delivers the deletion (typically milliseconds on one API server, and each API server in a highly available control plane learns of it separately). Group
-  membership and token lifetime depend on your identity integration.
+- **Revocation takes time.** Kubernetes keeps no RBAC decision cache, but a deleted binding stops authorizing only once the API server's watch delivers the deletion (typically milliseconds on one API server, and each API server in a highly available control plane learns of it separately). Group membership works differently: a person's groups are whatever their credential presents (a certificate's organization fields, or a token's identity-provider claims; for a ServiceAccount token, its namespace), so a change takes effect when a credential with the new groups is presented. A credential issued earlier keeps its old groups until it expires. To remove access at once, delete or change the binding; to make group changes take effect quickly, keep credentials short-lived. Both behaviors are checked on a kind cluster. Token lifetime and group refresh depend on your identity integration.
 
 ## Role reference
 
