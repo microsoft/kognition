@@ -1,0 +1,166 @@
+# ADR-0034: Standalone-mode client credentials, identity and authorization
+
+- Status: Proposed.
+- Date: 2026-12-01.
+- Scope: How a person authenticates to the standalone API server from the command
+  line, how that server turns a token into an identity, whether it may start
+  unauthenticated, and what authorization it offers people. Kubernetes mode is
+  unchanged. It does not design a hosted Studio for standalone (ADR-0032) or change
+  what standalone records.
+- Resolves: the standalone follow-ons listed in [ADR-0032](0032-hosted-studio-identity.md)
+  (OD-4f) and stage 4 of the [access control plan](../development-plans/features/kubernetes-access-control/plan.md).
+- Builds on: [ADR-0003](0003-apiserver-authentication.md) (standalone OIDC and TLS),
+  [ADR-0031](0031-kubernetes-human-access-control.md) (Kubernetes RBAC is the source
+  of truth in Kubernetes mode) and [ADR-0032](0032-hosted-studio-identity.md) (how
+  enterprise command lines obtain credentials).
+
+## Context
+
+**What standalone does today** (read from the source; none of it was run against a
+live identity provider for this ADR).
+
+- *Authentication is opt-in and off by default.* `apiserver.auth.enabled` is `false`
+  in the chart and the server logs a warning at start. When enabled it verifies OIDC
+  bearer tokens (signature, issuer, audience, expiry) from one or more issuers and
+  accepts an optional static bootstrap token for service use
+  ([ADR-0003](0003-apiserver-authentication.md), `internal/auth`).
+- *The CLI has no login.* `kognitionctl` reads a token from `KOGNITION_API_TOKEN` or
+  `--token-file`. It sends it only to the exact `--server` origin, never to a request
+  that already carries credentials, and refuses plaintext HTTP to a non-loopback
+  server. It cannot obtain, refresh or cache a token, so a person must get an
+  identity-provider token some other way, and those tokens are short-lived
+  (`cmd/kognitionctl/cmd/auth.go`).
+- *Identity mapping is simple.* The username is the claim named by
+  `usernameClaim` (default `email`), then the email, then the subject. The email is
+  not required to be verified, and a username carries no issuer, so two trusted
+  issuers can present the same username. Groups come from `groupsClaim` (default
+  `groups`) (`internal/auth/oidc.go`).
+- *Authorization is coarse.* There is an optional `requiredGroups` gate. Past it a
+  caller can use the whole API across namespaces. `ControlPlaneRole` covers only
+  `RuntimeApproval` decisions and the `Workflow/use` and `Agent/invoke` execution
+  rules; its bindings name a method, an issuer and a subject, not a group; and managing
+  that policy is limited to OIDC identities in configured admin groups. The admission
+  hooks that ask whether the requester holds `use`, `invoke` or `grant` are assembled
+  only in the Kubernetes controller (`cmd/kognition-k8s-controller`), which has a
+  `SubjectAccessReview` to ask. The standalone server has no equivalent.
+
+**How comparable systems behave.** [ADR-0032](0032-hosted-studio-identity.md) records
+how kubectl, `oc`, AKS, EKS and Pinniped obtain a person's credential: an exec
+credential plugin that gets a short-lived credential from the identity provider,
+caches and refreshes it, and returns it to the client. Kubernetes' own OIDC support
+requires an explicit prefix whenever a username or group is taken from a claim (it may
+be empty), so that two issuers, or an issuer and a built-in name, cannot collide
+silently ([authentication][k8s-authn]).
+
+**Why it matters.** People will run standalone for a team, a demo or a proof of
+concept, and some will put it in front of more people than that. Without a stated
+position they may assume the Kubernetes-mode guarantees: per-person least privilege,
+checked requests, and an audit trail that names the person. Standalone gives the audit
+trail only when authentication is on.
+
+## Decision
+
+These are proposals for the owners; nothing here is implemented.
+
+1. **State the position.** Standalone mode is for a single team or a trusted group:
+   whoever passes authentication and the optional group gate can use the whole API.
+   Least-privilege access across tenants is a Kubernetes-mode capability. The security
+   guide and the access-control guide say so, and the server logs it at start when
+   authentication is on and no per-resource authorization is configured.
+
+2. **Get the CLI's credential from an exec credential plugin.** `kognitionctl` in
+   standalone mode accepts a credential plugin that speaks the same protocol as
+   kubectl (`client.authentication.k8s.io/v1`), so kubelogin, Pinniped and
+   `oc-oidc`-style tools work as token sources, with caching and refresh left to the
+   plugin. Precedence: `--token-file`, then the plugin, then `KOGNITION_API_TOKEN`; the
+   static token stays for automation. The token is still sent only to the configured
+   server origin and never over plaintext to a non-loopback host. The plugin's token
+   audience must match the server's `KOGNITION_OIDC_AUDIENCE`. Reusing client-go's exec
+   authenticator, which already implements the protocol, is the intended way; it is
+   not yet confirmed that it can be used for a non-Kubernetes endpoint, so the first
+   task is a prototype. The CLI does not get a login command of its own: a second token
+   store and flow would duplicate what these tools do, for less ecosystem fit.
+
+3. **Harden identity mapping to match Kubernetes practice.**
+   - When the username comes from the `email` claim, require `email_verified` to be
+     true.
+   - Give each provider an optional username prefix and groups prefix, and default a
+     claim-derived username other than email to one qualified by its issuer, so two
+     issuers cannot present the same name.
+   - Existing approvals and quorum counts record the old username. The change is
+     opt-in for existing installs through the prefix settings and the default applies
+     to new ones, with a note in the upgrade guide.
+
+4. **Refuse to start unauthenticated on a network address.** The server refuses a
+   non-loopback listen address with authentication disabled unless it is explicitly
+   told to allow it (a setting named for what it does, logged at every start). The chart
+   fails to render with authentication off unless the matching value is set. Local
+   development on loopback is unchanged. ADR-0003 deferred this default "until auth
+   adoption is broad"; the cost of waiting is that the insecure state is silent.
+
+5. **Authorization stays as it is until the owners choose (OD-6a).** The options are
+   below. This ADR recommends decision 1 for now and, if per-person authorization is
+   wanted, option B, generated from the access catalog.
+
+**Acceptance (if accepted).** The CLI obtains a token from a kubelogin-style plugin and
+refreshes it without the user doing anything, against a standalone server and a local
+identity provider (for example Dex or Keycloak); a token for the wrong audience is refused by the server; two
+issuers cannot present the same username; an unverified email is not accepted as a
+username; a non-loopback start with authentication off is refused and the explicit
+opt-out is accepted and logged; and the documentation states the position.
+
+## Open decisions
+
+| ID | Question | Proposed default | Blocks |
+| --- | --- | --- | --- |
+| OD-6a | Does standalone get role-based authorization for people, or stay single team? | Stay single team (decision 1). If per-person authorization is wanted, option B below. | Any authorization work |
+| OD-6b | How does the CLI get a credential? | Exec credential plugin, after a prototype; no built-in login. | CLI work |
+| OD-6c | Does the username default change for existing installs? | No: opt-in through prefixes; new installs default to issuer-qualified. | Identity hardening |
+| OD-6d | Is refusing an unauthenticated non-loopback start acceptable as a default? | Yes, with an explicit opt-out. | Secure default |
+
+## Authorization options
+
+| Option | Pros | Cons |
+| --- | --- | --- |
+| A. Single team or trusted group (decision 1) | No code. Honest about what standalone is. Enterprises that need more are directed to Kubernetes mode. | No least privilege in standalone; the group gate is the only control. |
+| B. Extend `ControlPlaneRole` with group subjects and catalog-driven rules, enforced by a server-side `AccessReviewer` | The `use`, `invoke` and `grant` hooks work unchanged (the interface exists); rules come from the generated catalog, so they track new kinds; one set of role names across modes. | A second policy engine beside Kubernetes RBAC, with its own storage, semantics (allow and deny, not additive) and drift risk; contradicts ADR-0031's "reuse the cluster" except that standalone has no cluster; needs its own security review. |
+| C. An external policy decision point (the repository already embeds OPA for `CognitiveAdmissionPolicy`) | Enterprises can bring their policy; no Kognition role model to maintain. | More to operate; no shipped roles; every operator writes policy; harder to document and test. |
+| D. Enforce at a gateway (oauth2-proxy or Envoy `ext_authz`), already supported as an overlay | Central SSO and coarse path-level rules with no new server code. | It sees paths and methods, not Kognition's actions (`use`, `invoke`, `approve`), and cannot tell a gate vote from another write. |
+
+## Consequences
+
+- People can tell what standalone gives them. The Kubernetes-mode roles are not implied
+  for it.
+- The CLI works with the identity-provider tooling enterprises already use, and tokens
+  stop being copied by hand.
+- Identity and the audit trail are comparable across issuers, at the cost of a
+  compatibility note for existing installs.
+- An unauthenticated standalone server is no longer a silent default on a network.
+- If option B is chosen later, it is a new component with its own ADR and review; this
+  ADR only keeps the door open by naming the interface that would carry it.
+
+## Alternatives considered
+
+| Option | Why not |
+| --- | --- |
+| A login command in `kognitionctl` with its own token store | Duplicates kubelogin and Pinniped, adds a credential store to secure, and fits no existing enterprise tooling. |
+| Make authentication mandatory everywhere | Breaks zero-configuration local development (ADR-0003). The loopback exception keeps it. |
+| Map identity-provider groups to a shared service account in the server | Replaces the caller's identity with a shared one and loses per-person audit. Rejected in ADR-0031 for the same reason. |
+| Treat standalone as out of scope forever | Leaves the false impression that the Kubernetes-mode guarantees apply. Decision 1 is the minimum honest answer. |
+
+## Follow-on work (not in the backlog until accepted)
+
+1. Document the single-team position and the startup log line.
+2. Prototype the exec credential plugin against the CLI and a standalone server.
+3. Identity hardening: verified email, prefixes and the issuer-qualified default.
+4. The unauthenticated-start refusal and the chart check.
+5. If OD-6a chooses option B: a separate ADR.
+
+## References
+
+- [Kubernetes: Authenticating, including OIDC and client-go credential plugins][k8s-authn]
+- [ADR-0003: API server authentication](0003-apiserver-authentication.md)
+- [ADR-0032: Hosted Studio identity](0032-hosted-studio-identity.md)
+- [ADR-0031: Kubernetes human access control](0031-kubernetes-human-access-control.md)
+
+[k8s-authn]: https://kubernetes.io/docs/reference/access-authn-authz/authentication/

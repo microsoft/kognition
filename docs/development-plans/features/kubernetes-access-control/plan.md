@@ -340,7 +340,7 @@ must also show that no work started.
 | 1 | This design, backlog, catalog and classification test, chart roles, envtest and kind verification, reader and operator documentation, the access-check command, hardening reviews | In scope (EPIC-0025) |
 | 2 | Aggregated action API for invoke, approvals and cancellation | Separate approval and security review required |
 | 3 | Hosted Studio per-user identity | Design proposed in ADR-0032; implementation separately approved |
-| 4 | Standalone-mode alignment | Separate follow-on |
+| 4 | Standalone-mode alignment | Design proposed in [ADR-0034](../../../adr/0034-standalone-client-identity-authorization.md); implementation after acceptance |
 | 5 | Auditor access to non-CRD evidence | Design proposed in ADR-0033; implementation after acceptance |
 
 Out of scope everywhere in this plan: identity-provider configuration, directory

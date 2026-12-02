@@ -17,7 +17,8 @@ mode, once a caller passes authentication and the optional group gate, no per-re
 roles apply to ordinary resources (the role model covers RuntimeApproval decisions and
 execution rules), so per-person least-privilege access across tenants is a
 Kubernetes-mode capability. [ADR-0032](../adr/0032-hosted-studio-identity.md)
-(Proposed) records this and the follow-ons.
+records this and [ADR-0034](../adr/0034-standalone-client-identity-authorization.md)
+proposes the follow-ons (both Proposed).
 
 ## Who is responsible for what
 
