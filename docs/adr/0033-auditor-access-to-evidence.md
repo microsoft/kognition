@@ -1,6 +1,7 @@
 # ADR-0033: Auditor access to evidence stored outside CRDs
 
-- Status: Proposed.
+- Status: Accepted by workspace user on 2026-12-02, with every open decision decided
+  as proposed (OD-5a to OD-5j).
 - Date: 2026-11-30. Revised twice after review (see "What changed in this revision").
 - Scope: How a person with the auditor role reads the platform's audit evidence in
   Kubernetes mode, under the same role model as everything else. The evidence
@@ -364,6 +365,16 @@ principals:
 | OD-5h | What segment window and projection lag are acceptable? | A five-minute window, so lag is under ten minutes; a condition and an alert past thirty. | T-0466 |
 | OD-5i | What retention applies to batches no Workspace governs? | A required chart value when the auditor role is installed; proposed 365 days, for the owners and data-protection reviewers to confirm. | T-0466 |
 | OD-5j | Which namespaces can be projected? | Those the controller manages. Others are reported, not silently skipped. | T-0466 |
+
+**Owner confirmation, 2026-12-02.** The owners accepted this ADR with every proposed
+default above. Three points are conditions of implementation, not open questions, and
+T-0466's tests must prove them on a real cluster: the namespace controller can delete
+`AuditBatch` objects when a workspace namespace is deleted (decision 5); the
+controller's per-namespace Role is the only new permission the projector needs
+(decision 6); and the segment size, window and the cost of a range read are measured
+by the load test before the projection is enabled by default ("Scale and cost", OD-5d).
+Security review of the projector's permission and the creation policy happens on the
+T-0466 pull request.
 
 ## Consequences
 

@@ -3754,7 +3754,7 @@ endpoints, non-CRD audit evidence) are stated, not hidden.
 | TC-0411 | **Not scheduled:** Requests carry the signed-in user's identity end to end and Kubernetes audit names that user; a missing or expired credential ends the session and never falls back to a shared identity; the Studio account is denied `impersonate`, `bind` and `escalate`; a forged, expired or invalidated (after logout) session cookie is refused. Replay of a valid cookie from another browser is not a criterion: the cookie is a bearer credential and is not browser-bound (ADR-0032, OD-4e). | FR-0417, MVP-3 |
 | TC-0412 | **Not scheduled:** User credentials are never persisted or logged, and expiry and refresh behave as documented. | FR-0417, MVP-3 |
 
-#### US-0123 - Auditor Access to Non-CRD Evidence - NOT APPROVED
+#### US-0123 - Auditor Access to Non-CRD Evidence - APPROVED (ADR-0033, 2026-12-02)
 
 > As **Gabriela**, I want an auditor to read evidence held in ledger ConfigMaps and the trust query API under the same role model, so that audit access is not an exception.
 
@@ -3762,7 +3762,7 @@ endpoints, non-CRD audit evidence) are stated, not hidden.
 
 | ID | Task | US |
 |---|---|---|
-| T-0465 | **Drafted** as [ADR-0033](docs/adr/0033-auditor-access-to-evidence.md) (Proposed, awaiting owner review): the ConfigMap ledger stays the system of record and a leader-elected projector compacts it into sealed, immutable `AuditBatch` segments with a per-namespace hash chain, in a new `evidence` class that `kognition-auditor` reads, so no role needs `configmaps`, writers and their fail-closed audit are untouched, and evidence outlives its namespace; readers use the caller's own credentials on `AuditBatch` only and never write; integrity claims, retention (including batches no Workspace governs) and personal-data handling are stated. Traces: FR-0415. | US-0123 |
+| T-0465 | **Done.** [ADR-0033](docs/adr/0033-auditor-access-to-evidence.md) accepted 2026-12-02 with every proposed default: the ConfigMap ledger stays the system of record and a leader-elected projector compacts it into sealed, immutable `AuditBatch` segments with a per-namespace hash chain, in a new `evidence` class that `kognition-auditor` reads, so no role needs `configmaps`, writers and their fail-closed audit are untouched, and evidence outlives its namespace; readers use the caller's own credentials on `AuditBatch` only and never write; integrity claims, retention (including batches no Workspace governs) and personal-data handling are stated. Traces: FR-0415. | US-0123 |
 | T-0466 | After ADR-0033 is accepted, implement it: the `AuditBatch` CRD with a CEL immutability rule, its class and catalog entry, the create-only-by-controller admission policy (no delete restriction), the audit webhook excluding `AuditBatch`, the controller's per-namespace Role for `auditbatches`, the projector (sealed segments by window and size, sequence compare-and-swap, hash chain, backfill, content check, reconcile that re-creates a missing segment, head-digest metric and event, lag condition, report of unmanaged namespaces), the platform retention for batches no Workspace governs and one cutoff over both kinds, a read-only `AuditQueryStore` for `kognitionctl` and Studio that selects by day and agent labels and verifies the chain, the per-platform audit recipe and guide, and a load test of objects, etcd size, lag and range-read cost. Keeps the standing test that an entry's `details` carries no content outside the justification fields. Traces: FR-0415. | US-0123 |
 
 | ID | Test | Traces |
