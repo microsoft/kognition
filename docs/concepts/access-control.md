@@ -176,6 +176,16 @@ kubectl auth can-i create workflowruns.kognition.dev -n team-a --as alice
 When a request is refused, the interactive agent chat explains which access is
 missing instead of waiting for a result that cannot arrive.
 
+Local Studio in Kubernetes mode uses the same review. When your identity may not
+create, update or delete a kind in the namespace you are working in, Studio marks
+Deploy, Launch or Delete as unavailable and explains why in a note under the
+editor bar. The note is advice from the cluster: Studio leaves a control enabled
+whenever the answer is unknown (a rule limited to named objects, an authorizer
+that cannot list its rules, or a failed question), and the API server still
+decides every request, so a forged request for a disabled action is refused with
+HTTP 403. Studio's Preview actions (chat, tool invocation and workflow runs) use
+other permissions and are not marked; they fail with the server's message.
+
 ## Separation of duties
 
 RBAC grants are additive and cannot say "not your own run". Kognition adds the
