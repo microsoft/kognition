@@ -3213,6 +3213,7 @@ Functional requirements are grouped by area. Each row is independently testable.
 | `FR-0417` | A hosted Studio forwards a per-user credential accepted by the cluster and never executes user requests under a shared privileged identity | ⏳ | — | ADR-0031 (OD-4), ADR-0032, access-control plan |
 | `FR-0418` | Operator documentation covers the role catalog, recommended bundles, binding examples with neutral subjects, the responsibility boundary and known gaps | ⏳ | — | ADR-0031, access-control plan |
 | `FR-0419` | Qualification on a real Kubernetes API server with RBAC enabled: every role has allowed and denied cases for every kind and verb, including negative cross-namespace, escalation and revocation cases | ⏳ | — | ADR-0031, access-control plan |
+| `FR-0420` | Standalone mode states that it serves a single team or trusted group, the CLI obtains a person's credential from an exec credential plugin, a username derived from a claim cannot collide across issuers and an unverified email is not accepted as one, and the server refuses to start unauthenticated on a non-loopback address unless explicitly allowed | ⏳ | — | ADR-0034 |
 
 #### Governance, quotas, scheduling
 

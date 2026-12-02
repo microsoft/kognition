@@ -16,6 +16,7 @@ import (
 	"go.uber.org/zap/zaptest"
 
 	"github.com/kognition-ai/kognition/api/v1alpha1"
+	"github.com/kognition-ai/kognition/internal/admission"
 	"github.com/kognition-ai/kognition/internal/lifecycle"
 	"github.com/kognition-ai/kognition/internal/store"
 )
@@ -1785,5 +1786,55 @@ func TestSolutionReconciler_RollbackNonExistentRevision(t *testing.T) {
 	err := r.RollbackToRevision(context.Background(), "default", "norev-sol", 99)
 	if err == nil {
 		t.Fatal("expected error for non-existent revision")
+	}
+}
+
+func TestSolutionReconciler_WorkflowRunCarriesTheSolutionsAuthor(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		annotations map[string]string
+		constraints []string
+		want        string
+	}{
+		{name: "an author is copied onto the run", annotations: map[string]string{admission.SubmittedByAnnotation: "alice"}, want: "alice"},
+		{name: "constraints and the author both survive", annotations: map[string]string{admission.SubmittedByAnnotation: "alice"}, constraints: []string{"stay within budget"}, want: "alice"},
+		{name: "a Solution with no recorded author leaves the run without one", want: ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ms := newMemStore()
+			r := NewSolutionReconciler(ms, zaptest.NewLogger(t))
+			targetData, err := json.Marshal(map[string]any{"metadata": map[string]any{"name": "triage", "namespace": "default"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := ms.Create(context.Background(), "Workflow", "default", "triage", targetData); err != nil {
+				t.Fatal(err)
+			}
+			solution := makeSolution("default", "routed", "handle this request")
+			solution.Spec.Target = &v1alpha1.SolutionTarget{Kind: "Workflow", Ref: v1alpha1.LocalObjectReference{Name: "triage"}}
+			solution.Spec.Constraints = test.constraints
+			solution.ObjectMeta.Annotations = test.annotations
+			storeSolution(t, ms, solution)
+			request := Request{Kind: solutionKind, Namespace: "default", Name: "routed"}
+			for i := 0; i < 2; i++ {
+				if _, err := r.Reconcile(context.Background(), request); err != nil {
+					t.Fatalf("reconcile %d: %v", i, err)
+				}
+			}
+			data, err := ms.Get(context.Background(), "WorkflowRun", "default", "routed-workflow-run")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var run v1alpha1.WorkflowRun
+			if err := json.Unmarshal(data, &run); err != nil {
+				t.Fatal(err)
+			}
+			if got := run.ObjectMeta.Annotations[admission.SubmittedByAnnotation]; got != test.want {
+				t.Fatalf("run submitted-by = %q, want %q", got, test.want)
+			}
+			if len(test.constraints) > 0 && run.ObjectMeta.Annotations["kognition.dev/constraints"] == "" {
+				t.Fatalf("the constraints annotation was lost: %#v", run.ObjectMeta.Annotations)
+			}
+		})
 	}
 }
