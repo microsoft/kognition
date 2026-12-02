@@ -83,8 +83,10 @@ source, not assumed.
    that, and giving it `update` would break the immutability the role depends on.
    Writers already set the agent labels at create time, so the index step is needed
    only for batches written before it existed.
-4. **There is one object per event, not per batch.** The gateways and the webhook
-   append one entry at a time, so the ledger holds one ConfigMap per audit event.
+4. **There is one object per event, not per batch.** The writers read (the webhook,
+   the gateways and the reconcilers) call `Record` or `RecordBeforeExec`, which
+   append one entry, so the ledger holds one ConfigMap per audit event. No caller of
+   `RecordBatch` was found among them; T-0466 confirms this before sizing.
    `Query` lists in pages of 100 and refuses after 10 pages unless the filter names a
    workspace and an agent. Any design inherits that scale and must say what it adds.
 
@@ -162,8 +164,10 @@ server][k8s-ext]).
    Nothing reads a ledger ConfigMap with an auditor's credentials: decision 1 denies
    them, so a fallback to ConfigMaps would only receive `Forbidden`.
 
-8. **Entries stay metadata. Result of the writer review (OD-5e).** Every writer was
-   read for what it puts in `details`, and none records content:
+8. **Entries hold identifiers and bounded justification text, never content. Result
+   of the writer review (OD-5e).** The code that builds an entry for every event type
+   with a writer in `internal/` was read for what it puts in `details`. None records a
+   prompt, a result, record content or an object body, with the exception below:
    - `tool_call`, `model_call` and `communication` entries carry the normalized trust
      decision (outcome, reason code, resource references and versions, session and
      capability ids). The model gateway documents that it retains no prompts,
@@ -176,11 +180,22 @@ server][k8s-ext]).
      code; not the output.
    - `spec_change`, `grant_change` and `admission_attempt` carry the kind, the name,
      the verb, and for an attempt a fixed `phase` and `outcome`; not the object.
+   - `trust_change` carries the profile, the class transition and an event id.
+   - **Exception: human- or system-authored text.** `autonomy_review` carries
+     `decidedBy` (a user name) and `reason`, the free text the reviewer wrote, and a
+     `communication` trust decision may carry a `reason` (capped by the writer). These
+     are justifications, not agent data, but they are free text a person typed, so
+     they can hold anything. The rule is that these fields are allowed, are length
+     capped, and are documented as visible to every holder of `evidence`; reviewers
+     are told not to put secrets or personal data in them.
+   - `session_start` and `session_end` are declared but have no writer in `internal/`
+     today. Any new writer is subject to the same rule.
 
-   So the `evidence` class does not carry the `data` class by the back door. The
-   rule stays enforced, not just observed: T-0466 adds a test that fails if an
-   entry's `details` carries a prompt, a result or record content, and the projector
-   applies the same check to every batch it copies (TC-0413).
+   So the `evidence` class does not carry the `data` class by the back door, with that
+   exception stated. The rule stays enforced, not just observed: T-0466 adds a test
+   that fails if an entry's `details` carries a prompt, a result or record content
+   outside the allowed justification fields, and the projector applies the same check
+   to every batch it copies (TC-0413).
 
 9. **Integrity: what is claimed, and what is not.**
    - The ledger is protected by admission: only the writers create, nothing updates,
@@ -253,7 +268,7 @@ principals:
 | OD-5b | Who reads `evidence`? | `kognition-auditor` in its namespace and `kognition-platform-admin` cluster-wide. | T-0466 |
 | OD-5c | How does old evidence reach the auditor? | The projector backfills it by the same path as new evidence (decision 6). The auditor never reads ConfigMaps. | T-0466 |
 | OD-5d | Is the projection on by default? | On when the shipped auditor role is installed, because it doubles ledger objects and has no reader otherwise. | T-0466 |
-| OD-5e | Do current writers record content in `details`? | **Resolved by review (decision 8): no.** Kept as a standing test. | — |
+| OD-5e | Do current writers record content in `details`? | **Resolved by review (decision 8): no agent data; reviewer and system justification text is allowed, capped and documented.** Kept as a standing test. | — |
 | OD-5f | How much tamper evidence does the first release claim? | Admission immutability, digest and reconcile, and API server audit of non-writer changes (decision 9). No hash chain, and no built-in external export. | T-0466 |
 | OD-5g | Are user names in entries pseudonymized? | No: kept for the retention window, documented for data-protection review. | T-0466 |
 | OD-5h | What projection lag is acceptable? | Target under one minute; raise a condition and an alert past five. | T-0466 |
