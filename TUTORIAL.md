@@ -1066,7 +1066,10 @@ spec:
       to: publish
       requiredApprovers: 2     # quorum: two distinct approvers required
       timeout: 2h              # auto-reject if not approved within 2 hours
+      requireIndependentApprover: true  # optional: the person who submitted the run cannot approve it
 ```
+
+`requireIndependentApprover` (default `false`) separates the person who starts a run from the people who approve it. Kubernetes mode records the submitter at admission (a `kognition.dev/submitted-by` annotation set from the authenticated requester, which a `Solution` passes on to the run it starts), so the person who submitted the run cannot give an approving vote; they can still reject it. Runs without a recorded submitter (for example, runs created before upgrading) cannot satisfy such a gate. In standalone mode it needs authentication enabled for the same reason.
 
 **Submitting a decision (CLI):**
 

@@ -920,10 +920,11 @@ func TestControllerAssemblyRegistersProductionRoster(t *testing.T) {
 		}
 	}
 
-	wantMutating := []string{"LimitRangeDefaulter", "AgentDefaulter"}
+	wantMutating := []string{"LimitRangeDefaulter", "AgentDefaulter", "SubmitterStamper"}
 	assertConcreteTypeNames(t, "mutating hooks", assembly.mutating, wantMutating)
 
 	wantValidating := []string{
+		"SubmitterGuard",
 		"SecretRefValidator",
 		"ModelInvocationValidator",
 		"ToolValidator",

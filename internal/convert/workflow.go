@@ -54,10 +54,11 @@ func workflowApprovalGatesToK8s(gates []api.WorkflowApprovalGate) []k8s.Workflow
 	out := make([]k8s.WorkflowApprovalGate, len(gates))
 	for i, g := range gates {
 		out[i] = k8s.WorkflowApprovalGate{
-			From:              g.From,
-			To:                g.To,
-			RequiredApprovers: g.RequiredApprovers,
-			Timeout:           g.Timeout,
+			From:                       g.From,
+			To:                         g.To,
+			RequiredApprovers:          g.RequiredApprovers,
+			RequireIndependentApprover: g.RequireIndependentApprover,
+			Timeout:                    g.Timeout,
 		}
 	}
 	return out
@@ -119,10 +120,11 @@ func workflowApprovalGatesFromK8s(gates []k8s.WorkflowApprovalGate) []api.Workfl
 	out := make([]api.WorkflowApprovalGate, len(gates))
 	for i, g := range gates {
 		out[i] = api.WorkflowApprovalGate{
-			From:              g.From,
-			To:                g.To,
-			RequiredApprovers: g.RequiredApprovers,
-			Timeout:           g.Timeout,
+			From:                       g.From,
+			To:                         g.To,
+			RequiredApprovers:          g.RequiredApprovers,
+			RequireIndependentApprover: g.RequireIndependentApprover,
+			Timeout:                    g.Timeout,
 		}
 	}
 	return out
