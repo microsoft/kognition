@@ -124,6 +124,12 @@ type WorkflowApprovalGate struct {
 	// RequiredApprovers is the minimum number of distinct approvers required
 	// to open this gate. Zero or 1 means a single approval suffices.
 	RequiredApprovers int32 `json:"requiredApprovers,omitempty" yaml:"requiredApprovers,omitempty"`
+	// RequireIndependentApprover, when true, refuses an approval from the person
+	// who submitted the run, so the person who started the work cannot approve it.
+	// It needs the run's recorded submitter (the kognition.dev/submitted-by
+	// annotation set at admission); an approval is not counted when the submitter
+	// is that person or is unknown. A rejection by the submitter is still counted.
+	RequireIndependentApprover bool `json:"requireIndependentApprover,omitempty" yaml:"requireIndependentApprover,omitempty"`
 	// Timeout is the maximum duration (e.g. "30m", "2h") the gate may remain
 	// pending before being auto-rejected. Empty means no timeout.
 	Timeout string `json:"timeout,omitempty" yaml:"timeout,omitempty"`
