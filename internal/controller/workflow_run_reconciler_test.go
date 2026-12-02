@@ -17,6 +17,7 @@ import (
 	"go.uber.org/zap/zaptest"
 
 	"github.com/kognition-ai/kognition/api/v1alpha1"
+	"github.com/kognition-ai/kognition/internal/admission"
 	"github.com/kognition-ai/kognition/internal/observability"
 	"github.com/kognition-ai/kognition/internal/runtime"
 	"github.com/kognition-ai/kognition/internal/runtimeapproval"
@@ -1144,5 +1145,38 @@ func TestWorkflowRunReconciler_DeletionPreservesSameNameForeignResources(t *test
 	}
 	if !memoryClaimExists(t, es.memStore, "default", foreignClaim.ObjectMeta.Name) {
 		t.Fatal("foreign MemoryClaim was removed")
+	}
+}
+
+// The run is the production path: the gate's submitter is the one admission recorded
+// on the WorkflowRun, and an approval by that person does not open a strict gate
+// while an independent person's does.
+func TestWorkflowRunReconciler_IndependentApproverGateCountsOnlyAnotherPerson(t *testing.T) {
+	es := newEventMemStore()
+	wf := makeWorkflow("default", "workflow-independent")
+	wf.Spec.ApprovalGates = []v1alpha1.WorkflowApprovalGate{{From: "plan", To: "execute", RequiredApprovers: 1, RequireIndependentApprover: true}}
+	storeWorkflow(t, es.memStore, wf)
+	run := makeWorkflowRun("default", "run-independent", "workflow-independent")
+	run.ObjectMeta.Annotations = map[string]string{admission.SubmittedByAnnotation: "alice"}
+	storeWorkflowRun(t, es, run)
+	reconciler := NewWorkflowRunReconciler(es, zaptest.NewLogger(t))
+
+	reconcileRunN(t, reconciler, "default", "run-independent", 5)
+	markWorkflowRunStepReady(t, es, "default", "run-independent", "plan", "approved plan")
+	reconcileRunN(t, reconciler, "default", "run-independent", 3)
+
+	storeApprovalDecision(t, es.memStore, makeApprovalDecision("default", "self-approve", "run-independent", "execute", "alice", v1alpha1.ApprovalDecisionApprove))
+	reconcileRunN(t, NewWorkflowRunReconciler(es, zaptest.NewLogger(t)), "default", "run-independent", 5)
+	if jobs := listWorkflowJobs(t, es.memStore, "default"); len(jobs) != 1 {
+		t.Fatalf("jobs after the submitter's own approval = %d, want the gate to stay closed", len(jobs))
+	}
+	if stored := getWorkflowRun(t, es, "default", "run-independent"); stored.ObjectMeta.Annotations[admission.SubmittedByAnnotation] != "alice" {
+		t.Fatalf("the recorded submitter changed: %#v", stored.ObjectMeta.Annotations)
+	}
+
+	storeApprovalDecision(t, es.memStore, makeApprovalDecision("default", "other-approve", "run-independent", "execute", "bob", v1alpha1.ApprovalDecisionApprove))
+	reconcileRunN(t, NewWorkflowRunReconciler(es, zaptest.NewLogger(t)), "default", "run-independent", 5)
+	if jobs := listWorkflowJobs(t, es.memStore, "default"); len(jobs) != 2 {
+		t.Fatalf("jobs after an independent approval = %d, want the gate open", len(jobs))
 	}
 }

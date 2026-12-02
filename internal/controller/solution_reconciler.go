@@ -19,6 +19,7 @@ import (
 	"go.uber.org/zap"
 
 	v1alpha1 "github.com/kognition-ai/kognition/api/v1alpha1"
+	"github.com/kognition-ai/kognition/internal/admission"
 	"github.com/kognition-ai/kognition/internal/lifecycle"
 	"github.com/kognition-ai/kognition/internal/requestid"
 	"github.com/kognition-ai/kognition/internal/store"
@@ -560,6 +561,15 @@ func (r *SolutionReconciler) compileTargetExecution(ctx context.Context, solutio
 				WorkflowRef: v1alpha1.LocalObjectReference{Name: target.Ref.Name},
 				Input:       solution.Spec.Goal,
 			},
+		}
+		// The person who authored the Solution started this run, not the controller
+		// that creates it, so an approval gate that requires an independent approver
+		// can tell them apart. Admission lets only the controller supply the value.
+		if author := solution.ObjectMeta.Annotations[admission.SubmittedByAnnotation]; author != "" {
+			if run.ObjectMeta.Annotations == nil {
+				run.ObjectMeta.Annotations = map[string]string{}
+			}
+			run.ObjectMeta.Annotations[admission.SubmittedByAnnotation] = author
 		}
 		manifest, err := json.Marshal(run)
 		if err != nil {

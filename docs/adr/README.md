@@ -47,6 +47,7 @@ This directory holds Architecture Decision Records for the Kognition platform.
 - [ADR-0031: Kubernetes human access control](0031-kubernetes-human-access-control.md), Accepted, 2026-12-02.
 - [ADR-0032: Hosted Studio identity](0032-hosted-studio-identity.md), Accepted, 2026-12-02.
 - [ADR-0033: Auditor access to evidence stored outside CRDs](0033-auditor-access-to-evidence.md), Proposed, 2026-11-30.
+- [ADR-0034: Standalone-mode client credentials, identity and authorization](0034-standalone-client-identity-authorization.md), Accepted, 2026-12-02.
 
 ## Related
 

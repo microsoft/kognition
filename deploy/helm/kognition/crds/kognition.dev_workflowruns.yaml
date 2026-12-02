@@ -200,6 +200,15 @@ spec:
                           description: From is the source step of the edge requiring
                             approval.
                           type: string
+                        requireIndependentApprover:
+                          description: |-
+                            RequireIndependentApprover, when true, refuses an approval from the person
+                            who submitted the run, so the person who started the work cannot approve it.
+                            It needs the run's recorded submitter (the kognition.dev/submitted-by
+                            annotation set at admission); an approval is not counted when the submitter
+                            is that person or is unknown. A rejection by the submitter is still counted.
+                            Default false.
+                          type: boolean
                         requiredApprovers:
                           description: |-
                             RequiredApprovers is the minimum number of distinct approvers needed

@@ -217,7 +217,8 @@ Kubernetes-mode capability (ADR-0031), and enterprises that need it should use t
 mode. The hosted Studio's forwarding model would carry over in principle, because the
 standalone server accepts OIDC bearer tokens, but this ADR does not specify it.
 
-**Follow-ons to propose separately, none decided here:**
+**Follow-ons, proposed in [ADR-0034](0034-standalone-client-identity-authorization.md)
+and none decided here:**
 
 1. A credential for the standalone CLI from an exec plugin, reusing client-go's exec
    authenticator so that kubelogin, Pinniped and `oc-oidc` work as token sources, with
