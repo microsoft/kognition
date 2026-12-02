@@ -9,12 +9,13 @@ verified in source, what changed, and what is accepted.
 | --- | --- | --- |
 | `RuntimeApproval` raised by the workflow executor (`spec.executorAction.initiator`) | The authenticated submitter (`tokenreview` issuer and username), bound into the approval by the exact-action binding | **Closed.** `store.ErrSelfApproval` rejects a decision whose actor equals the initiator, in the Kubernetes store and the PostgreSQL store. The decision endpoints answer `403`. The approval stays pending and unchanged, and a different approver can still decide it. |
 | `RuntimeApproval` raised by an agent runtime | None. The approval records the Agent, instance and session, not a human | **Residual.** There is no person to compare. A person who started a chat turn can hold `approver` and decide an approval it triggered. Separate the roles between subjects. |
-| `ApprovalDecision` workflow gate vote | None durable on the `WorkflowRun`. The submission receipt exists only for protected submissions and lives for one minute | **Residual.** `spec.approver` is bound to the caller, but the caller is not compared with the run submitter. Closing this needs a durable submitter record on the run, which is not part of stack 1. |
+| `ApprovalDecision` workflow gate vote | Recorded by admission in `kognition.dev/submitted-by` on the `WorkflowRun` (and on the `Solution` that starts it), from the authenticated requester | **Closed for gates that opt in (T-0478).** A gate with `requireIndependentApprover` refuses an approving vote by the submitter at admission, the controller does not count it, and the standalone approval endpoint answers `403`. A rejection by the submitter is accepted. A run with no recorded submitter fails closed. Default off, so existing gates are unchanged. |
 
-Operator guidance for the residuals: do not bind `kognition-consumer` and
+Operator guidance for the residual: do not bind `kognition-consumer` and
 `kognition-approver` to the same subject where independence matters, and use the
 recommended bundles in the plan, which keep them apart (Diego versus Business
-approver).
+approver). For workflow gates, set `requireIndependentApprover` instead of relying
+on that separation alone.
 
 Evidence: `TestIsSelfDecision`, `TestKubernetesRuntimeApprovalInitiatorCannotDecideItsOwnAction`,
 `TestRuntimeApprovalDecisionHandlerMapsSelfApprovalToForbidden` and
@@ -22,6 +23,58 @@ Evidence: `TestIsSelfDecision`, `TestKubernetesRuntimeApprovalInitiatorCannotDec
 first and failed before the check existed. A forged identity against a real API
 server is verified in the kind tier (T-0459).
 
+### T-0478 Independent approver on a workflow gate
+
+Closes the `ApprovalDecision` residual of T-0450, with the maintainer's choice of an
+opt-in per gate (the alternative, enforcing it for every gate, would break
+single-person workflows and the samples).
+
+**Record the submitter.** Nothing recorded who started a run, so a vote could not be
+compared with its submitter. Admission now sets `kognition.dev/submitted-by` on a
+`WorkflowRun` (and on a `Solution`) from the authenticated requester:
+
+| Case | Result |
+| --- | --- |
+| A person or ServiceAccount creates a run | The annotation is their username, whatever the request carried. A forged value is replaced at the mutating step and refused by the validating guard if the mutating step did not run. |
+| Any later update | The value cannot change. An update that rewrites or removes it is corrected, or refused by the guard. |
+| The controller creates the run for a `Solution` | It supplies the Solution's author, and only the controller (from `KOGNITION_CONTROLLER_NAMESPACE` and `KOGNITION_CONTROLLER_SERVICE_ACCOUNT`) may supply a value. Without that setting nobody may. |
+| A `Solution` is edited | The author changes only when the edit asks for different work (a different goal or target, or any spec change for an `AgentService` target, the same rule that re-reviews the target). Editing something else keeps the author. The controller never becomes the author. |
+| An unauthenticated request | No value is recorded. |
+
+The chart's mutating webhook now covers `workflowruns` and `solutions`.
+
+**Judge the vote.** `WorkflowApprovalGate.requireIndependentApprover` (default false)
+asks for it. For such a gate, an approving `ApprovalDecision` from the recorded
+submitter is refused at admission. The reconciler applies the same rule when it counts
+votes (`admission.GateCountsApproval`), so a vote written around the webhook never
+opens the gate, and the standalone approval endpoint answers `403` without recording
+it. Only approvals are judged: the submitter may reject their own run.
+
+**Fail closed.** A run with no recorded submitter cannot satisfy a strict gate, and an
+approval whose run or Workflow cannot be read is refused, not guessed. Runs created
+before the upgrade have no recorded submitter, and neither do runs started by a
+`Solution` created before it, until the Solution is edited to ask for different work or
+created again; a gate that asks for independence will not open for them. A `Workflow`
+executed directly (no run) has no submitter either. Those cases are why the option is
+off by default.
+
+**Not covered.** Setting `kognition.dev/approved-steps` on a `WorkflowRun` directly
+bypasses every vote. It needs `update` on `workflowruns`, which no shipped role holds
+(the consumer role can only create runs), so it is a custom-role question. The
+agent-runtime half of T-0450 is unchanged: there is no initiating person to compare, and
+carrying one into the runtime's approvals belongs with the aggregated action API
+(T-0461).
+
+Evidence: validator tests for the stamper and the guard (every requester, forged and
+rewritten values, a Solution's author, an unauthenticated request, no configured
+controller), the controller's copy of a Solution's author, the vote check (strict and
+open gates, a rejection, a missing submitter, a snapshot against an edited Workflow, a
+failing store), the reconciler tally and the run reconciler, the standalone endpoint, the
+chart regression, and on kind with both credential types the stamp, the forged and
+rewritten values, the CRD keeping the field and the vote outcomes. Each was written first
+and failed before the change; the kind tests were also shown to fail by removing the
+mutating rule, dropping the CRD field and removing `approvaldecisions` from the validating
+webhook.
 ## T-0451 Controller-mediated creation paths
 
 Rule applied (plan principle 6): bounded controller-owned provisioning that
