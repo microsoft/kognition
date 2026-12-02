@@ -13,6 +13,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -270,6 +271,19 @@ func TestCredentialPluginFailuresSendNothingAndRevealNothing(t *testing.T) {
 				t.Fatalf("the error reveals what the plugin wrote: %v", err)
 			}
 		})
+	}
+}
+
+func TestCredentialPluginDropsACauseThatQuotesPluginOutput(t *testing.T) {
+	rt := &credentialPluginRoundTripper{pluginCmd: "kubelogin"}
+	quoting := errors.New(`getting credentials: exec: decoding stdout: invalid character 's' in {"token":"s3cr3t-marker"}`)
+	described := rt.describe(quoting)
+	if strings.Contains(described.Error(), "s3cr3t-marker") || !strings.Contains(described.Error(), `"kubelogin"`) {
+		t.Fatalf("the error must name the plugin and not repeat what it printed: %v", described)
+	}
+	network := errors.New("dial tcp 127.0.0.1:1: connect: connection refused")
+	if got := rt.describe(network); got != network {
+		t.Fatalf("an error that is not about credentials must pass through unchanged, got %v", got)
 	}
 }
 
