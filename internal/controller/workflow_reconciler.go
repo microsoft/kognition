@@ -20,6 +20,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/kognition-ai/kognition/api/v1alpha1"
+	"github.com/kognition-ai/kognition/internal/admission"
 	"github.com/kognition-ai/kognition/internal/lifecycle"
 	"github.com/kognition-ai/kognition/internal/observability"
 	"github.com/kognition-ai/kognition/internal/requestid"
@@ -2180,6 +2181,12 @@ func (r *WorkflowReconciler) evaluateApprovalDecisions(ctx context.Context, wf *
 		case v1alpha1.ApprovalDecisionDeny:
 			anyDeny = true
 		case v1alpha1.ApprovalDecisionApprove:
+			// A gate that asks for an independent approver does not count the
+			// approval of the person who submitted the run; admission refuses such a
+			// vote too, this keeps one written around it from opening the gate.
+			if counts, _ := admission.GateCountsApproval(gate, wf.ObjectMeta.Annotations[admission.SubmittedByAnnotation], d.Spec.Approver); !counts {
+				continue
+			}
 			key := d.Spec.Approver
 			if key == "" {
 				key = d.ObjectMeta.Name

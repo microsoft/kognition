@@ -4315,3 +4315,117 @@ func TestChatHandler_ErrorMasking(t *testing.T) {
 		t.Fatalf("durable event leaks provider error: %+v", events[0])
 	}
 }
+
+// seedIndependentGate seeds a Workflow whose gate asks for an independent approver
+// and a run that records who submitted it (empty for a run that records nobody).
+func seedIndependentGate(t *testing.T, ms *memStore, ns, workflow, run, step, submitter string, independent bool) {
+	t.Helper()
+	gate := map[string]any{"from": "plan", "to": step, "requiredApprovers": 1}
+	if independent {
+		gate["requireIndependentApprover"] = true
+	}
+	workflowObject := map[string]any{
+		"apiVersion": "kognition.dev/v1alpha1", "kind": "Workflow",
+		"metadata": map[string]any{"namespace": ns, "name": workflow, "resourceVersion": 1},
+		"spec":     map[string]any{"approvalGates": []any{gate}},
+	}
+	runMeta := map[string]any{"namespace": ns, "name": run, "resourceVersion": 1}
+	if submitter != "" {
+		runMeta["annotations"] = map[string]any{admission.SubmittedByAnnotation: submitter}
+	}
+	runObject := map[string]any{
+		"apiVersion": "kognition.dev/v1alpha1", "kind": "WorkflowRun",
+		"metadata": runMeta, "spec": map[string]any{"workflowRef": map[string]any{"name": workflow}},
+	}
+	for kind, object := range map[string]map[string]any{"Workflow": workflowObject, "WorkflowRun": runObject} {
+		name := workflow
+		if kind == "WorkflowRun" {
+			name = run
+		}
+		data, _ := json.Marshal(object)
+		if err := ms.Create(context.Background(), kind, ns, name, data); err != nil {
+			t.Fatalf("seed %s: %v", kind, err)
+		}
+	}
+}
+
+func decideAs(t *testing.T, srv *Server, run, username, decision string) *httptest.ResponseRecorder {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{"step": "execute", "decision": decision})
+	request := httptest.NewRequest("POST", "/apis/kognition.dev/v1alpha1/namespaces/default/workflowruns/"+run+"/approval", bytes.NewReader(body))
+	request = request.WithContext(auth.WithIdentity(request.Context(), &auth.Identity{Username: username, Method: "oidc"}))
+	response := httptest.NewRecorder()
+	srv.mux.ServeHTTP(response, request)
+	return response
+}
+
+func storedRunAnnotations(t *testing.T, ms *memStore, run string) (map[string]any, []any) {
+	t.Helper()
+	data, err := ms.Get(context.Background(), "WorkflowRun", "default", run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored map[string]any
+	if err := json.Unmarshal(data, &stored); err != nil {
+		t.Fatal(err)
+	}
+	annotations, _ := stored["metadata"].(map[string]any)["annotations"].(map[string]any)
+	status, _ := stored["status"].(map[string]any)
+	records, _ := status["approvalRecords"].([]any)
+	return annotations, records
+}
+
+func TestWorkflowRunApproval_IndependentApproverGate(t *testing.T) {
+	approvedSteps := func(annotations map[string]any) string {
+		value, _ := annotations["kognition.dev/approved-steps"].(string)
+		return value
+	}
+	t.Run("the submitter's own approval is refused and nothing is recorded", func(t *testing.T) {
+		srv, ms := newTestServer(t)
+		seedIndependentGate(t, ms, "default", "wf-ind", "run-ind", "execute", "alice", true)
+		response := decideAs(t, srv, "run-ind", "alice", "approve")
+		if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "other than the person who submitted the run") {
+			t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+		}
+		annotations, records := storedRunAnnotations(t, ms, "run-ind")
+		if approvedSteps(annotations) != "" || len(records) != 0 {
+			t.Fatalf("a refused approval was recorded: %#v %#v", annotations, records)
+		}
+	})
+	t.Run("another person's approval opens the gate", func(t *testing.T) {
+		srv, ms := newTestServer(t)
+		seedIndependentGate(t, ms, "default", "wf-ind", "run-ind", "execute", "alice", true)
+		if response := decideAs(t, srv, "run-ind", "bob", "approve"); response.Code != http.StatusOK {
+			t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+		}
+		if annotations, _ := storedRunAnnotations(t, ms, "run-ind"); approvedSteps(annotations) != "execute" {
+			t.Fatalf("annotations = %#v", annotations)
+		}
+	})
+	t.Run("a run with no recorded submitter cannot satisfy a strict gate", func(t *testing.T) {
+		srv, ms := newTestServer(t)
+		seedIndependentGate(t, ms, "default", "wf-ind", "run-ind", "execute", "", true)
+		response := decideAs(t, srv, "run-ind", "bob", "approve")
+		if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "no recorded submitter") {
+			t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+		}
+	})
+	t.Run("the submitter can reject their own run", func(t *testing.T) {
+		srv, ms := newTestServer(t)
+		seedIndependentGate(t, ms, "default", "wf-ind", "run-ind", "execute", "alice", true)
+		if response := decideAs(t, srv, "run-ind", "alice", "reject"); response.Code != http.StatusOK {
+			t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+		}
+		annotations, _ := storedRunAnnotations(t, ms, "run-ind")
+		if rejected, _ := annotations["kognition.dev/rejected-steps"].(string); rejected != "execute" {
+			t.Fatalf("annotations = %#v", annotations)
+		}
+	})
+	t.Run("a gate that does not ask still lets the submitter approve", func(t *testing.T) {
+		srv, ms := newTestServer(t)
+		seedIndependentGate(t, ms, "default", "wf-ind", "run-ind", "execute", "alice", false)
+		if response := decideAs(t, srv, "run-ind", "alice", "approve"); response.Code != http.StatusOK {
+			t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+		}
+	})
+}

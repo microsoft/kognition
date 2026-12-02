@@ -18,6 +18,7 @@ import (
 	"go.uber.org/zap/zaptest"
 
 	"github.com/kognition-ai/kognition/api/v1alpha1"
+	"github.com/kognition-ai/kognition/internal/admission"
 	"github.com/kognition-ai/kognition/internal/observability"
 	"github.com/kognition-ai/kognition/internal/store"
 )
@@ -5024,6 +5025,69 @@ func TestWorkflowReconciler_CyclicDispatchCreateBoundaries(t *testing.T) {
 		}
 		if jobs := listWorkflowJobs(t, memory, "default"); len(jobs) != 0 {
 			t.Fatalf("jobs = %d, want none after failed create", len(jobs))
+		}
+	})
+}
+
+// A gate that asks for an independent approver does not count the approval of the
+// person who submitted the run, however many times they give it. The submitter is
+// the one admission recorded on the run (an annotation the synthetic workflow shares
+// with its run), so this is the same rule the ApprovalDecision webhook applies.
+func TestWorkflowReconciler_IndependentApproverGate(t *testing.T) {
+	approve := v1alpha1.ApprovalDecisionApprove
+	for _, test := range []struct {
+		name         string
+		submitter    string
+		independent  bool
+		required     int32
+		votes        []string
+		wantOpen     bool
+		wantRejected bool
+	}{
+		{name: "the submitter alone does not open a strict gate", submitter: "alice", independent: true, required: 1, votes: []string{"alice"}},
+		{name: "another approver opens it even beside the submitter's vote", submitter: "alice", independent: true, required: 1, votes: []string{"alice", "bob"}, wantOpen: true},
+		{name: "the submitter does not count toward a quorum of two", submitter: "alice", independent: true, required: 2, votes: []string{"alice", "bob"}},
+		{name: "two independent approvers meet a quorum of two", submitter: "alice", independent: true, required: 2, votes: []string{"alice", "bob", "carol"}, wantOpen: true},
+		{name: "a strict gate does not open when the run has no recorded submitter", independent: true, required: 1, votes: []string{"bob"}},
+		{name: "a gate that does not ask still counts the submitter", submitter: "alice", required: 1, votes: []string{"alice"}, wantOpen: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s := newEventMemStore()
+			r := NewWorkflowReconciler(s, zaptest.NewLogger(t))
+			wf := makeWorkflow("default", "wf-independent")
+			wf.Spec.ApprovalGates = []v1alpha1.WorkflowApprovalGate{{From: "plan", To: "execute", RequiredApprovers: test.required, RequireIndependentApprover: test.independent}}
+			if test.submitter != "" {
+				wf.ObjectMeta.Annotations = map[string]string{admission.SubmittedByAnnotation: test.submitter}
+			}
+			storeWorkflow(t, s.memStore, wf)
+			driveWorkflowToApprovalGate(t, s, r, "wf-independent")
+			for i, approver := range test.votes {
+				storeApprovalDecision(t, s.memStore, makeApprovalDecision("default", fmt.Sprintf("ad-%d", i), "wf-independent", "execute", approver, approve))
+			}
+			if _, err := r.reconcileDirect(context.Background(), Request{Namespace: "default", Name: "wf-independent", Kind: "Workflow"}); err != nil {
+				t.Fatalf("reconcile: %v", err)
+			}
+			opened := len(listWorkflowJobs(t, s.memStore, "default")) == 2
+			if opened != test.wantOpen {
+				t.Fatalf("gate opened = %v, want %v", opened, test.wantOpen)
+			}
+		})
+	}
+
+	t.Run("the submitter can still reject their own run", func(t *testing.T) {
+		s := newEventMemStore()
+		r := NewWorkflowReconciler(s, zaptest.NewLogger(t))
+		wf := makeWorkflow("default", "wf-self-reject")
+		wf.Spec.ApprovalGates = []v1alpha1.WorkflowApprovalGate{{From: "plan", To: "execute", RequiredApprovers: 1, RequireIndependentApprover: true}}
+		wf.ObjectMeta.Annotations = map[string]string{admission.SubmittedByAnnotation: "alice"}
+		storeWorkflow(t, s.memStore, wf)
+		driveWorkflowToApprovalGate(t, s, r, "wf-self-reject")
+		storeApprovalDecision(t, s.memStore, makeApprovalDecision("default", "ad-deny", "wf-self-reject", "execute", "alice", v1alpha1.ApprovalDecisionDeny))
+		if _, err := r.reconcileDirect(context.Background(), Request{Namespace: "default", Name: "wf-self-reject", Kind: "Workflow"}); err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+		if stored := getWorkflow(t, s.memStore, "default", "wf-self-reject"); stored.Status.Phase != v1alpha1.PhaseFailed {
+			t.Fatalf("phase = %q, want Failed after the submitter rejected their own run", stored.Status.Phase)
 		}
 	})
 }
