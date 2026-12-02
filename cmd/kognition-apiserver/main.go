@@ -119,8 +119,13 @@ func runAPIServerCommand(
 	if err != nil {
 		return fmt.Errorf("configure authentication: %w", err)
 	}
+	config := serverConfigFromEnv()
+	if err := requireAuthenticationOnNetwork(logger, config.Addr, config.GRPCAddr, authEnabled, os.Getenv(allowUnauthenticatedNonLoopbackEnv)); err != nil {
+		return err
+	}
 	if authEnabled {
 		logger.Info("API authentication enabled")
+		logStandalonePosition(logger, authEnabled, splitCSV(os.Getenv("KOGNITION_OIDC_REQUIRED_GROUPS")))
 	} else {
 		logger.Warn("API authentication is DISABLED; do not expose this server to untrusted networks " +
 			"(set KOGNITION_AUTH_ENABLED=true with KOGNITION_OIDC_ISSUER)")
@@ -458,12 +463,7 @@ func buildAuthenticator(ctx context.Context) (auth.Authenticator, []string, erro
 	}
 
 	if issuer := os.Getenv("KOGNITION_OIDC_ISSUER"); issuer != "" {
-		oidcAuth, err := auth.NewOIDCAuthenticator(ctx, []auth.ProviderConfig{{
-			IssuerURL:     issuer,
-			Audience:      os.Getenv("KOGNITION_OIDC_AUDIENCE"),
-			UsernameClaim: os.Getenv("KOGNITION_OIDC_USERNAME_CLAIM"),
-			GroupsClaim:   os.Getenv("KOGNITION_OIDC_GROUPS_CLAIM"),
-		}})
+		oidcAuth, err := auth.NewOIDCAuthenticator(ctx, []auth.ProviderConfig{auth.ProviderConfigFromEnvironment(issuer)})
 		if err != nil {
 			return nil, nil, err
 		}

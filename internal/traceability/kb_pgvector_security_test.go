@@ -27,7 +27,7 @@ func TestKBPgvectorInitializationIsRestricted(test *testing.T) {
 		test.Run(scenario, func(test *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			arguments := []string{"template", "security-test", "../../deploy/helm/kognition", "--kube-version", "1.31.1", "--set", "kbPgvector.enabled=true", "--show-only", "templates/kb-pgvector.yaml"}
+			arguments := []string{"template", "security-test", "../../deploy/helm/kognition", "--kube-version", "1.31.1", "--set", "apiserver.auth.allowUnauthenticated=true", "--set", "kbPgvector.enabled=true", "--show-only", "templates/kb-pgvector.yaml"}
 			expected := []string{"10m", "32Mi", "100m", "64Mi"}
 			if scenario == "custom-budgets" {
 				expected = []string{"20m", "48Mi", "200m", "96Mi"}

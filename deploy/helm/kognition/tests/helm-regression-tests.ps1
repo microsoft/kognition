@@ -67,6 +67,12 @@ function Invoke-HelmTemplate {
     $helmParameters = @("template", "test-release", $ChartPath, "--kube-version", "1.30.3")
     $helmParameters += "--set"
     $helmParameters += "networkPolicy.kubeletProbeIngressCIDRs[0]=172.16.0.0/12"
+    # A standalone install must either enable authentication or say it accepts an
+    # open server (ADR-0034). Most cases here are about something else, so they accept
+    # it; a case that is about authentication sets the value itself, because later
+    # --set arguments win.
+    $helmParameters += "--set"
+    $helmParameters += "apiserver.auth.allowUnauthenticated=true"
     foreach ($v in $SetValues) {
         $helmParameters += "--set"
         $helmParameters += $v
@@ -122,6 +128,34 @@ Write-Host "========================================" -ForegroundColor Cyan
 Write-Host ""
 
 $workflowDefault = Invoke-HelmTemplate -SetValues @("mode=kubernetes")
+
+# ADR-0034 decision 4 (TC-0428): a standalone install does not render an open API server
+# unless the operator says so, because the server would refuse to start.
+Assert-HelmTemplateFails -SetValues @("mode=standalone", "networkPolicy.kubeletProbeIngressCIDRs[0]=172.16.0.0/12") -Pattern @("apiserver.auth.allowUnauthenticated") -TestName "TC-0428: default standalone install without authentication fails to render and names the fix"
+Assert-HelmTemplateFails -SetValues @("mode=standalone", "apiserver.auth.allowUnauthenticated=false", "networkPolicy.kubeletProbeIngressCIDRs[0]=172.16.0.0/12") -Pattern @("apiserver.auth.enabled") -TestName "TC-0428: an explicit false is refused too and names authentication"
+$authenticated = Invoke-HelmTemplate -SetValues @("mode=standalone", "apiserver.auth.allowUnauthenticated=false", "apiserver.auth.enabled=true", "apiserver.auth.oidc.issuer=https://issuer.example", "apiserver.auth.oidc.audience=kognition")
+Assert-Contains $authenticated "KOGNITION_AUTH_ENABLED" "TC-0428: authenticated standalone install renders without the opt-out"
+Assert-NotContains $authenticated "KOGNITION_ALLOW_UNAUTHENTICATED_NON_LOOPBACK" "TC-0428: an authenticated install does not carry the opt-out"
+$optedOut = Invoke-HelmTemplate -SetValues @("mode=standalone", "apiserver.auth.allowUnauthenticated=true")
+Assert-RegexMatch $optedOut '(?s)name: KOGNITION_ALLOW_UNAUTHENTICATED_NON_LOOPBACK\s+value: "true"' "TC-0428: the explicit opt-out reaches the server as the exact value the server accepts"
+Assert-NotContains $optedOut "KOGNITION_AUTH_ENABLED" "TC-0428: the opt-out does not enable authentication"
+$authAndOptOut = Invoke-HelmTemplate -SetValues @("mode=standalone", "apiserver.auth.allowUnauthenticated=true", "apiserver.auth.enabled=true", "apiserver.auth.oidc.issuer=https://issuer.example", "apiserver.auth.oidc.audience=kognition")
+Assert-NotContains $authAndOptOut "KOGNITION_ALLOW_UNAUTHENTICATED_NON_LOOPBACK" "TC-0428: the opt-out is dropped once authentication is on"
+$kubernetesNoAPIServer = Invoke-HelmTemplate -SetValues @("mode=kubernetes", "apiserver.auth.allowUnauthenticated=false")
+Assert-NotContains $kubernetesNoAPIServer "-apiserver" "TC-0428: Kubernetes mode renders no standalone API server and needs no opt-out"
+
+# ADR-0034 decision 3 (TC-0427): identity mapping settings reach the server, and a chart
+# that does not set them keeps the usernames an existing install already has.
+$identityDefault = Invoke-HelmTemplate -SetValues @("mode=standalone", "apiserver.auth.enabled=true", "apiserver.auth.oidc.issuer=https://issuer.example", "apiserver.auth.oidc.audience=kognition")
+Assert-NotContains $identityDefault "KOGNITION_OIDC_USERNAME_PREFIX" "TC-0427: no username prefix is rendered by default, so existing usernames do not change"
+Assert-NotContains $identityDefault "KOGNITION_OIDC_GROUPS_PREFIX" "TC-0427: no groups prefix is rendered by default"
+Assert-NotContains $identityDefault "KOGNITION_OIDC_REQUIRE_EMAIL_VERIFIED_CLAIM" "TC-0427: strict email verification is off by default"
+$identitySet = Invoke-HelmTemplate -SetValues @("mode=standalone", "apiserver.auth.enabled=true", "apiserver.auth.oidc.issuer=https://issuer.example", "apiserver.auth.oidc.audience=kognition", "apiserver.auth.oidc.usernamePrefix=issuer", "apiserver.auth.oidc.groupsPrefix=oidc:", "apiserver.auth.oidc.requireEmailVerifiedClaim=true")
+Assert-RegexMatch $identitySet '(?s)name: KOGNITION_OIDC_USERNAME_PREFIX\s+value: "issuer"' "TC-0427: the username prefix reaches the server"
+Assert-RegexMatch $identitySet '(?s)name: KOGNITION_OIDC_GROUPS_PREFIX\s+value: "oidc:"' "TC-0427: the groups prefix reaches the server"
+Assert-RegexMatch $identitySet '(?s)name: KOGNITION_OIDC_REQUIRE_EMAIL_VERIFIED_CLAIM\s+value: "true"' "TC-0427: strict email verification reaches the server"
+$identityDash = Invoke-HelmTemplate -SetValues @("mode=standalone", "apiserver.auth.enabled=true", "apiserver.auth.oidc.issuer=https://issuer.example", "apiserver.auth.oidc.audience=kognition", "apiserver.auth.oidc.usernamePrefix=-")
+Assert-RegexMatch $identityDash '(?s)name: KOGNITION_OIDC_USERNAME_PREFIX\s+value: "-"' "TC-0427: an explicit dash is rendered so an operator can state the legacy behavior"
 Assert-NotContains $workflowDefault "KOGNITION_WORKFLOW_EXECUTOR_PRINCIPALS" "Default profile does not invent an executor"
 Assert-NotContains $workflowDefault "name: workflow-executor-token" "Default profile does not mount an executor credential"
 Assert-Contains $workflowDefault "name: workflow-records.kognition.dev" "Default profile protects private execution records"
@@ -253,7 +287,7 @@ foreach ($component in @("apiserver", "controller-manager")) {
     }
 }
 foreach ($template in @("postgres-statefulset", "kb-pgvector")) {
-    $databaseOutput = (& helm template test-release $ChartPath --set kbPgvector.enabled=true --show-only "templates/$template.yaml") -join "`n"
+    $databaseOutput = (& helm template test-release $ChartPath --set apiserver.auth.allowUnauthenticated=true --set kbPgvector.enabled=true --show-only "templates/$template.yaml") -join "`n"
     if ($LASTEXITCODE -ne 0) { throw "Database template failed: $template" }
     foreach ($identity in @("runAsUser: 65534", "runAsGroup: 65534", "fsGroup: 65534")) {
         Assert-Contains $databaseOutput $identity "$template uses a database identity above 10000"
@@ -268,7 +302,7 @@ foreach ($template in @("postgres-statefulset", "kb-pgvector")) {
 }
 
 # The pgvector init hook pod must match the kb-pgvector NetworkPolicy ingress peer or the hook hangs on upgrade.
-$pgvectorInitOutput = (& helm template test-release $ChartPath --set kbPgvector.enabled=true --show-only "templates/kb-pgvector.yaml") -join "`n"
+$pgvectorInitOutput = (& helm template test-release $ChartPath --set apiserver.auth.allowUnauthenticated=true --set kbPgvector.enabled=true --show-only "templates/kb-pgvector.yaml") -join "`n"
 Assert-RegexMatch $pgvectorInitOutput '(?s)kind: Job.*?template:\s+metadata:\s+labels:[^\n]*\n(?:\s+app\.kubernetes\.io/[^\n]*\n)*?\s+app\.kubernetes\.io/part-of: kognition' "kb-pgvector init hook pod carries the part-of label required by NetworkPolicy ingress"
 
 Assert-Contains $output "kind: Deployment" "Standalone has Deployments"
@@ -966,7 +1000,7 @@ $lintCases = @(
 )
 
 foreach ($case in $lintCases) {
-    $helmParameters = @("lint", "--strict", $ChartPath)
+    $helmParameters = @("lint", "--strict", $ChartPath, "--set", "apiserver.auth.allowUnauthenticated=true")
     foreach ($v in $case) {
         $helmParameters += "--set"
         $helmParameters += $v

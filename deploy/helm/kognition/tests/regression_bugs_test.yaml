@@ -2,6 +2,10 @@
 # Licensed under the MIT License.
 
 suite: Regression tests for fixed bugs
+set:
+  apiserver:
+    auth:
+      allowUnauthenticated: true
 templates:
   - templates/_helpers.tpl
   - templates/k8s-controller-deployment.yaml

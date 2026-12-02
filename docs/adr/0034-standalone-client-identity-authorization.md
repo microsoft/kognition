@@ -77,9 +77,17 @@ These decisions were accepted on 2026-12-02. Implementation is US-0124.
    static token stays for automation. The token is still sent only to the configured
    server origin and never over plaintext to a non-loopback host. The plugin's token
    audience must match the server's `KOGNITION_OIDC_AUDIENCE`. Reusing client-go's exec
-   authenticator, which already implements the protocol, is the intended way; it is
-   not yet confirmed that it can be used for a non-Kubernetes endpoint, so the first
-   task is a prototype. The CLI does not get a login command of its own: a second token
+   authenticator, which already implements the protocol, is the intended way.
+   **Prototype result (T-0480):** it can be used for a non-Kubernetes endpoint.
+   `execplugin.GetAuthenticator` needs no cluster information, and its
+   `UpdateTransportConfig` plus `transport.HTTPWrappersForConfig` give a round tripper
+   that sets `Authorization: Bearer` from the plugin, caches the credential until its
+   `expirationTimestamp`, and runs the plugin again when it has expired. It sets the
+   header on the request it receives and ignores any origin, so the CLI wraps it: the
+   token is added only for the exact server origin, never to a request that already
+   carries credentials, and a credential that is not a bearer token (a plugin that
+   returns only a client certificate) fails the request instead of sending it
+   unauthenticated. The CLI does not get a login command of its own: a second token
    store and flow would duplicate what these tools do, for less ecosystem fit.
 
 3. **Harden identity mapping to match Kubernetes practice.**
@@ -123,6 +131,39 @@ opt-out is accepted and logged; and the documentation states the position.
 standalone stays single team (OD-6a); the credential comes from an exec plugin, after a
 prototype (OD-6b); the username default changes only for new installs (OD-6c); and an
 unauthenticated non-loopback start is refused by default (OD-6d).
+
+## Implementation notes (2026-12-02)
+
+Three points where the implementation refines the wording above. The owners are asked
+to confirm them on the pull request; none changes a decision.
+
+1. **Email verification follows Kubernetes, not the literal wording.** Decision 3 says
+   to require `email_verified` to be true. Kubernetes refuses an email whose
+   `email_verified` claim is present and false, and accepts a missing claim, because
+   some providers (Microsoft Entra ID among them) do not send it; requiring the claim
+   outright would lock those users out. The default does the same, applies the check
+   whenever the email ends up as the username (including the fallback for a missing
+   username claim), and treats any non-boolean value as not verified.
+   `requireEmailVerifiedClaim` makes a missing claim a refusal too, for providers that
+   always send it.
+2. **"New installs default to issuer-qualified" cannot be decided by the server or the
+   chart.** Neither can tell a first install from an upgrade: a GitOps tool renders the
+   chart without any release state, and nothing persists the choice. A default that
+   silently changed usernames on upgrade would break approvals and quorum counts, which
+   is what OD-6c exists to prevent. So the default stays "no prefix", `issuer` is the
+   recommended value for a new install (documented in the security guide), `-` states
+   the legacy behavior explicitly, and the upgrade note says what changes. If the
+   owners prefer the default to flip for everyone, that is a one-line chart change and
+   a major-version note.
+3. **The start-up log is keyed on authentication, not on "no per-resource
+   authorization".** Whether policies exist lives in the database, which the server
+   does not read at start. The position is logged at every start when authentication is
+   on, with the required groups when a gate is set, and is not logged when
+   authentication is off (the open-server warning already says so).
+
+The unauthenticated-start refusal covers the API and the gRPC address. The chart fails
+to render, naming the fix, when authentication is off and
+`apiserver.auth.allowUnauthenticated` is not true.
 
 ## Authorization options
 

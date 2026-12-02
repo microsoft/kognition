@@ -2,6 +2,9 @@
 # Licensed under the MIT License.
 
 {{- if eq .Values.mode "standalone" }}
+{{- if and (not .Values.apiserver.auth.enabled) (not .Values.apiserver.auth.allowUnauthenticated) }}
+{{- fail "apiserver.auth.enabled is false, and the standalone API server refuses to start unauthenticated on a network address. Enable authentication (apiserver.auth.enabled=true with apiserver.auth.oidc.issuer and apiserver.auth.oidc.audience), or set apiserver.auth.allowUnauthenticated=true to accept an open server (ADR-0034)." }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -71,6 +74,10 @@ spec:
                 secretKeyRef:
                   name: {{ default (printf "%s-runtime-auth" (include "kognition.fullname" .)) .Values.runtimeAuth.existingSecret }}
                   key: runtime-approval-binding-keys.json
+            {{- if and .Values.apiserver.auth.allowUnauthenticated (not .Values.apiserver.auth.enabled) }}
+            - name: KOGNITION_ALLOW_UNAUTHENTICATED_NON_LOOPBACK
+              value: "true"
+            {{- end }}
             {{- if .Values.apiserver.auth.enabled }}
             - name: KOGNITION_AUTH_ENABLED
               value: "true"
@@ -89,6 +96,18 @@ spec:
             {{- with .Values.apiserver.auth.oidc.groupsClaim }}
             - name: KOGNITION_OIDC_GROUPS_CLAIM
               value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.apiserver.auth.oidc.usernamePrefix }}
+            - name: KOGNITION_OIDC_USERNAME_PREFIX
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.apiserver.auth.oidc.groupsPrefix }}
+            - name: KOGNITION_OIDC_GROUPS_PREFIX
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if .Values.apiserver.auth.oidc.requireEmailVerifiedClaim }}
+            - name: KOGNITION_OIDC_REQUIRE_EMAIL_VERIFIED_CLAIM
+              value: "true"
             {{- end }}
             {{- with .Values.apiserver.auth.oidc.requiredGroups }}
             - name: KOGNITION_OIDC_REQUIRED_GROUPS

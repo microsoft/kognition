@@ -196,10 +196,11 @@ help:
 # Deployment – Standalone (Helm, default mode)
 # ---------------------------------------------------------------------------
 
-## deploy-standalone: Deploy standalone mode via Helm
+## deploy-standalone: Deploy standalone mode via Helm (local development: the API server is left unauthenticated, see apiserver.auth.allowUnauthenticated)
 deploy-standalone: kind-load
 	helm upgrade --install $(RELEASE) $(CHART) \
 		--namespace $(NAMESPACE) --create-namespace \
+		--set apiserver.auth.allowUnauthenticated=true \
 		--set apiserver.image.pullPolicy=IfNotPresent \
 		--set controllerManager.image.pullPolicy=IfNotPresent \
 		--set memoryService.image.pullPolicy=IfNotPresent \

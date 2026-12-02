@@ -573,11 +573,34 @@ ConfigMap with invocation outcome, latency, and resilience-decision panels.
 
 ## 1. API authentication (OIDC) — standalone mode
 
-The standalone API server does not authenticate by default and logs a warning
-at startup when auth is disabled. Enable OIDC so every request (except
-`/healthz` and `/readyz`) must carry a valid bearer token from your identity
-provider — Microsoft Entra ID, Google, Auth0, Okta, Keycloak/Dex, or any
-compliant issuer.
+Standalone mode serves **a single team or a trusted group**. Whoever passes
+authentication, and the optional `requiredGroups` gate, can use the whole API across
+every namespace. Authorization by person or team (least privilege, per-resource
+roles, `invoke` and `grant` checks, separation of duties) is a Kubernetes-mode
+capability built on Kubernetes RBAC; if you need it, use Kubernetes mode
+([ADR-0034](adr/0034-standalone-client-identity-authorization.md),
+[access control](concepts/access-control.md)). The server says so in its log at every
+start when authentication is on.
+
+**Authentication is required unless you say otherwise.** The API server refuses to
+start without authentication on an address that other machines can reach, and the
+chart refuses to render. Either enable authentication, or accept an open server
+explicitly:
+
+```yaml
+# Local clusters and demos on a trusted network only.
+apiserver:
+  auth:
+    allowUnauthenticated: true
+```
+
+Outside the chart set `KOGNITION_ALLOW_UNAUTHENTICATED_NON_LOOPBACK=true` (only the
+exact value `true` counts). The server logs a warning at every start while it is
+set. Listening on a loopback address, such as `127.0.0.1:8080`, needs no opt-out.
+
+Enable OIDC so every request (except `/healthz` and `/readyz`) must carry a valid
+bearer token from your identity provider — Microsoft Entra ID, Google, Auth0, Okta,
+Keycloak/Dex, or any compliant issuer.
 
 ```yaml
 # values.yaml
@@ -590,6 +613,7 @@ apiserver:
       audience: "<app-or-client-id>"
       usernameClaim: "preferred_username"   # default: email
       groupsClaim: "groups"                  # default: groups
+      usernamePrefix: "issuer"               # recommended for a new install, see below
       requiredGroups: ["kognition-operators"]  # optional coarse authorization
     # Optional bootstrap token for service-to-service / admin use:
     bootstrapToken:
@@ -605,9 +629,55 @@ Behavior:
   identity-sensitive handlers (e.g. approval quorum counts the authenticated
   principal, not a caller-asserted field).
 
+**How a token becomes a username.** The username is the claim named by
+`usernameClaim`, then the email, then the subject, as before. Three settings follow
+Kubernetes' own OIDC practice:
+
+| Setting | What it does |
+| --- | --- |
+| `usernamePrefix` | Empty or `-` keeps usernames unchanged. `issuer` puts `<issuer>#` in front of a username that is not the email claim, so two issuers cannot present the same name. Any other value is a literal prefix. |
+| `groupsPrefix` | A literal prefix for every group. `requiredGroups` and `controlPlaneAdminGroups` are compared after the prefix. |
+| `requireEmailVerifiedClaim` | An email used as the username is refused when `email_verified` is present and not `true`. With this on, a missing claim is refused too. It is off by default because some providers, Microsoft Entra ID among them, do not send the claim. |
+
+The email check applies whenever the email is the username, including when it is the
+fallback for a missing `usernameClaim`.
+
+> **Upgrading.** Approvals and quorum counts record the username they were made
+> under. A prefix changes every username it applies to, so nothing is rendered by
+> default and an existing install keeps its usernames. Use `issuer` on a new install,
+> before the first approval. To adopt it on an existing install, plan for the change:
+> earlier approvals stay recorded under the old name and are not counted for the new
+> one, and any `requiredGroups` or admin-group entry must be rewritten with the new
+> prefix. State `-` explicitly if you want the current behavior to be a recorded
+> choice.
+
 Under the hood the deployment sets `KOGNITION_AUTH_ENABLED`,
-`KOGNITION_OIDC_ISSUER`, `KOGNITION_OIDC_AUDIENCE`, and friends; you can set
-these directly if not using the chart.
+`KOGNITION_OIDC_ISSUER`, `KOGNITION_OIDC_AUDIENCE`,
+`KOGNITION_OIDC_USERNAME_PREFIX`, `KOGNITION_OIDC_GROUPS_PREFIX`,
+`KOGNITION_OIDC_REQUIRE_EMAIL_VERIFIED_CLAIM` and friends; you can set these
+directly if not using the chart.
+
+**Signing in from the command line.** `kognitionctl` obtains a person's token from a
+kubectl-style credential plugin, so the plugin handles sign-in, caching and refresh. This
+example uses [int128/kubelogin](https://github.com/int128/kubelogin) (not Azure's tool of
+the same name); the plugin's own documentation lists its arguments:
+
+```bash
+kognitionctl --mode standalone --server https://kognition.example.com \
+  --credential-plugin kubelogin \
+  --credential-plugin-arg get-token \
+  --credential-plugin-arg --oidc-issuer-url=https://login.microsoftonline.com/<tenant-id>/v2.0 \
+  --credential-plugin-arg --oidc-client-id=<client-id> \
+  get agents
+```
+
+The token's audience must match `apiserver.auth.oidc.audience`; with this plugin the
+ID token's audience is the client ID, so set the two equal. Precedence is
+`--token-file`, then `--credential-plugin`, then `KOGNITION_API_TOKEN` (kept for
+automation). The token is sent only to the exact `--server` origin, never to a request
+that already carries credentials, and never over plaintext HTTP to a non-loopback
+host. A plugin must return a bearer token: a client-certificate-only answer fails the
+request instead of sending it unauthenticated. The CLI has no login command of its own.
 
 **Enterprise SSO overlay.** Native OIDC composes with a gateway. You may still
 front the server with oauth2-proxy / Envoy for centralized SSO and keep OIDC on
@@ -646,9 +716,10 @@ ingress:
       hosts: ["kognition.example.com"]
 ```
 
-> Because the API server does not authenticate by default, if you expose it via
-> Ingress make sure authentication is enforced — either enable `apiserver.auth`
-> or require auth at the gateway.
+> Because the API server refuses to start unauthenticated on a network address
+> unless you explicitly allow it, an Ingress in front of it needs authentication
+> too: enable `apiserver.auth`, or require auth at the gateway and accept the open
+> server knowingly with `apiserver.auth.allowUnauthenticated`.
 
 ## 3. Network policies
 
@@ -747,7 +818,7 @@ Bedrock) respectively.
 
 ## Production checklist
 
-- [ ] `apiserver.auth.enabled: true` with your OIDC issuer (standalone mode)
+- [ ] `apiserver.auth.enabled: true` with your OIDC issuer (standalone mode); standalone serves one team or trusted group, so do not use it for per-person least privilege
 - [ ] TLS at the server (`apiserver.tls`) or Ingress (`ingress.tls`)
 - [ ] `networkPolicy.enabled: true` on a policy-enforcing CNI
 - [ ] `networkPolicy.kubeletProbeIngressCIDRs` set to kubelet node CIDRs, or

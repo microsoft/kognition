@@ -96,6 +96,9 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&cliMode, "mode", "auto", "CLI mode: standalone, kubernetes, or auto")
 	rootCmd.PersistentFlags().StringVar(&serverURL, "server", "http://localhost:8080", "Kognition API server URL")
 	rootCmd.PersistentFlags().StringVar(&apiTokenFile, "token-file", "", "File containing the bearer token for an authenticated standalone API server (or set KOGNITION_API_TOKEN)")
+	rootCmd.PersistentFlags().StringVar(&credentialPlugin, "credential-plugin", "", "Command of a client-go exec credential plugin (kubelogin, Pinniped, ...) that supplies the bearer token for an authenticated standalone API server; used when --token-file is not set, before KOGNITION_API_TOKEN")
+	rootCmd.PersistentFlags().StringArrayVar(&credentialPluginArgs, "credential-plugin-arg", nil, "Argument for --credential-plugin (repeatable)")
+	rootCmd.PersistentFlags().StringVar(&credentialPluginAPIVersionFlag, "credential-plugin-api-version", defaultCredentialPluginAPIVersion, "Exec credential protocol version the plugin speaks")
 	rootCmd.PersistentFlags().StringVarP(&outputFormat, "output", "o", "", "Output format (yaml|json|wide)")
 	rootCmd.PersistentFlags().StringVarP(&namespace, "namespace", "n", "default", "Namespace")
 

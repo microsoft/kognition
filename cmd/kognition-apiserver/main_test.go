@@ -217,6 +217,8 @@ func TestRunAPIServerCommand(t *testing.T) {
 
 	t.Run("runtime failure", func(t *testing.T) {
 		t.Setenv("KOGNITION_AUTH_ENABLED", "")
+		t.Setenv("LISTEN_ADDR", "127.0.0.1:8080")
+		t.Setenv("KOGNITION_GRPC_ADDR", "")
 		wantErr := errors.New("runtime failed")
 		err := runAPIServerCommand(context.Background(), zap.NewNop(), registry, func(context.Context, *zap.Logger, *cpi.Registry, []apiserver.Option) (*apiServerRuntime, error) {
 			return nil, wantErr

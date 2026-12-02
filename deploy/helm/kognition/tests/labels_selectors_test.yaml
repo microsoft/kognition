@@ -2,6 +2,10 @@
 # Licensed under the MIT License.
 
 suite: Labels and selectors alignment
+set:
+  apiserver:
+    auth:
+      allowUnauthenticated: true
 templates:
   - templates/k8s-controller-deployment.yaml
   - templates/apiserver-deployment.yaml

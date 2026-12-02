@@ -38,7 +38,7 @@ func runHelmTemplate(test *testing.T, extra ...string) ([]byte, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	args := append([]string{"template", "human-roles-test", "../../deploy/helm/kognition", "--namespace", "control", "--kube-version", "1.30.3", "--set", "networkPolicy.kubeletProbeIngressCIDRs[0]=172.16.0.0/12"}, extra...)
+	args := append([]string{"template", "human-roles-test", "../../deploy/helm/kognition", "--namespace", "control", "--kube-version", "1.30.3", "--set", "networkPolicy.kubeletProbeIngressCIDRs[0]=172.16.0.0/12", "--set", "apiserver.auth.allowUnauthenticated=true"}, extra...)
 	return exec.CommandContext(ctx, "helm", args...).CombinedOutput()
 }
 

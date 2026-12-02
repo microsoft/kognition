@@ -68,18 +68,23 @@ func isLoopbackHost(host string) bool {
 
 // configureStandaloneAuth wraps httpClient so standalone commands can reach an
 // API server started with authentication. It is idempotent and does nothing when
-// no token is configured, preserving the unauthenticated local workflow.
+// no credential is configured, preserving the unauthenticated local workflow. The
+// precedence is --token-file, then --credential-plugin, then KOGNITION_API_TOKEN.
 func configureStandaloneAuth() error {
-	token, err := resolveAPIToken()
-	if err != nil {
-		return err
-	}
-	if token == "" {
-		return nil
+	usePlugin := credentialPlugin != "" && apiTokenFile == ""
+	token := ""
+	if !usePlugin {
+		var err error
+		if token, err = resolveAPIToken(); err != nil {
+			return err
+		}
+		if token == "" {
+			return nil
+		}
 	}
 	target, err := url.Parse(serverURL)
 	if err != nil || target.Host == "" {
-		return errors.New("--server must be an absolute URL when an API token is configured")
+		return errors.New("--server must be an absolute URL when an API credential is configured")
 	}
 	if target.Scheme != "https" && (target.Scheme != "http" || !isLoopbackHost(target.Hostname())) {
 		return errors.New("refusing to send an API token over plaintext HTTP to a non-loopback server; use an https --server URL")
@@ -89,14 +94,25 @@ func configureStandaloneAuth() error {
 		current = http.DefaultClient
 	}
 	base := current.Transport
-	if wrapped, ok := base.(*bearerRoundTripper); ok {
+	switch wrapped := base.(type) {
+	case *bearerRoundTripper:
+		base = wrapped.base
+	case *credentialPluginRoundTripper:
 		base = wrapped.base
 	}
 	if base == nil {
 		base = http.DefaultTransport
 	}
 	configured := *current
-	configured.Transport = &bearerRoundTripper{base: base, token: token, scheme: target.Scheme, host: target.Host}
+	if usePlugin {
+		pluginTransport, err := newCredentialPluginTransport(base, target)
+		if err != nil {
+			return err
+		}
+		configured.Transport = pluginTransport
+	} else {
+		configured.Transport = &bearerRoundTripper{base: base, token: token, scheme: target.Scheme, host: target.Host}
+	}
 	httpClient = &configured
 	return nil
 }
