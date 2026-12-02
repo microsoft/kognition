@@ -102,8 +102,8 @@ Roles. Kognition must fit that model without owning it.
 | OD-1 | How does an end user chat with an Agent, given that no human role can create an `AgentInstance` and `invoke` is not checked for people on that path? | No chat role until either admission checks `invoke` with the caller's identity on `AgentInstance` creation and result visibility is scoped, or the aggregated action API exists (separate, separately approved stack). Until then chat is documented as an unscoped privileged action. | FR-0416 |
 | OD-2 | How is creation of a grant constrained so a grant-admin cannot delegate more than they hold? | Admission authorizes the creator with a `SubjectAccessReview` on the target before accepting the grant. | FR-0413 |
 | OD-3 | Install roles by default? | Yes, inert, with a Helm switch to disable. | Chart task |
-| OD-4 | Hosted Studio identity mode. | Per-user credential forwarded to the Kubernetes API; impersonation requires its own ADR. | FR-0417 |
-| OD-5 | How does an auditor read evidence stored outside CRDs (ConfigMap ledgers, HTTP trust query)? | Define in a later design; the first auditor role covers CRD evidence only. | FR-0415 |
+| OD-4 | Hosted Studio identity mode. | Per-user credential forwarded to the Kubernetes API; impersonation requires its own ADR. Proposed in [ADR-0032](0032-hosted-studio-identity.md). | FR-0417 |
+| OD-5 | How does an auditor read evidence stored outside CRDs (ConfigMap ledgers, HTTP trust query)? | Define in a later design; the first auditor role covers CRD evidence only. Proposed in [ADR-0033](0033-auditor-access-to-evidence.md): an `AuditBatch` resource in a new `evidence` class. | FR-0415 |
 
 OD-1 and OD-2 sit on privileged delegation boundaries, so they are worked through
 below with options, a recommendation, and the exact decision the owners are asked
@@ -354,8 +354,10 @@ security owners are asked to confirm them before the ADR moves to Accepted.
 **Decisions still requested from the owners.**
 
 1. Confirm the decision record above.
-2. OD-4 (hosted Studio identity) and OD-5 (auditor evidence outside CRDs) remain
-   open and gate US-0122 and US-0123, which are not scheduled.
+2. OD-4 (hosted Studio identity) and OD-5 (auditor evidence outside CRDs) are
+   proposed in [ADR-0032](0032-hosted-studio-identity.md) and
+   [ADR-0033](0033-auditor-access-to-evidence.md), which the owners are asked to
+   review. US-0122 and US-0123 stay unscheduled until those are accepted.
 
 [rbac]: https://kubernetes.io/docs/reference/access-authn-authz/rbac/#privilege-escalation-prevention-and-bootstrapping
 [refgrant]: https://gateway-api.sigs.k8s.io/reference/api-types/referencegrant/
