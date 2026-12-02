@@ -1,6 +1,7 @@
 # ADR-0034: Standalone-mode client credentials, identity and authorization
 
-- Status: Proposed.
+- Status: Accepted by workspace user on 2026-12-02, with every open decision decided
+  as proposed (OD-6a to OD-6d).
 - Date: 2026-12-01.
 - Scope: How a person authenticates to the standalone API server from the command
   line, how that server turns a token into an identity, whether it may start
@@ -60,7 +61,7 @@ trail only when authentication is on.
 
 ## Decision
 
-These are proposals for the owners; nothing here is implemented.
+These decisions were accepted on 2026-12-02. Implementation is US-0124.
 
 1. **State the position.** Standalone mode is for a single team or a trusted group:
    whoever passes authentication and the optional group gate can use the whole API.
@@ -118,6 +119,11 @@ opt-out is accepted and logged; and the documentation states the position.
 | OD-6c | Does the username default change for existing installs? | No: opt-in through prefixes; new installs default to issuer-qualified. | Identity hardening |
 | OD-6d | Is refusing an unauthenticated non-loopback start acceptable as a default? | Yes, with an explicit opt-out. | Secure default |
 
+**Owner confirmation, 2026-12-02.** The owners accepted every proposed default above:
+standalone stays single team (OD-6a); the credential comes from an exec plugin, after a
+prototype (OD-6b); the username default changes only for new installs (OD-6c); and an
+unauthenticated non-loopback start is refused by default (OD-6d).
+
 ## Authorization options
 
 | Option | Pros | Cons |
@@ -148,13 +154,17 @@ opt-out is accepted and logged; and the documentation states the position.
 | Map identity-provider groups to a shared service account in the server | Replaces the caller's identity with a shared one and loses per-person audit. Rejected in ADR-0031 for the same reason. |
 | Treat standalone as out of scope forever | Leaves the false impression that the Kubernetes-mode guarantees apply. Decision 1 is the minimum honest answer. |
 
-## Follow-on work (not in the backlog until accepted)
+## Follow-on work
 
-1. Document the single-team position and the startup log line.
-2. Prototype the exec credential plugin against the CLI and a standalone server.
-3. Identity hardening: verified email, prefixes and the issuer-qualified default.
-4. The unauthenticated-start refusal and the chart check.
-5. If OD-6a chooses option B: a separate ADR.
+Tracked as US-0124 in [BACKLOG.md](../../BACKLOG.md):
+
+1. T-0479: document the single-team position and the startup log line (decision 1).
+2. T-0480: prototype, then implement, the exec credential plugin (decision 2).
+3. T-0481: identity hardening: verified email, prefixes and the issuer-qualified
+   default for new installs (decision 3).
+4. T-0482: the unauthenticated-start refusal and the chart check (decision 4).
+5. Per-person authorization (option B) is not scheduled: OD-6a chose the single-team
+   position, so it needs a separate ADR if it is ever wanted.
 
 ## References
 
