@@ -160,6 +160,76 @@ invalidated (for example after logout) session cookie is refused. Replay of a
 valid cookie copied to another browser is not a criterion, because decision 2
 does not bind the cookie to a browser (see the residual risk there).
 
+## Command line and standalone mode
+
+This ADR is about the hosted Studio, but the same question applies to every client,
+so this section records where the others stand. It changes nothing; it keeps the
+Kubernetes-mode answer from being read as covering standalone mode.
+
+**How enterprise Kubernetes command lines do it.** They do not run a login of their
+own. The kubeconfig user entry names an exec credential plugin; the plugin gets a
+short-lived credential for the person from the identity provider (an authorization
+code flow in a browser, or device code), caches it and refreshes it; and the API
+server validates it. kubectl with kubelogin, AKS (Azure's kubelogin), EKS (`aws eks
+get-token`), Pinniped and OpenShift's external OIDC mode (`oc login
+--exec-plugin=oc-oidc`) all work this way. OpenShift's built-in OAuth server instead
+puts a token in the kubeconfig (24 hours by default). Whatever the tool, the API
+server sees the person, so RBAC and audit name the person. Automation uses separate
+non-interactive identities, and impersonation is an administrator's tool, not the
+login path. ([client-go credential plugins][k8s-plugins], [kubelogin][kubelogin],
+[AKS][aks-kubelogin], [EKS][eks-kubeconfig], [Pinniped][pinniped-tokens],
+[OpenShift external OIDC][ocp-oidc], [OpenShift OAuth tokens][ocp-oauth])
+
+**Kubernetes-mode `kognitionctl` and the local Studio already follow this.** They
+build their client with the standard client-go kubeconfig loading, which runs exec
+plugins itself, and learn who the caller is from `SelfSubjectReview`
+(`cmd/kognitionctl/cmd/k8sclient.go`). A kubelogin, AKS, EKS, Pinniped or `oc-oidc`
+kubeconfig therefore works with no Kognition code. This was established by reading
+the loader and client-go, not by running a plugin. The hosted Studio of this ADR is
+the same credential model on a server: the backend-for-frontend does the
+authorization code flow, caching and refresh that the plugin does on a laptop, for
+many people at once. That concentration of tokens is why decisions 4 and 5 hold them
+in memory, short-lived and never forward them.
+
+**Standalone mode does not follow it, and this ADR does not change it.** As ADR-0003
+records and the code confirms:
+
+- The API server verifies OIDC bearer tokens and can serve TLS, both opt-in and off by
+  default in the chart.
+- `kognitionctl` takes a static bearer token from `KOGNITION_API_TOKEN` or
+  `--token-file`. It has no login, refresh or cache, so the person must obtain an
+  identity-provider token by other means, and such tokens are short-lived.
+- Authorization is authentication plus an optional `requiredGroups` gate. Once past it,
+  a caller can use the API across namespaces. `ControlPlaneRole` covers RuntimeApproval
+  decisions and the `Workflow/use` and `Agent/invoke` execution rules, and its bindings
+  name a method, issuer and subject, not groups. The admission hooks that ask whether
+  the requester holds `use`, `invoke` or `grant` are assembled only in the Kubernetes
+  controller.
+- The username defaults to the `email` claim without checking `email_verified`, and
+  usernames carry no issuer qualifier, so two trusted issuers can present the same
+  username.
+
+**Position.** Until a separate ADR decides otherwise, standalone mode is for a single
+team or a trusted group: whoever passes authentication and the optional group gate can
+use the whole API. Least-privilege, per-person access across tenants is a
+Kubernetes-mode capability (ADR-0031), and enterprises that need it should use that
+mode. The hosted Studio's forwarding model would carry over in principle, because the
+standalone server accepts OIDC bearer tokens, but this ADR does not specify it.
+
+**Follow-ons to propose separately, none decided here:**
+
+1. A credential for the standalone CLI from an exec plugin, reusing client-go's exec
+   authenticator so that kubelogin, Pinniped and `oc-oidc` work as token sources, with
+   the static token as a fallback. The plugin's audience must match the server's
+   configured audience.
+2. Identity hardening: require a verified email or default to a stable claim, and
+   qualify usernames by issuer.
+3. Refusing to start on a non-loopback address with authentication off. ADR-0003 left
+   this default for later.
+4. Whether standalone gets role-based authorization, for example group subjects in
+   `ControlPlaneRoleBinding` and catalog-driven rules behind the `AccessReviewer`
+   interface so the `use`, `invoke` and `grant` hooks work, or stays single-team (OD-4f).
+
 ## Open decisions
 
 | ID | Question | Proposed default | Blocks |
@@ -169,6 +239,7 @@ does not bind the cookie to a browser (see the residual risk there).
 | OD-4c | Where session tokens live with more than one Studio replica. | In memory with sticky routing, so a lost replica signs people out. A shared encrypted store needs its own review. | T-0464 |
 | OD-4d | Which token exchange flows the first release supports. | Authorization code with PKCE, and RFC 8693 where the provider offers it; provider-specific on-behalf-of flows by request. | T-0464 |
 | OD-4e | Require a browser-bound proof for the session cookie? | No for the first release: accept the residual risk in decision 2 and the short lifetimes. Revisit when a standard mechanism is widely supported by the browsers the Studio targets. | T-0464 |
+| OD-4f | Where does standalone mode stand on person-level access? | Single team or trusted group until a separate ADR decides otherwise (see "Command line and standalone mode"). Do not extend the Kubernetes-mode roles to it by implication. | A standalone ADR |
 
 ## Consequences
 
@@ -219,8 +290,9 @@ does not bind the cookie to a browser (see the residual risk there).
 ## Out of scope
 
 The hosted deployment contract (ingress, TLS, session store, network policy), which
-is T-0464 after approval; standalone-mode Studio, which keeps ADR-0003; and
-provider-specific setup, which belongs in the provider's documentation.
+is T-0464 after approval; the design of person-level access for standalone mode,
+which keeps ADR-0003 until a separate ADR (see "Command line and standalone mode");
+and provider-specific setup, which belongs in the provider's documentation.
 
 ## References
 
@@ -232,7 +304,14 @@ provider-specific setup, which belongs in the provider's documentation.
 - [Argo CD: Application sync using impersonation][argocd-imp]
 - [IETF: OAuth 2.0 for Browser-Based Applications][ietf-bff]
 - [RFC 8693: OAuth 2.0 Token Exchange][rfc8693]
-
+- [Kubernetes: client-go credential plugins][k8s-plugins]
+- [kubelogin (kubectl oidc-login)][kubelogin]
+- [AKS: use kubelogin to authenticate][aks-kubelogin]
+- [EKS: connect kubectl by creating a kubeconfig file][eks-kubeconfig]
+- [Pinniped: tokens and credentials][pinniped-tokens]
+- [OpenShift: direct authentication with an external OIDC provider][ocp-oidc]
+- [OpenShift: configuring the internal OAuth server][ocp-oauth]
+- [ADR-0003: API server authentication](0003-apiserver-authentication.md)
 [k8s-authn]: https://kubernetes.io/docs/reference/access-authn-authz/authentication/
 [kep-5284]: https://www.kubernetes.dev/resources/keps/5284/
 [k8s-agg]: https://kubernetes.io/docs/tasks/extend-kubernetes/configure-aggregation-layer/
@@ -241,3 +320,10 @@ provider-specific setup, which belongs in the provider's documentation.
 [argocd-imp]: https://argo-cd.readthedocs.io/en/stable/operator-manual/app-sync-using-impersonation/
 [ietf-bff]: https://www.ietf.org/archive/id/draft-ietf-oauth-browser-based-apps-26.html
 [rfc8693]: https://www.ietf.org/ietf-ftp/rfc/rfc8693.html
+[k8s-plugins]: https://kubernetes.io/docs/reference/access-authn-authz/authentication/#client-go-credential-plugins
+[kubelogin]: https://github.com/int128/kubelogin
+[aks-kubelogin]: https://learn.microsoft.com/en-us/azure/aks/kubelogin-authentication
+[eks-kubeconfig]: https://docs.aws.amazon.com/eks/latest/userguide/create-kubeconfig.html
+[pinniped-tokens]: https://pinniped.dev/docs/reference/tokens-and-credentials/
+[ocp-oidc]: https://docs.redhat.com/en/documentation/openshift_container_platform/4.21/html/authentication_and_authorization/external-auth
+[ocp-oauth]: https://access.redhat.com/documentation/en-us/openshift_container_platform/4.15/html/authentication_and_authorization/configuring-internal-oauth

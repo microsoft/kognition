@@ -12,7 +12,12 @@ decides who may read, change and run them. The chart ships a set of
 users, groups and service accounts that your cluster already authenticates.
 
 This page covers Kubernetes mode. Standalone mode has its own authentication
-and role model; see [Securing a Kognition deployment](../security.md).
+and role model; see [Securing a Kognition deployment](../security.md). In standalone
+mode, once a caller passes authentication and the optional group gate, no per-resource
+roles apply to ordinary resources (the role model covers RuntimeApproval decisions and
+execution rules), so per-person least-privilege access across tenants is a
+Kubernetes-mode capability. [ADR-0032](../adr/0032-hosted-studio-identity.md)
+(Proposed) records this and the follow-ons.
 
 ## Who is responsible for what
 
