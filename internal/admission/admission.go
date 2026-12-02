@@ -126,7 +126,9 @@ func ProductionHooksWithExecutionAuthority(st store.Store, policyEngine *opa.Eng
 	return []MutatingHook{
 			NewLimitRangeDefaulter(st),
 			NewAgentDefaulter(),
+			NewSubmitterStamper(controllerUsername),
 		}, []ValidatingHook{
+			NewSubmitterGuard(controllerUsername),
 			NewSecretRefValidator(),
 			NewModelInvocationValidator(),
 			NewToolValidator(),
@@ -147,7 +149,7 @@ func ProductionHooksWithExecutionAuthority(st store.Store, policyEngine *opa.Eng
 			NewKnowledgeBaseClaimValidator(),
 			NewKnowledgeBaseIndexRunValidator(),
 			NewKnowledgeBaseIndexScheduleValidator(st),
-			NewApprovalDecisionValidator(),
+			NewApprovalDecisionValidator().WithRunReader(st),
 			NewAutonomyReviewValidator(controllerUsername),
 			NewIntentGatewayValidator(),
 			NewAgentIdentityValidator(controllerUsername),

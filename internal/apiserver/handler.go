@@ -1193,11 +1193,19 @@ func (s *Server) handleWorkflowRunApproval(w http.ResponseWriter, r *http.Reques
 			existing, _ := annotations[key].(string)
 			annotations[key] = appendCSVToken(existing, req.Step)
 		} else {
-			required, lookupErr := s.lookupRequiredApprovers(r.Context(), obj, req.Step)
+			gate, lookupErr := s.lookupApprovalGate(r.Context(), obj, req.Step)
 			if lookupErr != nil {
 				s.logger.Error("lookup required approvers failed", zap.String("namespace", namespace), zap.String("workflowrun", name), requestid.ZapField(r.Context()))
 				writeError(w, http.StatusInternalServerError, "internal error")
 				return
+			}
+			required := gate.required
+			if gate.independent {
+				submitter, _ := annotations[admission.SubmittedByAnnotation].(string)
+				if reason := admission.RefuseNonIndependentApproval(submitter, approverID); reason != "" {
+					writeError(w, http.StatusForbidden, reason)
+					return
+				}
 			}
 			if required > 1 && approverID == "" {
 				writeError(w, http.StatusBadRequest, "approver is required when requiredApprovers > 1")
@@ -1304,41 +1312,48 @@ func countCSVTokens(existing string) int {
 	return len(seen)
 }
 
-// lookupRequiredApprovers resolves the requiredApprovers value for the given
-// step on the WorkflowRun's referenced Workflow. Returns 0 if the workflow,
-// gate, or value cannot be determined (which means "single approval suffices").
-func (s *Server) lookupRequiredApprovers(ctx context.Context, runObj map[string]any, step string) (int32, error) {
+// approvalGate is what the approval endpoint needs to know about a gate.
+type approvalGate struct {
+	required    int32
+	independent bool
+}
+
+// lookupApprovalGate resolves the gate for the given step on the WorkflowRun's
+// referenced Workflow: the requiredApprovers value and whether the gate requires an
+// independent approver. It returns the zero value if the workflow, gate, or value
+// cannot be determined (which means "single approval suffices", and any approver).
+func (s *Server) lookupApprovalGate(ctx context.Context, runObj map[string]any, step string) (approvalGate, error) {
 	spec, _ := runObj["spec"].(map[string]any)
 	if spec == nil {
-		return 0, nil
+		return approvalGate{}, nil
 	}
 	ref, _ := spec["workflowRef"].(map[string]any)
 	if ref == nil {
-		return 0, nil
+		return approvalGate{}, nil
 	}
 	wfName, _ := ref["name"].(string)
 	if wfName == "" {
-		return 0, nil
+		return approvalGate{}, nil
 	}
 	meta, _ := runObj["metadata"].(map[string]any)
 	ns, _ := meta["namespace"].(string)
 	if ns == "" {
-		return 0, nil
+		return approvalGate{}, nil
 	}
 	data, err := s.store.Get(ctx, "Workflow", ns, wfName)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return 0, nil
+			return approvalGate{}, nil
 		}
-		return 0, err
+		return approvalGate{}, err
 	}
 	var wf map[string]any
 	if err := json.Unmarshal(data, &wf); err != nil {
-		return 0, fmt.Errorf("parse Workflow %q: %w", wfName, err)
+		return approvalGate{}, fmt.Errorf("parse Workflow %q: %w", wfName, err)
 	}
 	wfSpec, _ := wf["spec"].(map[string]any)
 	if wfSpec == nil {
-		return 0, nil
+		return approvalGate{}, nil
 	}
 	gates, _ := wfSpec["approvalGates"].([]any)
 	for _, g := range gates {
@@ -1350,11 +1365,14 @@ func (s *Server) lookupRequiredApprovers(ctx context.Context, runObj map[string]
 		if to != step {
 			continue
 		}
+		gate := approvalGate{}
 		if v, ok := toInt64(gm["requiredApprovers"]); ok {
-			return int32(v), nil
+			gate.required = int32(v)
 		}
+		gate.independent, _ = gm["requireIndependentApprover"].(bool)
+		return gate, nil
 	}
-	return 0, nil
+	return approvalGate{}, nil
 }
 
 // writeJSON writes a JSON response.

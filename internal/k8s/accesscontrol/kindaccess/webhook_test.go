@@ -36,7 +36,7 @@ func withWebhook(t *testing.T) {
 // username is the identity the API server puts in the admission request.
 func (p *principal) username() string {
 	if p.cred == token {
-		return fmt.Sprintf("system:serviceaccount:%s:%s", identityNS, p.name)
+		return fmt.Sprintf("system:serviceaccount:%s:%s", p.subject.Namespace, p.name)
 	}
 	return p.name
 }

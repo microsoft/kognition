@@ -137,7 +137,9 @@ go test -tags integration -count=1 .\internal\k8s\accesscontrol
 # The same roles on a disposable kind cluster with two credential types (a client
 # certificate from the CSR API and a ServiceAccount token), through install, a
 # helm upgrade that aggregates into the built-in view and edit roles, an upgrade
-# back, and a helm uninstall (US-0120). The script creates and deletes its own
+# back, and a helm uninstall (US-0120). It also binds every shipped role to a
+# group and checks that a group-membership change takes effect once a credential
+# with the new groups is presented. The script creates and deletes its own
 # cluster with an isolated kubeconfig and never touches your current kubectl
 # context; it refuses any cluster whose context does not start with
 # kind-kog-access-. It needs kind, kubectl, helm, go and a running Docker, and

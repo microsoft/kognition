@@ -185,9 +185,19 @@ checks that it can.
 - A runtime approval raised by the workflow executor records the user who
   started the run. That user cannot approve it. The decision endpoints refuse
   the request with HTTP 403.
-- Approvals raised by an agent runtime and workflow gate votes record no
-  durable submitter. For these, bind the consumer and approver roles to
-  different subjects.
+- A workflow approval gate can require an independent approver. Set
+  `requireIndependentApprover: true` on the gate (default false), and the person
+  who submitted the run cannot approve it. Admission records who submitted every
+  `WorkflowRun`, and who authored every `Solution` (the author is copied onto
+  the run the `Solution` starts), in the `kognition.dev/submitted-by` annotation.
+  The value is the authenticated requester, so it cannot be forged or changed. An
+  approving vote by that person is refused, the controller does not count it, and
+  the standalone approval endpoint answers 403; they can still reject their own
+  run. Where the submitter is unknown the approval is refused rather than
+  guessed. That includes runs created before you upgraded, runs started by a
+  `Solution` created before then, and a `Workflow` executed directly.
+- Approvals raised by an agent runtime record no person. For these, bind the
+  consumer and approver roles to different subjects.
 - An `AgentJob` or a `Solution` cannot run something the requester could not run
   directly. Admission authorizes the requester, including when someone repoints
   an `AgentService` that a `Solution` targets, so a controller does not become a
@@ -263,8 +273,7 @@ Read these before you depend on the roles.
 - **Approvals fail closed when authorization is unavailable.** If the cluster
   reports an error evaluating the review (for example a webhook authorizer in your
   chain is down and nothing else allows), the decision endpoints answer 503 rather than allowing. A dangling RoleBinding does not cause this with native RBAC: it only appears in the denial reason.
-- **Revocation takes time.** Kubernetes keeps no RBAC decision cache, but a deleted binding stops authorizing only once the API server's watch delivers the deletion (typically milliseconds on one API server, and each API server in a highly available control plane learns of it separately). Group
-  membership and token lifetime depend on your identity integration.
+- **Revocation takes time.** Kubernetes keeps no RBAC decision cache, but a deleted binding stops authorizing only once the API server's watch delivers the deletion (typically milliseconds on one API server, and each API server in a highly available control plane learns of it separately). Group membership works differently: a person's groups are whatever their credential presents (a certificate's organization fields, or a token's identity-provider claims; for a ServiceAccount token, its namespace), so a change takes effect when a credential with the new groups is presented. A credential issued earlier keeps its old groups until it expires. To remove access at once, delete or change the binding; to make group changes take effect quickly, keep credentials short-lived. Both behaviors are checked on a kind cluster. Token lifetime and group refresh depend on your identity integration.
 
 ## Role reference
 
