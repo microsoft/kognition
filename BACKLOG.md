@@ -143,7 +143,7 @@ All identifiers follow the schema defined in PROJECT.md Section 0.5.
 | EPIC-0022 | Demo Trustworthiness Hardening | MVP-3, MVP-4, MVP-7 | US-0088..US-0090 | EPIC-0008, EPIC-0009, EPIC-0014, EPIC-0018 | In progress |
 | EPIC-0023 | Kognition Studio Authoring Completion | MVP-1, MVP-3, MVP-4, MVP-7 | US-0092..US-0099 | Existing API slices of EPIC-0001, EPIC-0004, EPIC-0005, EPIC-0006, EPIC-0008, EPIC-0009, EPIC-0013, EPIC-0018, EPIC-0021 | In progress: authoring and core tutorial locally verified; installed/protected-action and pilot qualification open |
 | EPIC-0024 | External A2A Agents (ExternalAgent) | MVP-3, MVP-4 (security support) | US-0100..US-0113 | EPIC-0003, EPIC-0004, EPIC-0006, EPIC-0008, EPIC-0009, EPIC-0019, EPIC-0023 | Planned: v1 (US-0100..US-0106) approved; later evolution (US-0107..US-0113) designed, not approved |
-| EPIC-0025 | Kubernetes Human Access Control | MVP-3 (security support) | US-0114..US-0123 | EPIC-0008, EPIC-0009, EPIC-0015, EPIC-0018, EPIC-0023 | In progress: US-0114 done; US-0115 and US-0116 in progress; stack 1 (US-0114..US-0120) owner-directed 2026-11-27; US-0121..US-0123 designed, not approved |
+| EPIC-0025 | Kubernetes Human Access Control | MVP-3 (security support) | US-0114..US-0124 | EPIC-0008, EPIC-0009, EPIC-0015, EPIC-0018, EPIC-0023 | In progress: stack 1 (US-0114..US-0120) delivered; ADR-0031..0034 accepted 2026-12-02; US-0122, US-0123 and US-0124 approved for implementation; US-0121 needs its own ADR (T-0461) |
 
 ---
 
@@ -3772,6 +3772,26 @@ endpoints, non-CRD audit evidence) are stated, not hidden.
 |---|---|---|
 | TC-0413 | **Not scheduled:** An auditor reads the batches of its own namespace and not another's, for a certificate and a token principal; a non-auditor is denied; no shipped role can read a ConfigMap in the controller namespace; no human can create, update or delete a batch; no reader uses an auditor's credentials on a ConfigMap; after the importer completes the auditor's query over a range returns the same entries as an administrator's read of the legacy ConfigMaps for it, a repeat of the importer creates nothing, a legacy batch that carries content is not imported and is reported, and before completion the readers state the coverage gap; and `data` content stays excluded, with a test over every writer that an entry's `details` carries no content. | FR-0415, MVP-4 |
 
+#### US-0124 - Standalone Client Credentials and Identity Hardening - APPROVED (ADR-0034, 2026-12-02)
+
+> As **Gabriela**, I want the standalone CLI to obtain a person's credential the way enterprise command lines do, and the standalone server to map identities safely and refuse to start open on a network, so that a team can run standalone without silent identity collisions or an unauthenticated server.
+
+**Traces:** FR-0420 | MVP-3 (security support; not an MVP gate)
+
+| ID | Task | US |
+|---|---|---|
+| T-0479 | State the single-team position (ADR-0034 decision 1): the security guide and the access-control guide say that whoever passes authentication and the optional group gate can use the whole API and that least privilege across tenants is a Kubernetes-mode capability, and the server logs it at start when authentication is on and no per-resource authorization is configured. Traces: FR-0420. | US-0124 |
+| T-0480 | Prototype, then implement, the exec credential plugin for the standalone CLI (decision 2): first confirm whether client-go's exec authenticator can serve a non-Kubernetes endpoint and record the result in the ADR; then `kognitionctl` accepts a `client.authentication.k8s.io/v1` plugin with the precedence `--token-file`, plugin, `KOGNITION_API_TOKEN`; the token is sent only to the configured server origin and never over plaintext to a non-loopback host; no login command. Traces: FR-0420. | US-0124 |
+| T-0481 | Identity hardening (decision 3): require `email_verified` when the username comes from `email`; add per-provider username and groups prefixes; default a claim-derived username other than email to one qualified by its issuer for new installs, opt-in for existing ones through the prefix settings, with an upgrade note. Traces: FR-0420. | US-0124 |
+| T-0482 | Refuse an unauthenticated start on a non-loopback address unless an explicitly named setting allows it (decision 4), logged at every start, and fail the chart render with authentication off unless the matching value is set; loopback development is unchanged. Traces: FR-0420. | US-0124 |
+
+| ID | Test | Traces |
+|---|---|---|
+| TC-0425 | **Not scheduled:** The security and access-control guides state the single-team position; the server logs it at start when authentication is on with no per-resource authorization and does not when it is off or authorization is configured. | FR-0420 |
+| TC-0426 | **Not scheduled:** The CLI obtains a token from a kubelogin-style plugin and refreshes it without user action, against a standalone server and a local identity provider; precedence is `--token-file`, plugin, environment; a token for the wrong audience is refused by the server; the token is never sent to another origin or over plaintext to a non-loopback host and never appears in output or logs. | FR-0420 |
+| TC-0427 | **Not scheduled:** Two issuers cannot present the same username on a new install; an unverified email is not accepted as a username; an existing install's usernames are unchanged until prefixes are set. | FR-0420 |
+| TC-0428 | **Not scheduled:** A non-loopback start with authentication off is refused; the explicit opt-out is accepted and logged at every start; loopback is unchanged; the chart refuses to render with authentication off unless the matching value is set. | FR-0420 |
+
 ---
 
 ## 4.2 Verified Remaining Implementation Work
@@ -3982,6 +4002,7 @@ write-before-effect evidence within its supported scope.
 | FR-0308, FR-0311, FR-0403..FR-0404, FR-0700, FR-0702 | Demo Trust Evidence | US-0088..US-0090 |
 | FR-0617..FR-0623 | ExternalAgent (outbound A2A) | US-0100..US-0113 |
 | FR-0410..FR-0419 | Kubernetes Human Access Control | US-0114..US-0123 |
+| FR-0420 | Standalone client credentials and identity hardening | US-0124 |
 
 The cross-cutting reference-documentation story US-0091 traces NFR-0001,
 NFR-0004, NFR-0007, NFR-0008, NFR-0010, NFR-0012, NFR-0013, MVP-3, and MVP-4.
