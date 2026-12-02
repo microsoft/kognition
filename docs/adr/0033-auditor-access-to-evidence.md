@@ -1,7 +1,7 @@
 # ADR-0033: Auditor access to evidence stored outside CRDs
 
 - Status: Proposed.
-- Date: 2026-11-30. Revised after review (see "What changed in this revision").
+- Date: 2026-11-30. Revised twice after review (see "What changed in this revision").
 - Scope: How a person with the auditor role reads the platform's audit evidence in
   Kubernetes mode, under the same role model as everything else. The evidence
   today is the audit ledger kept in immutable ConfigMaps and the trust-decision
@@ -15,15 +15,31 @@
 
 ## What changed in this revision
 
-The first draft made `AuditBatch` the place writers append to, in the workspace
-namespace. Review against the code found that this has three defects, and one
-reader defect that any design must avoid (all under "Constraints from the code").
-The design now keeps the ConfigMap ledger as the system of record and adds
-`AuditBatch` as a read model that a controller projects from it. This removes the
-writer switch, the rollback mode and the separate importer, and it removes the
-deadlock and the loss of evidence with a namespace. The earlier design is kept as
-alternative C. The audit-writer content review (OD-5e) is done and recorded in
-decision 8.
+**First revision.** The first draft made `AuditBatch` the place writers append to,
+in the workspace namespace. That deadlocks namespace deletion and destroys evidence
+with the namespace (constraints 1 and 2). The ConfigMap ledger therefore stays the
+system of record and `AuditBatch` became a read model that a controller projects.
+
+**Second revision (this one).** A review of each aspect against upstream practice and
+the code changed these points:
+
+- The projection is a **sealed, compacted segment with a per-namespace hash chain**,
+  not a one-to-one mirror. A mirror doubles an object count that is already one per
+  event, and gives no basis for tamper evidence. Established systems aggregate
+  (Kyverno aggregates ephemeral reports into policy reports) and chain by digest
+  after the fact (AWS CloudTrail digest files), off the write path.
+- **Admission no longer restricts deletion of `AuditBatch`.** Anything in a
+  namespace that cannot be deleted blocks the namespace from terminating, and the
+  namespace controller's identity differs between clusters. The read model is
+  rebuildable, so RBAC and the reconcile protect it instead.
+- **Immutability is a CRD CEL transition rule**, not only a webhook.
+- **Decision 11 was wrong for managed clusters**, where the customer cannot set the
+  API server audit policy. It now states what each platform offers and its limit.
+- **Retention had a gap**: the sweep covers only live Workspaces that set a TTL, so
+  evidence of a deleted Workspace, and the `cluster` entries, are never expired.
+- The projector's permission is **scoped to the managed namespaces** through the
+  controller's existing per-namespace Roles, not cluster-wide.
+- Writers were reviewed (OD-5e, decision 8); free text is the stated exception.
 
 ## Context
 
@@ -61,8 +77,8 @@ the wrong one, for reasons RBAC itself fixes:
   ConfigMaps in the controller namespace reads every ConfigMap there, including
   other platform state and every workspace's evidence.
 
-**Constraints from the code.** These decide the design, and each was read from the
-source, not assumed.
+**Constraints from the code and the platform.** These decide the design. Each was
+read from the source or the upstream documentation, not assumed.
 
 1. **Audit is write-ahead and denies on failure.** The `audit.kognition.dev`
    webhook covers `CREATE`, `UPDATE` and `DELETE` on every `kognition.dev` kind. If
@@ -70,13 +86,15 @@ source, not assumed.
    request is denied (`internal/k8s/webhook/webhook.go`). Today the ledger is in the
    controller namespace, which always accepts creates. If the ledger moved into the
    workspace namespace, the `NamespaceLifecycle` admission plugin would refuse to
-   create an object in a namespace that is terminating
-   ([admission controllers][k8s-nslc]), so the audit of every cascade delete would
-   fail, the deletes would be denied, and the namespace could not finish deleting.
-   The same webhook would also try to audit the creation of `AuditBatch` itself.
-2. **Objects in a namespace are deleted with it.** Evidence kept only in the
-   workspace namespace is destroyed by anyone who may delete that namespace, which
-   is the opposite of an audit trail.
+   create an object in a terminating namespace ([admission controllers][k8s-nslc]),
+   so the audit of every cascade delete would fail, the deletes would be denied, and
+   the namespace could not finish deleting. The same webhook would also audit the
+   creation of `AuditBatch` itself.
+2. **Objects in a namespace are deleted with it, and an undeletable object blocks
+   it.** Evidence kept only in the workspace namespace is destroyed by anyone who may
+   delete that namespace. Conversely, the namespace controller must delete every
+   object in the namespace before it can go, so an admission rule that refuses that
+   delete leaves the namespace stuck in `Terminating`.
 3. **The current reader writes.** `ConfigMapStore.Query` with an agent filter calls
    `ensureIdentityIndex`, which updates labels on existing batches and creates an
    index marker, using the reader's credentials. A read-only evidence role cannot do
@@ -85,20 +103,39 @@ source, not assumed.
    only for batches written before it existed.
 4. **There is one object per event, not per batch.** The writers read (the webhook,
    the gateways and the reconcilers) call `Record` or `RecordBeforeExec`, which
-   append one entry, so the ledger holds one ConfigMap per audit event. No caller of
-   `RecordBatch` was found among them; T-0466 confirms this before sizing.
-   `Query` lists in pages of 100 and refuses after 10 pages unless the filter names a
-   workspace and an agent. Any design inherits that scale and must say what it adds.
+   append one entry; the only callers of `RecordBatch` found are tests. So the ledger
+   holds one ConfigMap per audit event. `Query` lists in pages of 100 and refuses
+   after 10 pages (1,000 objects) unless the filter names a workspace and an agent.
+   Any design inherits that scale and must say what it adds.
+5. **The customer cannot set the API server audit policy on a managed cluster.**
+   The provider runs its own policy and the customer chooses what to export. On AKS
+   the `kube-audit-admin` category excludes `get` and `list`, and only the costlier
+   `kube-audit` includes reads; on GKE reads are Data Access logs, off by default;
+   on EKS the audit log type is off by default.
+6. **Retention does not cover everything.** The sweep (`internal/k8s/audit/retention.go`,
+   leader-elected, hourly) lists Workspaces and deletes only for those that set
+   `retention.auditLogTTL`. A Workspace with no TTL is never swept, and once its
+   Workspace object is deleted nothing sweeps its ledger batches, so they, and the
+   user names in them, are kept forever. Entries recorded as `cluster` have no
+   Workspace and are never swept.
+7. **The controller's permissions are already per namespace.** The chart renders a
+   Role for each namespace the controller manages, including `get`, `list`, `watch`,
+   `create` and `delete` on ConfigMaps. A projector needs the same for `auditbatches`
+   in those namespaces, which is narrower than a cluster-wide grant, and it cannot
+   project into a namespace the controller does not manage.
 
 **How comparable systems expose evidence.** Kubernetes puts evidence behind the API
 so that RBAC decides: events, `pods/log` and `pods/exec` are resources or
 subresources with their own verbs. Policy tools publish results as namespaced
 objects (for example policy reports) that namespace RBAC reads directly; the report
-is a derived view, and the engine that produced it keeps running. Where volume or
-shape does not fit an object, an extension API server registered through the
-aggregation layer lets the kube-apiserver authenticate the caller and authorize
-against RBAC on virtual resources ([aggregation layer][k8s-agg], [extension API
-server][k8s-ext]).
+is a derived view, high-volume intermediate records are aggregated before they reach
+it, and the engine that produced it keeps running. AWS CloudTrail delivers log files
+and, separately, an hourly signed digest file that lists each log file's SHA-256 and
+the signature of the previous digest, so tampering, deletion and reordering are
+detectable after the fact ([log file integrity][cloudtrail]). Where volume or shape
+does not fit an object, an extension API server registered through the aggregation
+layer lets the kube-apiserver authenticate the caller and authorize against RBAC on
+virtual resources ([aggregation layer][k8s-agg], [extension API server][k8s-ext]).
 
 ## Decision
 
@@ -107,62 +144,87 @@ server][k8s-ext]).
 
 2. **The ConfigMap ledger stays the system of record, and writers do not change.**
    Appends remain one atomic create in the controller namespace, with the same
-   write-ahead and deny-on-failure behavior, the same admission protection and the
-   same retention. There is no writer switch and no rollback mode, because nothing
-   about the write path moves. This is what removes constraints 1 and 2: audit never
-   depends on a workspace namespace being writable, and evidence outlives the
-   workspace.
+   write-ahead and deny-on-failure behavior and the same admission protection. There
+   is no writer switch and no rollback mode, because nothing about the write path
+   moves. Audit never depends on a workspace namespace being writable (constraint
+   1), and evidence outlives the workspace (constraint 2).
 
-3. **`AuditBatch` (`kognition.dev/v1alpha1`) is a namespaced, immutable read model of
-   the ledger.** One object per ledger batch, in the namespace of the workspace the
-   batch belongs to (the controller namespace for entries with no workspace, today
-   recorded as `cluster`). It has the source batch's name, so a repeat creates
-   nothing. It carries the entries unchanged, the same workspace and agent labels,
-   an annotation naming the source ConfigMap and its entry count, and `spec.digest`,
-   the SHA-256 of the entries. A batch whose namespace is missing or terminating is
-   not projected; the source is kept. This makes the namespace, which RBAC can
-   express, carry the workspace boundary for readers, without making the namespace
-   the owner of the evidence.
+3. **`AuditBatch` (`kognition.dev/v1alpha1`) is a sealed, immutable segment of the
+   ledger, projected for one namespace.** Workspace and namespace are the same (the
+   webhook and the gateways record the request namespace), so there is one chain per
+   namespace, and entries recorded as `cluster` project into the controller
+   namespace. A segment:
+   - holds the ledger entries of that workspace that the projector had not yet
+     covered when it sealed, in timestamp order, cut at a time window (proposed five
+     minutes) and at a size bound well under today's 900 KiB (proposed 256 KiB, so a
+     page of list results stays small). An empty window produces no object, so the
+     object count tracks activity, not time;
+   - carries `spec.sequence` (a per-namespace counter), `spec.previousDigest`,
+     `spec.digest` (SHA-256 over the canonical entries and the previous digest),
+     `spec.from` and `spec.to` (the earliest and latest entry time), and the list of
+     ledger batches it covers;
+   - is labeled for server-side selection: a day label and the agent labels the
+     ledger already uses. A late ledger batch whose entries predate an already
+     sealed segment lands in the next segment with its original timestamps, so
+     readers widen a day range by one day;
+   - is named by its sequence, so creating segment N is a compare-and-swap on the
+     name: a second projector (for example after a failover) cannot fork the chain,
+     it gets `AlreadyExists`, re-reads and continues.
+
+   The projector's only state is the segments themselves: what is covered is the
+   union of what existing segments list. A restart, a crash between two creates, or
+   a backfill of history therefore resumes without a separate import.
 
 4. **A new access class, `evidence`, holds `AuditBatch`.** `kognition-auditor` gets
    `get`, `list` and `watch` on it in its namespace; the cluster-bound
    `kognition-platform-admin` gets read so that platform-level evidence is
-   reachable. An operator who binds the auditor in the controller namespace reads
-   the `cluster` entries. No other human role holds the class, and no human role
-   holds `create`, `update` or `delete` on it. The catalog's rule that every shipped
-   kind has exactly one class, and the test that enforces it, cover the new kind.
+   reachable. An operator who binds the auditor in the controller namespace reads the
+   `cluster` entries. No other human role holds the class, and no human role holds
+   `create`, `update` or `delete` on it. The catalog's rule that every shipped kind
+   has exactly one class, and the test that enforces it, cover the new kind.
 
-5. **Only the controller identity creates it, and nobody edits it.** A
-   ValidatingAdmissionPolicy admits `AuditBatch` creation only from the controller
-   identity, refuses every update, and admits deletion only from the controller
-   (retention) and from the Kubernetes namespace controller, whose cascade deletes
-   a namespace's objects. The audit handler returns early for `AuditBatch`, so the
-   projection is not itself audited into the ledger, which would loop; its changes
-   are recorded by the API server audit policy (decision 11).
+5. **Immutability and creation are enforced by the API, and deletion is left to RBAC.**
+   - A CRD validation rule `self == oldSelf` on `spec` makes every segment immutable
+     with no webhook in the path.
+   - A ValidatingAdmissionPolicy admits creation only from the controller identity.
+   - Admission does **not** restrict deletion. No human role has `delete` (decision
+     4), so RBAC protects it; the namespace controller can always delete it, on any
+     cluster and whatever identity it runs as (constraint 2); and a deleted segment
+     is detected and re-created by the reconcile (decision 6) while its source
+     ledger remains. Retention (decision 10) deletes by the controller.
+   - The `audit.kognition.dev` webhook does not audit `AuditBatch`: the webhook
+     configuration excludes the resource with a `matchConditions` expression, and
+     the handler also returns early for it, so the projection does not write
+     entries into the ledger it projects. Its changes are recorded by the API server
+     audit where one exists (decision 11).
 
-6. **A projector copies the ledger into `AuditBatch` continuously.** It runs as the
-   controller's identity, which already has `get`, `list` and `create` on ConfigMaps
-   in the controller namespace and needs `create` on `AuditBatch`; the chart must
-   confirm `watch` (or the projector lists on an interval). History and new evidence
-   take the same path, so there is no separate import. For each source batch it
-   verifies the entry count and IDs, applies the content rule of decision 8, computes
-   the digest, and creates the object. A batch that carries content is not
-   projected, stays in the ledger and is reported. The source is never modified. The
-   projector periodically re-reads sources and compares digests; a mismatch raises
-   an event and a metric, and the copy is not trusted. A failed projection never
-   affects an append. It reports a lag metric and a condition; readers tell an
-   auditor that evidence is projected asynchronously, and from which time it is
-   complete, rather than returning a silently partial answer.
+6. **A leader-elected projector builds the segments.** It runs as the controller's
+   identity. The chart adds `auditbatches` (`get`, `list`, `watch`, `create`,
+   `delete`) to the controller's existing per-namespace Roles (constraint 7); it
+   already has `get`, `list` and `watch` on ConfigMaps. For each namespace it:
+   verifies each source batch's entry count and IDs; applies the content rule of
+   decision 8 and, for a batch that fails it, does not project, leaves it in the
+   ledger and reports it; seals a segment per decision 3; and, on a schedule,
+   recomputes digests from the ledger and compares them with the segments and with
+   the chain (sequence gaps, `previousDigest` mismatches). A mismatch or a missing
+   segment raises an event and a metric, and a missing segment is re-created from
+   the ledger. The source is never modified. A failed projection never affects an
+   append; it surfaces as a lag metric and a condition. A namespace the controller
+   does not manage cannot be projected: its batches stay in the ledger and the
+   projector reports them, so that is a visible gap, not a silent one. Readers tell
+   an auditor that evidence is projected asynchronously, and from which time it is
+   complete.
 
 7. **Readers use the caller's own credentials on `AuditBatch` only, and never
    write.** `kognitionctl dashboard` and the trust-decision query read `AuditBatch`
    objects through the caller's kubeconfig, and a hosted Studio does so with the
    person's token (ADR-0032). `observability.QueryTrustDecisions` is unchanged. A
-   new `AuditQueryStore` reads `AuditBatch` and does not call the identity-index
-   step, because the projector sets the agent labels at create time. Certificate and
-   token principals both work, because the kube-apiserver authenticates both.
-   Nothing reads a ledger ConfigMap with an auditor's credentials: decision 1 denies
-   them, so a fallback to ConfigMaps would only receive `Forbidden`.
+   new `AuditQueryStore` selects by the day and agent labels, pages with a small
+   limit, verifies the chain over what it read and reports a break, and does not call
+   the identity-index step. Certificate and token principals both work, because the
+   kube-apiserver authenticates both. Nothing reads a ledger ConfigMap with an
+   auditor's credentials: decision 1 denies them, so a fallback to ConfigMaps would
+   only receive `Forbidden`.
 
 8. **Entries hold identifiers and bounded justification text, never content. Result
    of the writer review (OD-5e).** The code that builds an entry for every event type
@@ -203,60 +265,88 @@ server][k8s-ext]).
      API under RBAC. It does not stop a principal that can disable or edit the
      admission policy, a cluster administrator, or anyone who can write etcd. This
      ADR does not claim otherwise.
-   - This ADR adds three things: the digest on each projected batch, checked on
-     read and on reconcile, so a copy that differs from its source is detected; the
-     reconcile itself; and the API server audit of non-writer changes (decision 11),
-     so an attempt by a privileged identity is recorded where operators already ship
-     logs off the cluster.
-   - The digest is not an anchor by itself, because anyone able to rewrite a batch
-     could rewrite its digest. It becomes tamper evidence when an operator exports
-     digests, or the batches, to a write-once store outside the cluster. That export
-     is a deployment control, and the stable `AuditBatch` object is its source.
-   - A hash chain across batches is not adopted here (alternative I).
+   - The projection adds a per-namespace hash chain, built by one sequencer that is
+     off the write path (the projector), so the order problem that rules out a
+     writer-side chain does not arise (alternative I). A deleted, reordered or
+     altered segment breaks the chain and is detected by the reader and the reconcile.
+     This is the CloudTrail model without its signature.
+   - A chain is detection only against someone who cannot also rewrite it. It becomes
+     tamper evidence when its head digest is anchored outside the cluster. The
+     projector therefore exposes the latest sequence and digest of each chain as a
+     metric and an event, and operators export them, or the segments, to a write-once
+     store or a signed log. Signing the head (as CloudTrail signs its digests, or with
+     a transparency log) needs key management that is a deployment decision, so v1
+     leaves it to the operator (alternative K).
+   - Completeness is relative to the ledger: the chain proves the segments match the
+     ledger, not that nothing was withheld from the ledger. The write-ahead rule and
+     admission protect that side.
 
-10. **Retention, personal data and erasure.** Retention keeps its existing
-    per-workspace window and now applies to both kinds with one cutoff, so the read
-    model never outlives the record it copies; the projector does not delete on its
-    own. `agentIdentity` carries user names, which the identity provider may make an
-    email address or a directory id. The ledger is an immutable security record, so
-    per-person erasure is not offered; the retention window is the control, the
-    `evidence` class is auditor-only, and the guide says so for data-protection
-    reviewers. Whether to pseudonymize user names is OD-5g.
+10. **Retention, personal data and erasure.**
+    - Retention keeps the per-workspace TTL and applies it to both kinds with one
+      cutoff, so a segment is deleted only when every entry in it is past the cutoff.
+      The projector does not delete on its own; the existing leader-elected sweep does.
+    - The sweep gains a platform-level retention for ledger batches that no live
+      Workspace governs: a Workspace with no TTL, a deleted Workspace, and `cluster`
+      entries (constraint 6). It is a chart value that must be set explicitly when the
+      auditor role is installed, so no install keeps user names forever by default
+      (OD-5i). Segments of a deleted namespace go with it; its ledger batches are
+      then governed by this retention.
+    - `agentIdentity` carries user names, which the identity provider may make an
+      email address or a directory id, and the ledger is an immutable security
+      record. Per-person erasure is therefore not offered: the retention window is
+      the control, the `evidence` class is auditor-only, and the guide says so for
+      data-protection reviewers, who decide the window for their jurisdiction.
+      Pseudonymizing user names at write time would weaken the evidence, so it is
+      not adopted (OD-5g).
 
-11. **Reading and changing evidence is itself auditable.** Reads of `auditbatches`
-    are Kubernetes API requests. The access-control guide documents an API server
-    audit policy that records reads at Metadata level, and records create, update,
-    patch and delete by every principal other than the controller identity (the
-    projector's own writes are omitted by user, to avoid a second copy of the
-    ledger in the API server log). The audit of the audit is the platform's own.
+11. **Reading and changing evidence is itself auditable, as far as the platform
+    allows.** Reads of `auditbatches` are Kubernetes API requests, and the guide
+    states what each platform records (constraint 5):
+    - On a self-managed cluster, an API server audit policy rule records reads at
+      Metadata level, and records create, update, patch and delete by every principal
+      other than the controller identity (omitted by user, so the projector's writes
+      do not become a second copy of the ledger).
+    - On a managed cluster the customer cannot set that policy. The guide names the
+      export to enable (on AKS `kube-audit`, not `kube-audit-admin`, which omits
+      reads; on GKE Data Access logs; on EKS the audit log type) and its cost.
+    - Where reads are not exported, the reconcile still records each change, and the
+      reader can log its own query (user, namespace, range) to the caller's side. The
+      guide says plainly which reads cannot be audited on that platform.
 
 12. **Standalone mode is unchanged.** It keeps its API server, its database and the
     authentication of ADR-0003.
 
-**Scale and cost.** The projection doubles the object count of the ledger (constraint
-4), and one object per event is already the dominant cost. That is acceptable only if
-it is measured: T-0466 includes a load test that reports objects, etcd size and
-projection lag at a stated event rate and retention window, and the projection is
-enabled by default only where the auditor role is installed (OD-5d). Batching
-writers, so one object holds many events, is the real fix and is a separate change.
+**Scale and cost.** The ledger is one object per event (constraint 4), and a
+one-to-one mirror would double it. Segments make the added object count depend on
+activity and window, not on event count: at most one segment per namespace per window
+that has events, plus size splits, against one ledger object per event. The ledger
+itself is unchanged, and batching its writers is the real fix and a separate change.
+T-0466 includes a load test that reports objects, etcd size, projection lag and the
+cost of a day-range read at a stated event rate and retention window.
 
 **Acceptance (extends TC-0413).** On a real cluster with certificate and token
 principals:
 
-- an auditor reads the batches in its namespace and not another's; a principal
+- an auditor reads the segments in its namespace and not another's; a principal
   without the role is refused; no shipped role reads a ConfigMap in the controller
-  namespace; no human creates, updates or deletes a batch (the admission policy
-  refuses it); no reader updates or creates anything while reading;
+  namespace; no human creates, updates or deletes a segment; no reader updates or
+  creates anything while reading;
 - after the projector catches up, the auditor's query over a range returns the same
   entries (count and IDs) as an administrator's read of the ledger for that range,
   and running the projector again creates nothing;
-- a batch that carries content is not projected and is reported; a copy altered
-  behind the projector's back is detected by the reconcile;
-- deleting a workspace namespace that holds batches completes, with no delete denied
-  because of audit, and the source ledger batches stay readable by an administrator
-  until retention removes them;
-- stopping the projector does not fail an append or deny an admission; readers
-  report the lag instead;
+- two projectors started together produce one chain; a segment deleted or altered
+  behind the projector's back, a sequence gap and a `previousDigest` mismatch are each
+  detected, and a deleted segment is re-created;
+- a batch that carries content is not projected and is reported; a batch in a
+  namespace the controller does not manage is reported;
+- deleting a workspace namespace that holds segments completes, with no delete denied
+  because of audit and no segment blocking termination, and the ledger batches stay
+  readable by an administrator until retention removes them;
+- retention removes batches of a Workspace with no TTL, of a deleted Workspace and of
+  `cluster` only according to the platform retention value, and never deletes a
+  segment that still holds an unexpired entry;
+- stopping the projector fails no append and denies no admission, and readers report
+  the lag;
 - the audit webhook does not write an entry for an `AuditBatch`; and the content
   rule's test passes for every writer.
 
@@ -264,14 +354,16 @@ principals:
 
 | ID | Question | Proposed default | Blocks |
 | --- | --- | --- | --- |
-| OD-5a | Read model `AuditBatch` (decision 3), an aggregated evidence API (option D), or `AuditBatch` as the primary store (option C)? | Read model: no new always-on server, native RBAC, writers and fail-closed audit unchanged. | T-0466 |
+| OD-5a | Read model `AuditBatch` (decision 3), an aggregated evidence API (option D), or `AuditBatch` as the primary store (option C)? | Read model of sealed segments: no new always-on server, native RBAC, writers and fail-closed audit unchanged. | T-0466 |
 | OD-5b | Who reads `evidence`? | `kognition-auditor` in its namespace and `kognition-platform-admin` cluster-wide. | T-0466 |
-| OD-5c | How does old evidence reach the auditor? | The projector backfills it by the same path as new evidence (decision 6). The auditor never reads ConfigMaps. | T-0466 |
-| OD-5d | Is the projection on by default? | On when the shipped auditor role is installed, because it doubles ledger objects and has no reader otherwise. | T-0466 |
+| OD-5c | How does old evidence reach the auditor? | The projector backfills it by the same path as new evidence (decision 3). The auditor never reads ConfigMaps. | T-0466 |
+| OD-5d | Is the projection on by default? | On when the shipped auditor role is installed, because it has no reader otherwise. | T-0466 |
 | OD-5e | Do current writers record content in `details`? | **Resolved by review (decision 8): no agent data; reviewer and system justification text is allowed, capped and documented.** Kept as a standing test. | — |
-| OD-5f | How much tamper evidence does the first release claim? | Admission immutability, digest and reconcile, and API server audit of non-writer changes (decision 9). No hash chain, and no built-in external export. | T-0466 |
-| OD-5g | Are user names in entries pseudonymized? | No: kept for the retention window, documented for data-protection review. | T-0466 |
-| OD-5h | What projection lag is acceptable? | Target under one minute; raise a condition and an alert past five. | T-0466 |
+| OD-5f | How much tamper evidence does the first release claim? | Admission immutability, the projector's hash chain with reconcile, and exported head digests (decision 9). No built-in signing or external sink; operators anchor the head. | T-0466 |
+| OD-5g | Are user names in entries pseudonymized? | No: kept for the retention window and documented for data-protection review. | T-0466 |
+| OD-5h | What segment window and projection lag are acceptable? | A five-minute window, so lag is under ten minutes; a condition and an alert past thirty. | T-0466 |
+| OD-5i | What retention applies to batches no Workspace governs? | A required chart value when the auditor role is installed; proposed 365 days, for the owners and data-protection reviewers to confirm. | T-0466 |
+| OD-5j | Which namespaces can be projected? | Those the controller manages. Others are reported, not silently skipped. | T-0466 |
 
 ## Consequences
 
@@ -279,21 +371,25 @@ principals:
   it reads that namespace's evidence, with `kubectl` or Kognition tools, and the
   integration with the person's identity provider is unchanged.
 - The write path, its atomicity and its fail-closed behavior are untouched, and a
-  team's evidence survives the deletion of its namespace until retention removes it,
-  readable by platform administrators. After a workspace is deleted its auditor can
-  no longer read it through that namespace; this is the intended separation.
-- The platform gains a CRD, its admission rule, a projector with a lag metric and a
-  reconcile, a read-only reader and an audit policy recipe. It does not gain a
-  server. The cost is a second copy of the ledger (constraint 4) and a bounded lag.
+  team's evidence survives the deletion of its namespace in the ledger until retention
+  removes it, readable by platform administrators. After a workspace is deleted its
+  auditor can no longer read it through that namespace; this is the intended
+  separation.
+- The platform gains a CRD, its admission rule, a projector with a chain, a lag
+  metric and a reconcile, a read-only reader and an audit recipe per platform. It does
+  not gain a server. The cost is a bounded lag, a compacted second copy of the ledger
+  and a leader-elected component that must be monitored.
 - Evidence read through `AuditBatch` is eventually consistent. Readers state the
   coverage time instead of presenting partial results as complete.
+- Retention now has an owner for every batch, which closes a gap that exists today.
 - `agentIdentity` carries user names. The `evidence` class is therefore
   auditor-only, and the guide says why.
-- Integrity is stronger than before in what it detects and no stronger against a
-  cluster administrator. Customers who need that add the external write-once export.
-- If the object count makes a CRD copy unsuitable, the fallback is option D, which
-  the extension server planned for US-0121 could host as virtual read-only
-  resources.
+- Integrity is stronger than before in what it detects, and no stronger against a
+  cluster administrator unless the chain head is anchored outside the cluster.
+- Reads cannot be audited on every managed platform, and the guide says which.
+- If the object count makes a CRD copy unsuitable even with segments, the fallback is
+  option D, which the extension server planned for US-0121 could host as virtual
+  read-only resources.
 
 ## Alternatives considered
 
@@ -307,23 +403,28 @@ principals:
 | F. A webhook or CEL authorizer that reads label selectors (KEP-4601) | Needs an authorization configuration on the API server, which managed services do not offer to customers, and moves policy out of RBAC. |
 | G. Read old evidence with the auditor's credentials (dual read) | Cannot work: the auditor is denied ConfigMaps (decision 1), so the legacy read returns `Forbidden`, and ignoring that error silently drops evidence. Granting ConfigMaps to make it work is option A. |
 | H. Write every batch to both a ConfigMap and an `AuditBatch` | Two creates are not one atomic append, so a failure between them leaves the stores different. A projection from the system of record is rebuildable and keeps the append atomic. |
-| I. A hash chain across batches | Needs a total order across concurrent writers (webhook replicas, gateways), so it serializes appends or adds a sequencer on the write-ahead path. Per-writer chains do not prove completeness. Revisit together with an external anchor. |
+| I. A hash chain built by the writers | Needs a total order across concurrent writers (webhook replicas, gateways), so it serializes appends or adds a sequencer on the write-ahead path. Per-writer chains do not prove completeness. The projector is a single sequencer off that path, which is why the chain is built there (decision 9). |
 | J. A finalizer that keeps workspace batches until retention ends | Blocks namespace deletion for the whole retention window, which operators will override by removing the finalizer, destroying the evidence anyway. |
-| K. Require an external write-once sink | Right for regulated customers, but mandates infrastructure outside the cluster for every install. Offered as an optional deployment control (decision 9). |
+| K. Sign the chain head, or require an external write-once sink, in v1 | Right for regulated customers, and CloudTrail signs its digests, but it needs key management or infrastructure outside the cluster for every install. The head is exported so operators can anchor or sign it. |
+| L. A one-to-one `AuditBatch` per ledger batch | Simple and idempotent, but one object per event doubles an object count that already stresses etcd and listing, and gives no unit to chain. Segments are the aggregation step comparable systems take. |
+| M. Restrict deletion of `AuditBatch` by admission | Protects a copy that is rebuildable from the ledger, and risks a namespace stuck in `Terminating` if the namespace controller's identity differs from the one the rule allows (it does between clusters). RBAC and the reconcile protect it instead. |
+| N. Pseudonymize `agentIdentity` at write time | Removes the main value of the record, who did what, and needs a mapping that is itself personal data. Retention is the control. |
 
 ## Out of scope
 
-Changing what the platform records; batching writers; evidence held in other
-ConfigMaps (model-call health, cost, runtime approval records), which are operational
-state and not auditor evidence and keep their admission protection; an auditor's
-write access to anything; an external write-once export; and retention policy
-beyond keeping the existing window.
+Changing what the platform records; batching the ledger's writers; evidence held in
+other ConfigMaps (model-call health, cost, runtime approval records), which are
+operational state and not auditor evidence and keep their admission protection; an
+auditor's write access to anything; signing the chain head and an external write-once
+export (supported by exposing the head); and the legal choice of a retention window.
 
 ## References
 
 - [KEP-4601: Authorize with selectors][kep-4601]
 - [Kubernetes: Admission controllers, NamespaceLifecycle][k8s-nslc]
 - [Kubernetes: Auditing][k8s-audit]
+- [Kubernetes: CustomResourceDefinition validation rules][k8s-cel]
+- [AWS CloudTrail: Log file integrity validation][cloudtrail]
 - [Kubernetes: Configure the aggregation layer][k8s-agg]
 - [Kubernetes: Set up an extension API server][k8s-ext]
 - [ADR-0003: API server authentication](0003-apiserver-authentication.md)
@@ -331,5 +432,7 @@ beyond keeping the existing window.
 [kep-4601]: https://www.kubernetes.dev/resources/keps/4601/
 [k8s-nslc]: https://kubernetes.io/docs/reference/access-authn-authz/admission-controllers/#namespacelifecycle
 [k8s-audit]: https://kubernetes.io/docs/tasks/debug/debug-cluster/audit/
+[k8s-cel]: https://kubernetes.io/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definitions/#validation-rules
+[cloudtrail]: https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-log-file-validation-intro.html
 [k8s-agg]: https://kubernetes.io/docs/tasks/extend-kubernetes/configure-aggregation-layer/
 [k8s-ext]: https://kubernetes.io/docs/tasks/extend-kubernetes/setup-extension-api-server/
