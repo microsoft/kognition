@@ -6,8 +6,22 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"testing"
+
+	"github.com/kognition-ai/kognition/cmd/kognitionctl/cmd"
 )
+
+// `kubectl kognition auth can-i` must behave exactly like `kognitionctl auth can-i`:
+// a denied check has already printed its answer, so the exit is silent (review of #65).
+func TestRunStaysSilentForADeniedAccessCheck(t *testing.T) {
+	var stderr bytes.Buffer
+	pluginCalls := 0
+	code := run(func() { pluginCalls++ }, func() error { return fmt.Errorf("denied: %w", cmd.ErrAccessDenied) }, &stderr)
+	if code != 1 || stderr.Len() != 0 || pluginCalls != 1 {
+		t.Fatalf("code = %d, stderr = %q, plugin calls = %d; want exit 1, no message and plugin mode set", code, stderr.String(), pluginCalls)
+	}
+}
 
 func TestRun(t *testing.T) {
 	var stderr bytes.Buffer

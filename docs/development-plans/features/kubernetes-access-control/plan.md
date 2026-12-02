@@ -49,20 +49,20 @@ authenticator produces; this plan uses neutral examples.
 | --- | --- |
 | The chart installs roles only for controllers, webhooks and gateways. No human-facing role exists. | [templates](../../../../deploy/helm/kognition/templates/) |
 | 55 CRDs, all in `kognition.dev`: 49 namespaced and 6 cluster-scoped (five classes and `KnowledgeBindingRecord`). 40 define a `status` subresource. | [CRDs](../../../../deploy/helm/kognition/crds/) |
-| `workflows` + verb `use` is authorized with the submitter's identity, but only for submissions marked as requiring acceptance (the protected path). Ordinary `WorkflowRun` creation is not checked for `use` (G7). | [webhook.go](../../../../internal/k8s/webhook/webhook.go), [workflow_run_submission.go](../../../../internal/k8s/webhook/workflow_run_submission.go) |
+| `workflows` + verb `use` is authorized with the submitter's identity for every `WorkflowRun` creation by an admission hook (T-0467). The protected path (submissions marked as requiring acceptance) additionally performs its own, stricter check on the exact Workflow revision. | [workflowrun_authorizer.go](../../../../internal/admission/workflowrun_authorizer.go), [webhook.go](../../../../internal/k8s/webhook/webhook.go), [workflow_run_submission.go](../../../../internal/k8s/webhook/workflow_run_submission.go) |
 | `agents` + verb `invoke` is authorized for the workflow executor's service account (the operator-bound executor identity of ADR-0029), not for the submitting person. The person's authority is the `use` check at submission; target invocation runs under the executor's authority. | [workflow_executor_target.go](../../../../internal/k8s/controller/workflow_executor_target.go) |
 | `runtimeapprovals/decision` with verbs `approve` or `reject`, and `runtimeapprovals/reconcile` with verb `reconcile`, are authorized by `TokenReview` + `SubjectAccessReview`. | [runtime_approval_decision.go](../../../../internal/k8s/webhook/runtime_approval_decision.go), [runtime_approval_reconciliation.go](../../../../internal/k8s/webhook/runtime_approval_reconciliation.go) |
 | `ApprovalDecision.spec.approver` must equal the requesting user; `spec` is immutable. | [approval_decision_validator.go](../../../../internal/admission/approval_decision_validator.go) |
-| An `AutonomyReview` decision requires `status.decidedBy` to equal the requesting user. | [autonomy_review_validator.go](../../../../internal/admission/autonomy_review_validator.go) |
-| CLI and Studio chat in Kubernetes mode reads the `Agent`, then creates an `AgentInstance` and polls it (`get`). It does not read Secrets or use `pods/portforward`. No shipped human role can `create` an `AgentInstance` (it is a `runtime` kind), and `invoke` is not checked for people on this path. The `pods`, `pods/portforward` and `secrets` helpers in `k8sclient.go` serve a runtime-direct variant that no active command or Studio route calls. | [agent_instance_invoke.go](../../../../cmd/kognitionctl/cmd/agent_instance_invoke.go), [chat.go](../../../../cmd/kognitionctl/cmd/chat.go), [k8sclient.go](../../../../cmd/kognitionctl/cmd/k8sclient.go) |
+| An `AutonomyReview` decision requires `status.decidedBy` to equal the requesting user. The review's expiry (`status.expiresAt`) and the TTL denial that follows it (`decidedBy: system/ttl`, reason `TTL expired`) are platform-owned: only the controller's own username, taken from `KOGNITION_CONTROLLER_NAMESPACE` and `KOGNITION_CONTROLLER_SERVICE_ACCOUNT`, may write them (T-0477). | [autonomy_review_validator.go](../../../../internal/admission/autonomy_review_validator.go) |
+| CLI and Studio chat in Kubernetes mode reads the `Agent`, then creates an `AgentInstance` and polls it (`get`). It does not read Secrets or use `pods/portforward`. Before T-0468 no shipped human role could `create` an `AgentInstance` (it is a `runtime` kind) and `invoke` was not checked for people on this path; now admission checks `invoke` and the opt-in `kognition-chat` role holds `create` and `get`. The `pods`, `pods/portforward` and `secrets` helpers in `k8sclient.go` serve a runtime-direct variant that no active command or Studio route calls. | [agent_instance_invoke.go](../../../../cmd/kognitionctl/cmd/agent_instance_invoke.go), [chat.go](../../../../cmd/kognitionctl/cmd/chat.go), [k8sclient.go](../../../../cmd/kognitionctl/cmd/k8sclient.go) |
 | An `AgentJob` is expanded by its reconciler without any check on who created it: `spec.agentSpec` is copied into a new `Agent` (authoring), and `spec.agentRef` is turned into an `AgentInstance` (invocation). `create` on `agentjobs` therefore carries authoring and invocation authority (G9). | [agent_job_reconciler.go](../../../../internal/controller/agent_job_reconciler.go) |
 | `SecretRef` with the `internal` backend carries the credential value in an object annotation, so reading the object reads the credential. | [secret_ref.go](../../../../internal/gateway/secret_ref.go) |
 | The Kubernetes-mode CLI resolves the caller with `SelfSubjectReview`. | [k8sclient.go](../../../../cmd/kognitionctl/cmd/k8sclient.go) |
 
-Two rows matter most. Interactive chat is not a least-privilege action today
-because no human role can create an `AgentInstance` and no check binds `invoke` to
-that creation (G1). And `SecretRef` must not be readable through broad read roles
-(section 5).
+Two rows matter most. Interactive chat was not a least-privilege action because no
+human role could create an `AgentInstance` and no check bound `invoke` to that creation
+(G1; closed for authority by T-0468, with namespace-wide visibility accepted). And
+`SecretRef` must not be readable through broad read roles (section 5).
 
 ## 4. Principles
 
@@ -146,12 +146,13 @@ means the kinds in section 5.
 | `kognition-builder` | RoleBinding | W on `config`; R, `create` and `delete` on `evaluationruns` |
 | `kognition-curator` | RoleBinding | W on `knowledge` |
 | `kognition-consumer` | RoleBinding | `create` on `workflowruns` and `agentjobs`; verb `use` on `workflows`; verb `invoke` on `agents` |
+| `kognition-chat` | RoleBinding | `create`, `get` on `agentinstances` (T-0468). Opt-in and separate from the consumer: every holder can read every chat result in the namespace |
 | `kognition-operator` | RoleBinding | everything in `kognition-run-viewer`; verb `reconcile` on `runtimeapprovals/reconcile` |
 | `kognition-approver` | RoleBinding | R on `runtimeapprovals`; R and `create` on `approvaldecisions`; verbs `approve`, `reject` on `runtimeapprovals/decision` |
 | `kognition-autonomy-reviewer` | RoleBinding | R on `autonomyreviews`, `trustprofiles`; `update`, `patch` on `autonomyreviews/status` |
 | `kognition-policy-admin` | RoleBinding | W on `governance` |
-| `kognition-grant-admin` | RoleBinding | W on `grant` and `credential` |
-| `kognition-access-admin` | RoleBinding | R on `roles`, `rolebindings`; W on `rolebindings`; verb `bind` on `clusterroles` limited by `resourceNames` to the namespace-bound `kognition-*` roles. **A privileged namespace-level delegator**: see the rules below |
+| `kognition-grant-admin` | RoleBinding | W on `grant` and `credential`; verb `grant` on `config`, `knowledge`, `memories`, `externalagents` and `agentroles` (T-0452) |
+| `kognition-access-admin` | RoleBinding | R on `roles`, `rolebindings`; W on `rolebindings`; verb `bind` on `clusterroles` limited by `resourceNames` to the namespace-bound `kognition-*` roles (not `kognition-class-viewer` or `kognition-platform-admin`). **A privileged namespace-level delegator**: see the rules below |
 | `kognition-auditor` | RoleBinding | R on every namespaced class except `data` and `credential` (`config`, `knowledge`, `submit`, `runtime`, `grant`, `governance`, `decision`, `platform`, `system`) |
 | `kognition-class-viewer` | **ClusterRoleBinding** | R on `class` |
 | `kognition-platform-admin` | **ClusterRoleBinding** | W on `class` and `platform`; R on `system` including `knowledgebindingrecords` |
@@ -173,10 +174,11 @@ Rules about the catalog:
 - Per-object scoping works for custom action verbs and subresources through
   `resourceNames` (for example `use` on one workflow). It does not work for
   top-level `create`, so creating a `WorkflowRun` is permitted namespace-wide.
-  Which workflow a run may start is restricted by the `use` check, and today that
-  check runs only for protected submissions (G7). Until every `WorkflowRun` creation
-  is authorized, a per-workflow `use` grant is not a boundary against a person who
-  can create an ordinary `WorkflowRun`.
+  Which workflow a run may start is restricted by the `use` check, which admission
+  now makes for every `WorkflowRun` creation (G7, T-0467), so a per-workflow `use`
+  grant is a real boundary. A subject that creates runs therefore needs `use` on the
+  Workflow as well as `create` on `workflowruns`; the shipped consumer role holds
+  both.
 - `kognition-access-admin` is a privileged delegator, not a low-risk role. Native
   RBAC lets a principal with `bind` on a ClusterRole grant it without holding its
   permissions, so an access-admin can bind any listed role, including
@@ -215,6 +217,7 @@ Rules about the catalog:
 | Knowledge engineer (Karim) | viewer, curator, class-viewer |
 | Business approver | approver, run-viewer |
 | Application user | consumer, run-viewer |
+| Agent chat user | chat, consumer, viewer |
 
 These are examples for documentation. They are not roles.
 
@@ -243,13 +246,14 @@ subjects:
 
 | Action | RBAC rule | Checked by |
 | --- | --- | --- |
-| Use a workflow | resource `workflows`, verb `use`, name = workflow | workflow submission admission, with the submitter's identity, for protected submissions only today (G7) |
-| Invoke an agent | resource `agents`, verb `invoke`, name = agent | workflow executor target authorization, for the executor identity only; not checked for a person creating an `AgentInstance` (G1). Required for `AgentJob` submission by admission (T-0470, G9) |
+| Use a workflow | resource `workflows`, verb `use`, name = workflow | admission, with the submitter's identity, for every `WorkflowRun` creation (T-0467); `spec.workflowRef` is immutable once the run has a snapshot, so the checked Workflow is the one executing; the protected path adds its own revision-exact check |
+| Invoke an agent | resource `agents`, verb `invoke`, name = agent | workflow executor target authorization, for the executor identity only. Required for `AgentJob` submission (T-0470, G9) and, for the person, when creating an `AgentInstance` (T-0468, G1) |
 | Author through a job | resource `agents`, verb `create`, for an inline `AgentJob.spec.agentSpec` | admission (T-0470, G9) |
 | Approve or reject a runtime approval | resource `runtimeapprovals/decision`, verbs `approve`, `reject`, name = approval | decision endpoint (`TokenReview` + `SubjectAccessReview`) |
 | Reconcile a runtime approval | resource `runtimeapprovals/reconcile`, verb `reconcile` | reconciliation endpoint |
 | Vote on a workflow approval gate | resource `approvaldecisions`, verb `create`; `spec.approver` = requesting user | admission |
 | Decide an autonomy review | resource `autonomyreviews/status`, verbs `update`, `patch`; `decidedBy` = requesting user | admission |
+| Delegate a grant | resource of the target (`tools`, `models`, `memoryclaims`, `externalagents`, `agentroles`, or the shared kind), verb `grant`, name = target; cluster-wide (no namespace) for a wildcard name or `to: "*"`; `AgentRole` needs it on every kind its rules name | admission, for `ToolGrant`, `ModelGrant`, `MemoryGrant`, `ExternalAgentGrant`, `CrossNamespaceGrant`, `AgentRole`, `AgentRoleBinding` (T-0452). `spec.from` must equal the grant's namespace. Not checked on delete |
 
 These verbs are not endpoints that Kubernetes creates for a CRD. A CRD supports
 only the `status` and `scale` subresources. The checks work because Kognition asks
@@ -257,9 +261,22 @@ the cluster a `SubjectAccessReview` about a name it defines. That is a valid use
 RBAC, but it means a bare `kubectl` user cannot "do" these verbs: a Kognition
 component must expose the operation and perform the check.
 
-The `invoke` verb in `kognition-consumer` is granted for the executor-targeted check
-and for `AgentJob` submission (T-0470); it does not by itself let a person chat with
-an Agent. Chat creates an `AgentInstance`, which no shipped human role can do (G1).
+The `invoke` verb in `kognition-consumer` is granted for the executor-targeted check,
+for `AgentJob` submission (T-0470) and for starting a conversation: admission checks
+`invoke` on the Agent for the person who creates an `AgentInstance` (T-0468). Creating
+and reading an instance is the separate, opt-in `kognition-chat` role, so a consumer
+alone cannot chat and a chat holder alone cannot reach an Agent it may not invoke.
+
+The decision and reconcile endpoints treat a `SubjectAccessReview` evaluation error as
+"authorization unavailable" and never as an allow, even when the review also says
+`allowed`. This matches the workflow-use and executor checks. It is a defensive contract:
+native RBAC never produces that combination. The in-tree RBAC authorizer (verified in
+v1.30.3) returns a nil error whether it allows or not, and a dangling role reference shows up
+only in the denial reason, so an unrelated missing role does not turn an authorized approval
+into a 503. An evaluation error is expected when another authorizer in the chain (for example
+a webhook authorizer on a managed platform) fails and none allows: the union authorizer then
+reports the aggregated error without a decision, and answering 503 is right because the failed
+authorizer might have decided. Failing closed on any evaluation error is the deliberate choice.
 
 The decision endpoint accepts bearer tokens through `TokenReview`. Client
 certificate or exec-plugin users who cannot present a bearer token are not covered
@@ -269,33 +286,33 @@ by that path; closing this is the purpose of the later aggregated action API.
 
 | Risk | Treatment |
 | --- | --- |
-| Builder grants itself access | Grants and `SecretRef` are only in `kognition-grant-admin`; the builder role excludes them. Constraining what a grant-admin may delegate is open (ADR-0031 OD-2). |
-| Self-approval: a person holds consumer and approver and approves their own run | RBAC cannot express this. Verify whether admission already compares submitter and approver; if not, add the check or require roles to be held by different people. Task in EPIC-0025. |
-| Confused deputy: a controller creates resources from a user-authored object (`Solution`, `MemoryClaim`, `KnowledgeBaseIndexSchedule`, `AgentAutoscaler`, workflow collaboration) | Classify each controller-mediated path. Bounded controller-owned provisioning that follows from an object the author may create is allowed (a builder's `MemoryClaim` makes the reconciler create a `MemoryVolume`, which no human role may create). A user-selected definition or delegated capability must not exceed what the author could select. Review every path against this rule. Task in EPIC-0025. |
+| Builder grants itself access | Grants and `SecretRef` are only in `kognition-grant-admin`; the builder role excludes them. Admission requires the `grant` verb on what a grant names (T-0452, OD-2 option C), so a role that can write grants still cannot delegate what it may not grant. |
+| Self-approval: a person holds consumer and approver and approves their own run | RBAC cannot express this. The workflow-executor approval records its initiator and the decision is refused when the decider is the initiator. Approvals raised by an agent runtime and `ApprovalDecision` gate votes record no durable submitter, so they stay a residual: bind the two roles to different subjects. See the [review record](./separation-of-duties-review.md). |
+| Confused deputy: a controller creates resources from a user-authored object (`Solution`, `MemoryClaim`, `KnowledgeBaseIndexSchedule`, `AgentAutoscaler`, workflow collaboration) | Classify each controller-mediated path. Bounded controller-owned provisioning that follows from an object the author may create is allowed (a builder's `MemoryClaim` makes the reconciler create a `MemoryVolume`, which no human role may create). A user-selected definition or delegated capability must not exceed what the author could select. Reviewed: one escalation found and fixed, `Solution` target execution (T-0469, admission now authorizes the requesting user); the rest are bounded or accepted by design. See the [review record](./separation-of-duties-review.md). |
 | Job submission launders authority: a consumer with `create` on `agentjobs` authors an Agent through `spec.agentSpec` or runs any Agent through `spec.agentRef` | Admission authorizes the requesting user with `invoke` on the named Agent and `create` on `agents` for an inline spec, fail closed; the controller's own service account, which creates jobs for Solutions, Workflows and Evaluations after their own checks, is the only exemption (T-0470, G9). |
 | Revocation of platform bindings: access-admin deletes a RoleBinding it could not create | Kubernetes does not restrict deletion by role reference. Documented and qualified as namespace-wide revocation authority; platform bindings are reconciled state; optional admission hardening in T-0471 (G10). |
 | Namespace-wide approval eligibility | `create` on `approvaldecisions` cannot name a gate. Eligibility is per namespace. Narrower eligibility is a separate feature. |
 | Wildcard growth | Roles list explicit resources. A new CRD is added to a role only through the catalog. |
 | Bulk delete | `deletecollection` is excluded from every shipped role. |
 | Secret read as privilege escalation | No shipped role grants `secrets`. Active chat paths do not read Secrets. `SecretRef` objects can carry credential values, so they are in the `credential` class (G8). |
-| Over-broad `bind` | `kognition-access-admin` limits `bind` with `resourceNames`; Kubernetes' own escalation checks still apply. Both limits are partial: `bind` lets the holder grant a listed role without holding it, `resourceNames` does not keep duties separate within the list, and a principal that already holds all of a role's permissions can bind it without `bind` (the subset case). Access-admin is a privileged delegator (section 6). |
-| Stale authority after revocation | Kubernetes evaluates RBAC per request. Group membership freshness depends on the operator's authentication integration and token lifetime and is documented, not guaranteed instant. |
+| Over-broad `bind` | `kognition-access-admin` limits `bind` with `resourceNames` to the namespace-bound roles. It cannot bind the cluster-bound roles: a RoleBinding to one still grants its namespaced rules (for example write access to `ExternalAgent` and `Workspace`), which would let a namespace administrator delegate platform-owned rights. Found by the real-API-server tests. Both limits are partial: `bind` lets the holder grant a listed role without holding it, `resourceNames` does not keep duties separate within the list, and a principal that already holds all of a role's permissions can bind it without `bind` (the subset case). Access-admin is a privileged delegator (section 6). |
+| Stale authority after revocation | Kubernetes evaluates every request against the RBAC bindings it has observed and keeps no decision cache, so a deleted binding stops authorizing once the API server's watch delivers the deletion: typically milliseconds on one API server (measured in envtest), not a strict next-request guarantee, and each API server in a highly available control plane observes it separately. The test asserts a bounded window and that the revocation stays. Group membership freshness depends on the operator's authentication integration and token lifetime and is documented, not guaranteed instant. |
 
 ## 9. Known gaps
 
 | ID | Gap | Treatment |
 | --- | --- | --- |
-| G1 | Chat creates an `AgentInstance` and polls it, and no shipped human role can create one. Granting `create` and `get` on `agentinstances` would not be least privilege: `invoke` is not checked for people on that path, and `get` exposes every caller's prompts and results in the namespace because RBAC cannot scope to the creator. | No chat role is shipped. Fix by checking `invoke` with the caller's identity on `AgentInstance` creation and scoping result visibility, or by the action API (FR-0416); both need separate approval. |
+| G1 | Chat creates an `AgentInstance` and polls it. `get` exposes every caller's prompts, outputs and tool-call details in the namespace because RBAC cannot scope a reader to the creator. | **Closed for authority, accepted for visibility (T-0468, OD-1 option C).** Admission requires `invoke` on the Agent for the requesting person on `AgentInstance` creation, and the separate opt-in `kognition-chat` role holds `create` and `get`. Per-person isolation needs namespace separation until option D (the action API, FR-0416) or E exists, which need separate approval. |
 | G2 | Approval decisions accept bearer tokens only. | Documented. Action API stack. |
-| G3 | Audit and trust evidence in ConfigMaps or an HTTP query API is not governed by CRD RBAC. | `kognition-auditor` covers CRD evidence only. Design later (OD-5). |
+| G3 | Audit and trust evidence in ConfigMaps or an HTTP query API is not governed by CRD RBAC. | `kognition-auditor` covers CRD evidence only. **Proposed fix:** [ADR-0033](../../../adr/0033-auditor-access-to-evidence.md) (an `AuditBatch` resource in an `evidence` class). |
 | G4 | No deny and no field-level RBAC. | Mitigated by classes, subresource actions and admission. |
-| G5 | Hosted Studio has no per-user identity design. | Design in the plan for FR-0417; implementation later. |
-| G6 | No command shows a person what they may do. | `kognitionctl` access check using `SelfSubjectRulesReview` (FR-0415). Advisory only. |
-| G7 | `use` on `workflows` is checked only for protected `WorkflowRun` submissions. An ordinary `WorkflowRun` create bypasses the per-workflow restriction. | Documented. A task in EPIC-0025 decides and implements authorizing every `WorkflowRun` creation with the submitter's identity. |
+| G5 | Hosted Studio has no per-user identity design. | **Proposed:** [ADR-0032](../../../adr/0032-hosted-studio-identity.md) (the person's own token, forwarded by a backend-for-frontend; no impersonation); implementation later. |
+| G6 | No command showed a person what they may do. | **Closed (T-0456).** `kognitionctl auth can-i` and `kognitionctl auth list` use `SelfSubjectAccessReview` and `SelfSubjectRulesReview` (FR-0415). Advisory only; the list cannot describe cluster-scoped kinds or authorizers that cannot enumerate. |
+| G7 | `use` on `workflows` was checked only for protected `WorkflowRun` submissions, so an ordinary `WorkflowRun` create bypassed the per-workflow restriction. | **Closed (T-0467).** Admission authorizes `use` on the named Workflow for every creation (and for updates that change the workflow, input or parameters), failing closed, with the controller service account exempt for Solution targets. |
 | G8 | `SecretRef` with the `internal` backend stores the credential in an annotation, so readers of the object read the credential. | `credential` class held only by grant-admin. Auditor and viewer cannot read it. Moving credential values out of the object is a follow-up that would allow broader reads. |
-| G9 | `create` on `agentjobs` lets the creator author an Agent (inline `spec.agentSpec`) and invoke any Agent in the namespace (`spec.agentRef`) with no caller-identity check, so the consumer role can bypass builder rights and scoped `invoke` grants. | Admission authorizes the requesting user: `invoke` on the named Agent, `create` on `agents` for an inline spec, failing closed, with the controller's own service account as the only exemption (T-0470). Prerequisite for shipping the consumer role's `agentjobs` permission. |
+| G9 | `create` on `agentjobs` lets the creator author an Agent (inline `spec.agentSpec`) and invoke any Agent in the namespace (`spec.agentRef`) with no caller-identity check, so the consumer role can bypass builder rights and scoped `invoke` grants. | **Closed (T-0470).** Admission authorizes the requesting user: `invoke` on the named Agent, `create` on `agents` for an inline spec, failing closed, with the controller's own service account as the only exemption. |
 | G10 | `kognition-access-admin` can delete any RoleBinding in its namespace, including bindings platform components rely on; Kubernetes' `bind` checks do not cover deletion. | Documented as namespace-wide revocation authority. Optional admission hardening in T-0471. |
-| G11 | `webhook.failurePolicy` defaults to `Fail` but the schema accepts `Ignore`. With `Ignore`, every authorization-in-admission check fails open while the webhook is unavailable. | Reject `Ignore` for the validating webhook, or require an explicit opt-out documented as unsupported for production (T-0472). Proposed in the ADR review section. |
+| G11 | `webhook.failurePolicy` defaulted to `Fail` but the schema accepted `Ignore`. With `Ignore`, every authorization-in-admission check failed open while the webhook was unavailable. | **Closed (T-0472).** The value schema accepts only `Fail` or `Ignore`, and rendering with `Ignore` is refused unless `webhook.allowFailOpen=true` is set, which is documented as unsupported for production. |
 
 ## 10. Qualification
 
@@ -306,8 +323,8 @@ must come from a real Kubernetes API server with RBAC enabled, not only fakes.
 | --- | --- |
 | Go unit | Every CRD is classified exactly once; classes match the CRD scope; roles generated from the catalog contain no wildcard, `deletecollection`, `secrets` or `*/status` outside the named exception; the catalog and chart output are in sync |
 | Helm | Rendered roles match the catalog; no bindings and no aggregation labels by default; a switch disables the roles; no role references a kind that is not installed |
-| Envtest | With RBAC enabled: for each role, bind a test principal and check allowed and denied requests for every kind and verb in the matrix, including cluster-scoped classes, `resourceNames` scoping of `use`, and the status exception |
-| Kind | Real users and service accounts: end-to-end negative tests (no grant, wrong namespace, wrong kind), `access-admin` cannot bind a role that adds permissions it does not hold, such as `cluster-admin` or a Secret-reading role, while binding a role whose permissions it already holds is permitted (the subset case), approval and autonomy-decision identity binding, revocation observed on the next request |
+| Envtest | With RBAC enabled: for each role, bind a test principal and check allowed and denied requests for every kind and verb in the matrix, including cluster-scoped classes, `resourceNames` scoping of `use`, and the status exception. The aggregated built-in roles (`admin`, `edit`, `view`) are empty in envtest because no controller-manager populates them, so escalation against them is verified in the kind tier |
+| Kind | Real users and service accounts: end-to-end negative tests (no grant, wrong namespace, wrong kind), `access-admin` cannot bind a role that adds permissions it does not hold, such as `cluster-admin` or a Secret-reading role, while binding a role whose permissions it already holds is permitted (the subset case), approval and autonomy-decision identity binding, revocation observed within the propagation window and staying revoked |
 | Traceability | Each requirement links to a story and test case; `tools/trace` renders the chain |
 
 For every test record: cluster version and authorizer configuration, principal
@@ -322,9 +339,9 @@ must also show that no work started.
 | --- | --- | --- |
 | 1 | This design, backlog, catalog and classification test, chart roles, envtest and kind verification, reader and operator documentation, the access-check command, hardening reviews | In scope (EPIC-0025) |
 | 2 | Aggregated action API for invoke, approvals and cancellation | Separate approval and security review required |
-| 3 | Hosted Studio per-user identity | After stack 1; design in this plan, implementation separately approved |
+| 3 | Hosted Studio per-user identity | Design proposed in ADR-0032; implementation separately approved |
 | 4 | Standalone-mode alignment | Separate follow-on |
-| 5 | Auditor access to non-CRD evidence | After OD-5 |
+| 5 | Auditor access to non-CRD evidence | Design proposed in ADR-0033; implementation after acceptance |
 
 Out of scope everywhere in this plan: identity-provider configuration, directory
 synchronization, provider-specific authorization models, and any change to Agent

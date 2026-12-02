@@ -1,0 +1,311 @@
+---
+title: Access control
+description: Grant people and automation access to Kognition resources with Kubernetes RBAC and the kognition-* ClusterRoles.
+---
+
+# Access control
+
+In Kubernetes mode Kognition does not run its own user directory or role
+engine. Its resources are Kubernetes custom resources, so Kubernetes RBAC
+decides who may read, change and run them. The chart ships a set of
+`kognition-*` ClusterRoles that express the common jobs. You bind them to the
+users, groups and service accounts that your cluster already authenticates.
+
+This page covers Kubernetes mode. Standalone mode has its own authentication
+and role model; see [Securing a Kognition deployment](../security.md).
+
+## Who is responsible for what
+
+| Concern | Owner |
+| --- | --- |
+| Authenticating people (identity provider, OIDC, client certificates) and mapping them to Kubernetes users and groups | The cluster operator |
+| Group membership, token lifetime and how quickly a revoked user loses access | The cluster operator and identity provider |
+| The roles, the verbs they use and the checks Kognition makes | Kognition |
+| Which subject is bound to which role in which namespace | The cluster operator, or a delegated `kognition-access-admin` |
+
+Kognition reads the user and groups that the API server reports. It works with
+any identity provider that the cluster is configured to use. Nothing on this
+page depends on a particular provider.
+
+## What the chart installs
+
+With `rbac.humanRoles.enabled` set to `true` (the default) in Kubernetes mode,
+the chart installs the ClusterRoles in the [role reference](#role-reference).
+They are inert by default. The chart creates no bindings and does not add the
+roles to the built-in `view`, `edit` or `admin` roles.
+
+To opt in, set `rbac.humanRoles.aggregateToBuiltIn` to `["view"]`, `["edit"]` or
+both. `view` joins `kognition-viewer` into the built-in `view`, and `edit` joins
+`kognition-builder` and `kognition-curator` into the built-in `edit` (and so
+`admin`, which includes `edit`). Everyone who already holds those built-in roles
+gains the access, so review who holds them first. The aggregated roles hold no
+`secrets`, no wildcards and none of the delegation or decision verbs, and
+`kognition-viewer` still cannot read `SecretRef` objects. `admin` is not a target
+of its own.
+
+```bash
+kubectl get clusterroles -l kognition.dev/access-role
+```
+
+The role names are fixed and cluster-wide. Install them from one release per
+cluster.
+
+Roles come in two kinds of binding:
+
+- Namespace-bound roles are bound with a `RoleBinding` in each workload
+  namespace. This is how you give a team access to its own namespaces only.
+- `kognition-class-viewer` and `kognition-platform-admin` are cluster-bound.
+  Bind them with a `ClusterRoleBinding`, because the kinds they cover
+  (`ModelClass`, `ToolClass` and the other classes) have no namespace.
+
+Roles are built from resource classes. Each Kognition kind belongs to exactly
+one class, and a role grants verbs on classes. A new kind cannot ship without a
+class, so it cannot be left out of the access model by accident.
+
+## Bind a role
+
+Subject names are whatever your cluster's authenticator produces. The group
+below is an example.
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ai-builders-team-a-dev
+  namespace: team-a-dev
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kognition-builder
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: ai-builders
+```
+
+Bind one role per job and combine them. RBAC is additive: a subject holds the
+union of every role bound to it.
+
+## Recommended bundles
+
+These combinations are examples. They are not roles.
+
+| Who | Roles |
+| --- | --- |
+| Agent developer | `kognition-viewer`, `kognition-class-viewer`, `kognition-builder`, `kognition-consumer`, `kognition-run-viewer` |
+| Platform engineer | `kognition-viewer`, `kognition-class-viewer`, `kognition-platform-admin`, `kognition-access-admin`, `kognition-operator` |
+| Governance officer | `kognition-viewer`, `kognition-policy-admin`, `kognition-grant-admin`, `kognition-autonomy-reviewer`, `kognition-auditor` |
+| On-call engineer | `kognition-viewer`, `kognition-run-viewer`, `kognition-operator`, `kognition-class-viewer` |
+| Knowledge engineer | `kognition-viewer`, `kognition-curator`, `kognition-class-viewer` |
+| Business approver | `kognition-approver`, `kognition-run-viewer` |
+| Application user | `kognition-consumer`, `kognition-run-viewer` |
+| Agent chat user | `kognition-chat`, `kognition-consumer`, `kognition-viewer` (see the chat limitation below) |
+
+Bind `kognition-consumer` and `kognition-approver` to different subjects when
+the person who starts a run must not approve it. See
+[Separation of duties](#separation-of-duties).
+
+## Custom actions
+
+Some actions are not create, read, update or delete. Kognition defines extra
+RBAC verbs for them and asks the cluster whether the caller holds the verb.
+
+| Action | RBAC rule | Checked |
+| --- | --- | --- |
+| Use a workflow | `workflows`, verb `use`, optionally by name | At admission, for every `WorkflowRun` creation |
+| Invoke an agent | `agents`, verb `invoke`, optionally by name | At admission for an `AgentJob` that names an agent, for a `Solution` target, for an `AgentInstance` (chat) when it is created or its spec changes, and when a service that a `Solution` targets is repointed or created again |
+| Author through a job | `agents`, verb `create` | At admission, for an `AgentJob` with an inline agent spec |
+| Approve or reject a runtime approval | `runtimeapprovals/decision`, verbs `approve` and `reject` | By the decision endpoint |
+| Reconcile a runtime approval | `runtimeapprovals/reconcile`, verb `reconcile` | By the reconciliation endpoint |
+| Decide an autonomy review | `autonomyreviews/status`, verbs `update` and `patch` | At admission, and the recorded decider must be the caller. The review's expiry and its TTL denial (`system/ttl`) are accepted from the controller alone |
+| Vote on a workflow approval gate | `approvaldecisions`, verb `create` | At admission, and the recorded approver must be the caller |
+| Delegate a grant | the target's resource (`tools`, `models`, `memoryclaims`, `externalagents`, `agentroles`, or the shared kind), verb `grant`, optionally by name | At admission, for every grant kind and for any update that delegates something new |
+
+Kubernetes does not create endpoints for custom verbs, so the rows differ in how
+you use them. Submissions (`WorkflowRun`, `AgentJob`, `Solution`, a chat `AgentInstance`), grants, autonomy
+review decisions and workflow approval votes are ordinary Kubernetes writes, so
+`kubectl` works and the Kognition validating webhook checks them at admission.
+Deciding or reconciling a runtime approval is different: the webhook refuses a
+direct status write, so it goes through the Kognition decision endpoint, which
+performs the check. The webhook authorizes the person who made the request with a
+`SubjectAccessReview`. The controller's own service account is exempt, as is the
+intent gateway for `Solution` targets, because they act after those checks.
+An autonomy review's expiry and its automatic denial when the deadline passes
+(`decidedBy: system/ttl`) are the platform's own record, so the webhook accepts them
+only from the controller's service account, not from a person or any other
+ServiceAccount. It knows that identity from the `KOGNITION_CONTROLLER_NAMESPACE` and
+`KOGNITION_CONTROLLER_SERVICE_ACCOUNT` settings that the chart puts on the webhook
+Deployment; if they are missing, no one may write them and reviews stop expiring.
+
+You can scope `use` and `invoke` to named objects with `resourceNames` in a
+custom role. Because RBAC is additive, test a scoped grant with a principal that
+holds only that custom role.
+
+To add your own role, write a `ClusterRole` or `Role` that uses the same
+resources and verbs. Roles you create are yours to maintain; the chart only
+manages the `kognition-*` roles.
+
+## Verify access
+
+Ask the cluster what you can do. These commands use your kubeconfig identity
+and the cluster's authorization, in Kubernetes mode only.
+
+```bash
+kognitionctl auth can-i create workflowruns -n team-a
+kognitionctl auth can-i use workflow/nightly-report -n team-a
+kognitionctl auth can-i approve runtimeapproval/ra-1 --subresource decision -n team-a
+kognitionctl auth list -n team-a
+```
+
+`can-i` prints `yes` or `no` and exits with status 1 for `no`. `list` shows what
+you may do in one namespace. It is advisory: it does not include the
+cluster-scoped classes, and some authorizers cannot list their rules. The API
+server and the Kognition admission checks decide every real request.
+
+An operator can check another user with Kubernetes itself.
+
+```bash
+kubectl auth can-i create workflowruns.kognition.dev -n team-a --as alice
+```
+
+When a request is refused, the interactive agent chat explains which access is
+missing instead of waiting for a result that cannot arrive.
+
+## Separation of duties
+
+RBAC grants are additive and cannot say "not your own run". Kognition adds the
+checks that it can.
+
+- A runtime approval raised by the workflow executor records the user who
+  started the run. That user cannot approve it. The decision endpoints refuse
+  the request with HTTP 403.
+- Approvals raised by an agent runtime and workflow gate votes record no
+  durable submitter. For these, bind the consumer and approver roles to
+  different subjects.
+- An `AgentJob` or a `Solution` cannot run something the requester could not run
+  directly. Admission authorizes the requester, including when someone repoints
+  an `AgentService` that a `Solution` targets, so a controller does not become a
+  path around RBAC.
+- A `WorkflowRun` needs `use` on the workflow named by the requester.
+
+## Limitations
+
+Read these before you depend on the roles.
+
+- **Chat shows every conversation in the namespace.** Chatting with an agent
+  creates an `AgentInstance` and reads its result. `kognition-chat` holds
+  `create` and `get` on `agentinstances`, and admission requires the person to
+  hold `invoke` on the agent they talk to, the same right that running an
+  `AgentJob` needs. RBAC cannot limit a reader to the instances they created, so
+  every holder of `kognition-chat`, `kognition-run-viewer` and
+  `kognition-auditor` can read the prompts, outputs and tool-call details of
+  every chat in that namespace. `kognition-chat` is a separate role, and is not
+  part of `kognition-consumer`, so that exposure is an explicit binding. Give
+  people who must not see each other's conversations their own namespaces. The
+  chat command also reads the agent, so bind `kognition-viewer` (or `get` on
+  `agents`) with it. Per-person isolation inside one namespace needs a later,
+  separately approved design.
+- **Visibility is per namespace.** RBAC cannot scope reads to the creator.
+  `kognition-run-viewer` shows every run and result in the namespace.
+  `kognition-data-reader` shows stored memory content. Bind them narrowly and
+  separate sensitive work into its own namespace.
+- **`kognition-access-admin` is a privileged delegator.** It can bind any
+  namespace-bound Kognition role, including to itself. It cannot bind the
+  cluster-bound roles. It can delete any `RoleBinding` in its namespace, not
+  only the ones it created, because Kubernetes does not restrict deletion by
+  role reference. Treat it as a namespace administrator for Kognition access.
+  To protect the bindings your platform relies on, label them
+  `kognition.dev/platform-binding=true` and set
+  `rbac.humanRoles.protectPlatformBindings.enabled=true` (Kubernetes 1.30 or
+  later, off by default). A `ValidatingAdmissionPolicy` then denies updating or
+  deleting a labeled `RoleBinding` unless the caller is in `allowedGroups` or is
+  `allowedUsers`; `system:masters` and the Kubernetes namespace and
+  garbage-collection controllers are always allowed. Add the identity that runs
+  your Helm or GitOps deployments, or it cannot update labeled bindings. Creating
+  a binding is never blocked, and unlabeled bindings keep the behavior above.
+- **The `credential` class.** `kognition-grant-admin` manages grants and
+  `SecretRef` objects. With the `internal` backend, a `SecretRef` carries the
+  credential value in its `kognition.dev/internal-secret-data` annotation, so
+  reading one discloses the credential itself. Other backends reveal only where
+  the credential is held. Treat `get`, `list` and `watch` on `secretrefs` as
+  access to the credential. No shipped role grants access to `secrets`.
+- **Grants are checked, with limits.** Admission asks whether you hold the
+  `grant` verb on what a grant names before it accepts a `ToolGrant`,
+  `ModelGrant`, `MemoryGrant`, `ExternalAgentGrant`, `AgentRole`,
+  `AgentRoleBinding` or `CrossNamespaceGrant`. Without it, any role that could
+  write a grant could delegate anything in its namespace. `kognition-grant-admin`
+  holds `grant` in its namespace on the authored definitions and knowledge
+  (`config` and `knowledge`), `Memory`, `ExternalAgent` and `AgentRole`. It does
+  not hold it on `SecretRef`, so it cannot create an `AgentRole` over one. A
+  `CrossNamespaceGrant` must live in the namespace named by `spec.from`. A
+  wildcard name or `to: "*"` needs `grant` cluster-wide, which no shipped role
+  holds; write a `ClusterRole` and bind it with a `ClusterRoleBinding` for the few
+  people who may do that. The rules of an `AgentRole` are agent runtime verbs, so
+  the check covers the kinds a rule names, not its verbs. Scope `grant` to named
+  objects with `resourceNames`. The check does not stop a trusted holder of
+  `grant` from granting to the wrong agent. The check runs on creation and on every
+  update that is not covered by the previous grant: a new recipient, a wider verb or
+  a different destination needs `grant` too, even when the target is unchanged. An
+  update that changes nothing or only narrows, and delete, are never reviewed. A wildcard `verbs` rule in your own
+  role would also hold `grant`, `use`, `invoke` and `approve`; list verbs.
+- **Admission must fail closed.** The submission checks run in a webhook, so
+  `webhook.failurePolicy` must be `Fail`, which is the default. The chart refuses
+  `Ignore` unless you also set `webhook.allowFailOpen` to `true`, which is not
+  supported for production.
+- **Decision endpoints accept bearer tokens.** Users that cannot present a
+  bearer token, such as client-certificate users, cannot call them.
+- **Approvals fail closed when authorization is unavailable.** If the cluster
+  reports an error evaluating the review (for example a webhook authorizer in your
+  chain is down and nothing else allows), the decision endpoints answer 503 rather than allowing. A dangling RoleBinding does not cause this with native RBAC: it only appears in the denial reason.
+- **Revocation takes time.** Kubernetes keeps no RBAC decision cache, but a deleted binding stops authorizing only once the API server's watch delivers the deletion (typically milliseconds on one API server, and each API server in a highly available control plane learns of it separately). Group
+  membership and token lifetime depend on your identity integration.
+
+## Role reference
+
+The tables in this section are generated from the same catalog that produces
+the chart's roles. Do not edit them by hand. Run `go run ./tools/access-catalog`
+to regenerate them.
+
+<!-- BEGIN GENERATED: access-catalog (go run ./tools/access-catalog) -->
+
+### Roles
+
+Access shows what each role grants. `read` is `get`, `list` and `watch`. `manage` is `read` plus `create`, `update`, `patch` and `delete`. Any other verb is listed by name. Names in backticks are resource classes or kinds; see [Resource classes](#resource-classes).
+
+| Role | Bind with | Purpose | Access |
+| --- | --- | --- | --- |
+| `kognition-viewer` | RoleBinding | Read definitions, knowledge, policy, grants and platform resources in a namespace. | `config`, `knowledge`, `governance`, `grant`, `platform`: read |
+| `kognition-run-viewer` | RoleBinding | Read runs, execution records and approval decisions, which can contain prompts and results. | `submit`, `runtime`, `decision`: read |
+| `kognition-data-reader` | RoleBinding | Read stored memory content. | `data`: read |
+| `kognition-builder` | RoleBinding | Create and change agent, workflow, prompt, model and tool definitions, and run evaluations. | `config`: manage; `EvaluationRun`: get, list, watch, create, delete |
+| `kognition-curator` | RoleBinding | Manage knowledge bases and their indexing. | `knowledge`: manage |
+| `kognition-consumer` | RoleBinding | Submit workflow runs and agent jobs and use authorized workflows and agents. | `WorkflowRun`, `AgentJob`: create; `Workflow`: use; `Agent`: invoke |
+| `kognition-chat` | RoleBinding | Chat with agents the caller may invoke. Holders can read every chat result in the namespace. | `AgentInstance`: create, get |
+| `kognition-operator` | RoleBinding | Inspect runs and reconcile runtime approvals. | `submit`, `runtime`, `decision`: read; `RuntimeApproval/reconcile`: reconcile |
+| `kognition-approver` | RoleBinding | Approve or reject runtime approvals and vote on workflow approval gates. | `RuntimeApproval`: read; `ApprovalDecision`: get, list, watch, create; `RuntimeApproval/decision`: approve, reject |
+| `kognition-autonomy-reviewer` | RoleBinding | Decide autonomy reviews. | `AutonomyReview`, `TrustProfile`: read; `AutonomyReview/status`: update, patch |
+| `kognition-policy-admin` | RoleBinding | Manage policy, quota, limit and trust configuration. | `governance`: manage |
+| `kognition-grant-admin` | RoleBinding | Manage grants, agent roles and secret references, and delegate the definitions they share. | `grant`, `credential`: manage; `config`, `knowledge`, `Memory`, `ExternalAgent`, `AgentRole`: grant |
+| `kognition-access-admin` | RoleBinding | Bind the Kognition roles to users, groups and service accounts in a namespace. | `rbac.authorization.k8s.io roles`, `rbac.authorization.k8s.io rolebindings`: read; `rbac.authorization.k8s.io rolebindings`: create, update, patch, delete; `rbac.authorization.k8s.io clusterroles`: bind (limited to 14 named resources) |
+| `kognition-auditor` | RoleBinding | Read all namespaced resources except stored memory content. | `config`, `knowledge`, `submit`, `runtime`, `grant`, `governance`, `decision`, `platform`, `system`: read |
+| `kognition-class-viewer` | ClusterRoleBinding | Read the cluster-scoped classes that definitions refer to. | `class`: read |
+| `kognition-platform-admin` | ClusterRoleBinding | Manage cluster-scoped classes and platform resources, and read internal controller state. | `class`, `platform`: manage; `system`: read |
+
+### Resource classes
+
+| Class | Meaning | Kinds |
+| --- | --- | --- |
+| `config` | Definitions that authors manage, such as agents, workflows, prompts, models and tools. | `Agent`, `AgentAutoscaler`, `AgentService`, `Evaluation`, `EvaluationDataset`, `IntentGateway`, `KnowledgeBaseClaim`, `MemoryClaim`, `Model`, `ModelAutoscaler`, `ModelInvocationProfile`, `Prompt`, `Solution`, `Tool`, `Workflow` |
+| `knowledge` | Curated knowledge bases and their indexing. | `KnowledgeBase`, `KnowledgeBaseIndexRun`, `KnowledgeBaseIndexSchedule` |
+| `submit` | Requests that start work. Creating one runs an agent or workflow. | `AgentJob`, `EvaluationRun`, `WorkflowRun` |
+| `runtime` | Execution records that controllers own, which can contain prompts and results. | `AgentInstance`, `Memory`, `MemoryVolume`, `ToolInvocationRun` |
+| `data` | Stored memory content. | `MemoryRecord` |
+| `grant` | Delegation of capability. A grant lets one workload use another resource. | `AgentRole`, `AgentRoleBinding`, `CrossNamespaceGrant`, `ExternalAgentGrant`, `MemoryGrant`, `ModelGrant`, `ToolGrant` |
+| `credential` | Credential bindings. With the `internal` backend a secret reference carries the credential value itself, so reading one discloses the credential; other backends reveal where it is held. | `SecretRef` |
+| `governance` | Policy, quota, limit and trust configuration that bounds what agents may do. | `AgentCommunicationPolicy`, `AgentPolicy`, `CognitiveAdmissionPolicy`, `CognitiveLimitRange`, `CognitiveQuota`, `TrustProfile` |
+| `decision` | Human decisions and their records, such as approvals and autonomy reviews. | `ApprovalDecision`, `AutonomyReview`, `RuntimeApproval` |
+| `platform` | Platform-owned resources in a namespace, such as workspaces and external agents. | `ExternalAgent`, `Workspace` |
+| `class` | Cluster-scoped classes that definitions refer to. | `AutonomyClass`, `KnowledgeBaseClass`, `MemoryClass`, `ModelClass`, `ToolClass` |
+| `system` | Internal controller state. No role grants humans write access to it. | `AgentIdentity`, `KnowledgeBindingRecord`, `RuntimeApprovalQuotaTicket`, `RuntimeApprovalTombstone`, `TrustProfileIndex` |
+
+<!-- END GENERATED: access-catalog -->

@@ -44,6 +44,7 @@ type Request struct {
 // UserInfo identifies the caller that originated the admission request.
 type UserInfo struct {
 	Username string
+	UID      string
 	Groups   []string
 	Extra    map[string][]string
 }
@@ -147,7 +148,7 @@ func ProductionHooksWithExecutionAuthority(st store.Store, policyEngine *opa.Eng
 			NewKnowledgeBaseIndexRunValidator(),
 			NewKnowledgeBaseIndexScheduleValidator(st),
 			NewApprovalDecisionValidator(),
-			NewAutonomyReviewValidator(),
+			NewAutonomyReviewValidator(controllerUsername),
 			NewIntentGatewayValidator(),
 			NewAgentIdentityValidator(controllerUsername),
 			NewExternalAgentValidator(),

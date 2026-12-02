@@ -55,6 +55,28 @@
           "properties": {
             "enabled": {
               "type": "boolean"
+            },
+            "aggregateToBuiltIn": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "type": "string", "enum": ["view", "edit"] }
+            },
+            "protectPlatformBindings": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "allowedGroups": {
+                  "type": "array",
+                  "items": { "type": "string", "minLength": 1 }
+                },
+                "allowedUsers": {
+                  "type": "array",
+                  "items": { "type": "string", "minLength": 1 }
+                }
+              },
+              "additionalProperties": false
             }
           },
           "additionalProperties": false
@@ -65,6 +87,13 @@
     "webhook": {
       "type": "object",
       "properties": {
+        "failurePolicy": {
+          "type": "string",
+          "enum": ["Fail", "Ignore"]
+        },
+        "allowFailOpen": {
+          "type": "boolean"
+        },
         "caBundle": {
           "type": "string",
           "maxLength": 131072,

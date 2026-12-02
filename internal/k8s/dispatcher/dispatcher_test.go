@@ -537,6 +537,38 @@ func TestPinnedAgentServiceExecutionSurvivesServiceRepin(t *testing.T) {
 	}
 }
 
+// The annotation is set by the controller, but an instance created before admission
+// refused it from people may carry one, and the pinned-revision path used to build
+// its destination from the annotation alone. The dispatcher therefore checks that
+// the routed service belongs to the instance's own Agent (review of #69).
+func TestPinnedAgentServiceExecutionRefusesAServiceOfAnotherAgent(t *testing.T) {
+	pinnedRevision := int64(1)
+	service := v1alpha1.AgentService{
+		ObjectMeta: v1alpha1.ObjectMeta{Name: "payroll-api", Namespace: "tenant-a"},
+		Spec:       v1alpha1.AgentServiceSpec{AgentRef: v1alpha1.LocalObjectReference{Name: "payroll"}},
+		Status:     v1alpha1.AgentServiceStatus{Phase: v1alpha1.PhaseReady, ReadyInstances: 1},
+	}
+	serviceData, _ := json.Marshal(service)
+	st := &stubStore{data: map[string][]byte{"AgentService/tenant-a/payroll-api": serviceData}}
+	dispatcher := NewK8sDispatcher(nil, st, zap.NewNop(), Config{})
+	routedTo := func(serviceName, agent string) *v1alpha1.AgentInstance {
+		return &v1alpha1.AgentInstance{
+			ObjectMeta: v1alpha1.ObjectMeta{Namespace: "tenant-a", Annotations: map[string]string{intctrl.AgentServiceExecutionAnnotation: serviceName}},
+			Spec:       v1alpha1.AgentInstanceSpec{AgentRef: v1alpha1.LocalObjectReference{Name: agent}, AgentRevision: &pinnedRevision},
+		}
+	}
+
+	if endpoint, routed, err := dispatcher.agentServiceEndpoint(context.Background(), routedTo("payroll-api", "researcher")); err == nil || !routed || endpoint != "" {
+		t.Fatalf("a service of another Agent was used: endpoint=%q routed=%t err=%v", endpoint, routed, err)
+	}
+	if endpoint, routed, err := dispatcher.agentServiceEndpoint(context.Background(), routedTo("ghost", "researcher")); err == nil || !routed || endpoint != "" {
+		t.Fatalf("a service that does not exist was used: endpoint=%q routed=%t err=%v", endpoint, routed, err)
+	}
+	if endpoint, routed, err := dispatcher.agentServiceEndpoint(context.Background(), routedTo("payroll-api", "payroll")); err != nil || !routed || endpoint == "" {
+		t.Fatalf("the service's own Agent is routed: endpoint=%q routed=%t err=%v", endpoint, routed, err)
+	}
+}
+
 func TestDispatchInvokesReadyRuntime(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := appsv1.AddToScheme(scheme); err != nil {

@@ -127,6 +127,45 @@ helm lint deploy/helm/kognition
 go test .\internal\accesscatalog .\tools\access-catalog
 go test .\internal\traceability -run 'HumanRole|RenderedHuman|AccessAdminBinds|CommittedHuman'
 
+# The same roles against a real kube-apiserver with RBAC enabled (envtest). The
+# suite renders the chart with helm, installs the roles, binds one authenticated
+# principal per role and checks the outcome of real requests. It needs helm and
+# the envtest binaries; it takes under a minute.
+$env:KUBEBUILDER_ASSETS = (setup-envtest use 1.30.x -p path)
+go test -tags integration -count=1 .\internal\k8s\accesscontrol
+
+# The same roles on a disposable kind cluster with two credential types (a client
+# certificate from the CSR API and a ServiceAccount token), through install, a
+# helm upgrade that aggregates into the built-in view and edit roles, an upgrade
+# back, and a helm uninstall (US-0120). The script creates and deletes its own
+# cluster with an isolated kubeconfig and never touches your current kubectl
+# context; it refuses any cluster whose context does not start with
+# kind-kog-access-. It needs kind, kubectl, helm, go and a running Docker, and
+# takes five to ten minutes. It keeps an evidence record (one log per phase and
+# summary.json) in artifacts/kubernetes-access-e2e/<run>. The nightly workflow
+# .github/workflows/access-e2e.yml runs it and uploads the same evidence; it also
+# runs on changes to the catalog, the role templates, the CRDs or the suite.
+.\make.ps1 e2e-kubernetes-access
+
+# The same run with the real chart and its admission webhook deployed (T-0475).
+# The script builds the kognition-k8s-controller image from the checkout (about
+# five minutes the first time), loads it into kind, provisions the webhook TLS and
+# runtime secrets itself, and installs the chart with the gateways, memory service
+# and PostgreSQL switched off. On top of the role checks it proves, with both
+# credential types, that the webhook refuses a forged ApprovalDecision approver or
+# AutonomyReview decider, authorizes runs, jobs, chat, grants, Solution targets
+# and recreated services, that only the controller's identity may write a review's
+# expiry and TTL denial, and that a
+# helm upgrade of the whole chart keeps operator bindings. Add -SkipImageBuild to
+# reuse an image you already built. It takes about fifteen minutes. The chart's
+# webhook is not ready while the node's kernel clock is unsynchronized, and a
+# Docker Desktop or WSL2 VM can toggle that, so a local run can wait several
+# minutes for the webhook (the tests retry through an outage; a refused request is
+# never admitted). A CI runner's clock is normally steady. The workflow
+# .github/workflows/access-e2e-chart.yml runs it nightly and on changes to the
+# admission code, the webhook, the chart and the suite.
+.\make.ps1 e2e-kubernetes-access-chart
+
 # Deployed Kubernetes memory gateway, raw-service authorization boundary,
 # revoked-grant provenance filtering, lifecycle/cascade audit, and denied
 # operation audit latency for get/list/search.

@@ -13,6 +13,9 @@ metadata:
   labels:
     {{- include "kognition.labels" . | nindent 4 }}
     kognition.dev/access-role: viewer
+    {{- if has "view" .Values.rbac.humanRoles.aggregateToBuiltIn }}
+    rbac.authorization.k8s.io/aggregate-to-view: "true"
+    {{- end }}
 rules:
   - apiGroups:
     - kognition.dev
@@ -105,6 +108,9 @@ metadata:
   labels:
     {{- include "kognition.labels" . | nindent 4 }}
     kognition.dev/access-role: builder
+    {{- if has "edit" .Values.rbac.humanRoles.aggregateToBuiltIn }}
+    rbac.authorization.k8s.io/aggregate-to-edit: "true"
+    {{- end }}
 rules:
   - apiGroups:
     - kognition.dev
@@ -150,6 +156,9 @@ metadata:
   labels:
     {{- include "kognition.labels" . | nindent 4 }}
     kognition.dev/access-role: curator
+    {{- if has "edit" .Values.rbac.humanRoles.aggregateToBuiltIn }}
+    rbac.authorization.k8s.io/aggregate-to-edit: "true"
+    {{- end }}
 rules:
   - apiGroups:
     - kognition.dev
@@ -193,6 +202,22 @@ rules:
     - workflows
     verbs:
     - use
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kognition-chat
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+    kognition.dev/access-role: chat
+rules:
+  - apiGroups:
+    - kognition.dev
+    resources:
+    - agentinstances
+    verbs:
+    - create
+    - get
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -321,6 +346,32 @@ rules:
   - apiGroups:
     - kognition.dev
     resources:
+    - agentautoscalers
+    - agentroles
+    - agents
+    - agentservices
+    - evaluationdatasets
+    - evaluations
+    - externalagents
+    - intentgateways
+    - knowledgebaseclaims
+    - knowledgebaseindexruns
+    - knowledgebaseindexschedules
+    - knowledgebases
+    - memories
+    - memoryclaims
+    - modelautoscalers
+    - modelinvocationprofiles
+    - models
+    - prompts
+    - solutions
+    - tools
+    - workflows
+    verbs:
+    - grant
+  - apiGroups:
+    - kognition.dev
+    resources:
     - agentrolebindings
     - agentroles
     - crossnamespacegrants
@@ -354,6 +405,7 @@ rules:
     - kognition-auditor
     - kognition-autonomy-reviewer
     - kognition-builder
+    - kognition-chat
     - kognition-consumer
     - kognition-curator
     - kognition-data-reader

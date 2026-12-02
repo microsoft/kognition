@@ -188,6 +188,10 @@ manifests and the exact installer executable needed for recovery. Do not commit 
 Configure a model in the workload namespace, then follow [First agent](first-agent.md).
 The installation verifies platform startup; it does not prove a model invocation.
 
+The chart installs `kognition-*` ClusterRoles for people and automation but binds
+none of them. Bind them to your users and groups before others use the platform;
+see [Access control](../concepts/access-control.md).
+
 The fresh command refuses existing or failed Helm release history. For upgrades,
 data migration or partial installations, use the
 [installation and recovery procedure](../features/knowledge-provider-execution/installation-recovery-contract.md).

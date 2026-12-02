@@ -41,3 +41,4 @@ spec:
           maxDelegationDepth: 1
           maxParallelTasks: 2
           maxTokens: 8192
+          maxContentBytes: 131072

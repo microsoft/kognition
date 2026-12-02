@@ -37,7 +37,7 @@ export default defineConfig({
             { label: 'First agent', slug: 'getting-started/first-agent' },
           ],
         },
-        { label: 'Concepts', items: [{ slug: 'concepts/resource-model' }] },
+        { label: 'Concepts', items: [{ slug: 'concepts/resource-model' }, { slug: 'concepts/access-control' }] },
         {
           label: 'Guides',
           items: [

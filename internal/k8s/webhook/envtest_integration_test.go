@@ -239,7 +239,7 @@ func registerWebhooks(ctx context.Context, kube kubernetes.Interface, baseURL st
 		Rule: admissionregv1.Rule{
 			APIGroups:   []string{"kognition.dev"},
 			APIVersions: []string{"v1alpha1"},
-			Resources:   []string{"agents", "trustprofiles", "runtimeapprovals", "runtimeapprovals/status", "workflowruns"},
+			Resources:   []string{"agents", "trustprofiles", "runtimeapprovals", "runtimeapprovals/status", "workflowruns", "autonomyreviews", "autonomyreviews/status"},
 			Scope:       &scopeAll,
 		},
 	}}

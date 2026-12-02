@@ -125,7 +125,7 @@ func (h *RuntimeApprovalDecisionHandler) ServeHTTP(response http.ResponseWriter,
 			Namespace: input.Namespace, Verb: verb, Group: "kognition.dev", Resource: "runtimeapprovals", Subresource: "decision", Name: input.Name,
 		},
 	}}, metav1.CreateOptions{})
-	if err != nil || accessReview == nil {
+	if err != nil || accessReview == nil || accessReview.Status.EvaluationError != "" {
 		http.Error(response, "authorization unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -140,6 +140,8 @@ func (h *RuntimeApprovalDecisionHandler) ServeHTTP(response http.ResponseWriter,
 	})
 	if err != nil {
 		switch {
+		case errors.Is(err, store.ErrSelfApproval):
+			http.Error(response, "forbidden", http.StatusForbidden)
 		case errors.Is(err, store.ErrNotFound):
 			http.Error(response, "RuntimeApproval not found", http.StatusNotFound)
 		case errors.Is(err, store.ErrConflict):

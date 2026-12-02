@@ -68,6 +68,54 @@ interaction: `allowedInteractions` and `AgentCommunicationPolicy` remain the onl
 authority, and a member can still decide not to delegate. Control characters are
 rejected, and descriptions are collapsed to one line before they enter a prompt.
 
+### Choose the content-size limit
+
+Every collaboration step must explicitly set `limits.maxContentBytes` to a
+positive integer. It is the user-defined UTF-8 byte limit for the resolved input,
+each member's plain-text result, and each `goal`, `context` or `result` field in a
+coordination payload. There is no default or fixed per-content ceiling.
+
+For example, `maxContentBytes: 131072` permits each content item up to 128 KiB.
+Choose an allowance appropriate for the requested deliverable and available
+resources. The controller includes the configured limit in member prompts and
+rejects oversized replies without silently truncating them. The team token budget
+is independent of the byte limit, and a model may still exceed the requested bound.
+
+The encoded coordination payload guard accounts for JSON escaping and the allowed
+operation count using the configured content limit; it does not impose a separate
+fixed 64 KiB ceiling. Backend limits still apply independently: the active ledger
+has a 900 KiB budget, Kubernetes ConfigMap data must fit within 1 MiB, and dispatch
+payloads and ExternalAgent transport limits remain bounded. A larger content
+allowance does not guarantee that many large results fit in one ledger. The budget
+applies to the whole ledger, including when the step finishes: the final result is
+stored in the task and again in the outcome, and the results of every branch or
+delegated task are kept. If the ledger would exceed the budget, the step ends as a
+`StateTooLarge` failure, even if every individual reply was within `maxContentBytes`.
+The result is not published and the content text is dropped from the persisted ledger,
+which keeps the outcome and the token accounting. Choose a limit well below the
+budget for the number of members and the size of the deliverable.
+
+**Upgrade:** existing collaboration Workflows and stored WorkflowRun snapshots
+without this field have no implicit legacy allowance. Finish active runs before
+upgrading, explicitly add the field to each Workflow, update the CRDs, and create
+new runs. Studio leaves this required field blank until the author chooses it.
+
+### Choose invalid-reply correction limits
+
+`limits.maxInvalidPayloadRetries` optionally allows a user-selected number of
+correction turns **per member task**. Omitted or zero retains immediate failure;
+the Supervisor sample explicitly selects `2`. Each correction is a new governed
+dispatch using the same goal, released child results and quoted validation
+diagnostic. It consumes the existing turn, message and token budgets and remains
+subject to the step timeout, content limit and dispatch authorization.
+
+JSON validation remains strict: code fences, XML tags, trailing data, unknown
+fields and invalid operation shapes are rejected, not stripped or executed.
+Only completed text or coordination replies rejected by content or coordination
+validation are eligible for correction. Execution failures, refusals, ambiguous
+sends, cancellation, external wire-response violations and engine-level
+authorization or strategy violations are not retried.
+
 ## Define a step
 
 ```yaml
@@ -98,6 +146,7 @@ steps:
         maxDelegationDepth: 1
         maxParallelTasks: 2
         maxTokens: 32768
+        maxContentBytes: 131072
 ```
 
 [samples/workflows/collaboration.yaml](../samples/workflows/collaboration.yaml)
@@ -120,16 +169,19 @@ contains runnable Parallel and Supervisor workflows and their member Agents.
   `limits.maxDelegations`.
 - Parallel needs 2 to 8 branches, each a distinct member. The synthesizer must not
   also be a branch.
-- Every limit is required: `maxTurns` (1-100), `maxMessages` (1-500),
+- The required limits are `maxTurns` (1-100), `maxMessages` (1-500),
   `maxDelegations` (1-100), `maxDelegationDepth` (1-5), `maxParallelTasks`
-  (1-8) and `maxTokens` (greater than zero).
+  (1-8), `maxTokens` and `maxContentBytes` (both greater than zero).
+- `maxInvalidPayloadRetries` is optional and must be non-negative; omitted or
+  zero disables correction turns.
 
 ## Token accounting
 
 Member runtimes report usage in the result artifact metadata under
 `kognition.dev/usage` as `{"totalTokens": n}`. The controller sums reported usage
 against `limits.maxTokens`, including the member call that accepts or rejects a
-handoff. If a member reports no usable count, the controller
+handoff and completed member calls whose replies are empty or invalid. If a member
+reports no usable count, the controller
 charges the whole remaining allowance rather than assuming zero, so an
 unmetered member cannot bypass the limit. Model gateway metering of the member
 Agent still applies independently.
@@ -163,6 +215,12 @@ authority. Each member has a **Kind** selector (Agent or External agent); an
 external member offers the ExternalAgents of the Workflow namespace, reports
 missing or duplicate references as problems and warns that prompt data leaves
 the platform.
+
+In the run trace, AgentJob status messages match the phase badges: running is
+blue, pending or waiting is yellow, successful completion is green and failure
+is red. Dispatch failure reasons remain red even if the AgentJob itself completed.
+The trace shows each task's correction count against its configured allowance;
+correction requests are yellow and include the quoted validation diagnostic.
 
 ## External agents
 
@@ -240,12 +298,24 @@ collaboration.
 ## Failure and outcomes
 
 Before the first dispatch, the controller fails the step if the resolved input
-is blank or exceeds 8 KiB.
+is blank or exceeds the step's configured `limits.maxContentBytes`.
 
 A step fails with a reason such as `MemberFailed`, `MemberRejected`,
 `MemberRequestedInput`, `InvalidPayload` or `NoResult`, or when it reaches a
 limit or its timeout. An optional Parallel branch may fail without failing the
 step. Completed turns stay recorded in the ledger.
+
+`NoResult` means the completed reply is blank or cannot supply an allowed terminal
+operation. A non-empty plain-text reply over the configured content limit fails with
+`InvalidPayload` and a message identifying the size limit. Both outcomes retain
+reported token usage; failure to use a reply does not mean the model call was free.
+Structured reply failures retain their validation detail, such as `trailing data`.
+When configured, invalid completed replies receive correction turns up to
+`maxInvalidPayloadRetries` per task. Exhaustion reports
+`InvalidPayloadRetriesExhausted` with the last validation error. Every rejected
+reply remains recorded in its dispatch reason and charged for its token usage.
+When a required Parallel branch fails, the remaining work is cancelled and the
+synthesizer is not started.
 
 ## Limits of the current design
 
