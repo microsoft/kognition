@@ -67,8 +67,60 @@ const state = {
 // ============================================================================
 // API helpers
 // ============================================================================
-function studioFetch(path, options) {
-  return StudioTutorial.isPractice() ? StudioTutorial.request(path, options) : fetch(path, options);
+// A hosted Studio (ADR-0032) keeps the person's token on the server; the browser holds
+// one session cookie. Changes carry a per-session CSRF token, and a session that has
+// ended shows a banner instead of navigating away, so unsaved work is not lost.
+const StudioHosted = {
+  enabled: false,
+  csrf: "",
+  async csrfToken() {
+    if (this.csrf) return this.csrf;
+    const response = await fetch("/auth/session", { headers: { Accept: "application/json" }, credentials: "same-origin" });
+    if (!response.ok) {
+      if (response.status === 401) this.sessionEnded();
+      throw new Error("sign in required");
+    }
+    this.csrf = (await response.json()).csrfToken || "";
+    return this.csrf;
+  },
+  async isSessionEnd(response) {
+    try {
+      const body = await response.clone().json();
+      return Boolean(body) && body.login === "/auth/login";
+    } catch (_) {
+      return false;
+    }
+  },
+  sessionEnded() {
+    this.csrf = "";
+    const banner = document.getElementById("session-ended");
+    if (!banner) return;
+    document.getElementById("session-signin").href = `/auth/login?return=${encodeURIComponent(window.location.pathname + window.location.search)}`;
+    banner.hidden = false;
+  },
+  sessionResumed() {
+    const banner = document.getElementById("session-ended");
+    if (banner && !banner.hidden) banner.hidden = true;
+  },
+  async signOut() {
+    await studioFetch("/auth/logout", { method: "POST" });
+    window.location.assign("/");
+  },
+};
+
+async function studioFetch(path, options) {
+  if (StudioTutorial.isPractice()) return StudioTutorial.request(path, options);
+  const method = ((options && options.method) || "GET").toUpperCase();
+  let init = options;
+  if (StudioHosted.enabled && method !== "GET" && method !== "HEAD") {
+    const headers = new Headers((options && options.headers) || {});
+    headers.set("X-Kognition-CSRF", await StudioHosted.csrfToken());
+    init = { ...options, headers };
+  }
+  const response = await fetch(path, init);
+  if (response.status === 401 && await StudioHosted.isSessionEnd(response)) StudioHosted.sessionEnded();
+  else if (StudioHosted.enabled) StudioHosted.sessionResumed();
+  return response;
 }
 
 function nsParam() {
@@ -324,7 +376,13 @@ async function boot() {
     const meta = await apiMeta();
     state.mode = meta.mode;
     state.namespace = meta.namespace || "";
-    document.getElementById("meta-mode").textContent = meta.mode;
+    document.getElementById("meta-mode").textContent = meta.hosted && meta.person ? `${meta.mode} · ${meta.person}` : meta.mode;
+    StudioHosted.enabled = meta.hosted === true;
+    if (StudioHosted.enabled) {
+      const signOut = document.getElementById("btn-signout");
+      signOut.hidden = false;
+      signOut.addEventListener("click", () => StudioHosted.signOut());
+    }
     await StudioTutorial.configure(meta);
     await StudioResources.load();
 

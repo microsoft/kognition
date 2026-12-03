@@ -502,6 +502,22 @@ func TestWithoutARefreshTokenTheSessionEndsWhenTheTokenDoes(t *testing.T) {
 	}
 }
 
+func TestATokenShorterThanTheRenewalMarginIsStillUsedUntilItEnds(t *testing.T) {
+	h := newHarness(t, func(_ *Config, idp *fakeidp.Server) {
+		idp.IDTokenTTL = 10 * time.Second
+		idp.NoRefreshToken = true
+	})
+	b := h.newBrowser()
+	b.login("")
+	if code, _ := b.whoami(); code != http.StatusOK {
+		t.Fatalf("a short-lived token with time left = %d, want it used", code)
+	}
+	h.clock.Advance(11 * time.Second)
+	if code, _ := b.whoami(); code != http.StatusUnauthorized {
+		t.Fatalf("the same token after it ended = %d, want 401", code)
+	}
+}
+
 func TestAccessTokenSourceSendsTheAccessToken(t *testing.T) {
 	h := newHarness(t, func(c *Config, _ *fakeidp.Server) { c.TokenSource = SourceAccessToken })
 	b := h.newBrowser()
@@ -663,6 +679,18 @@ func TestOnlyTheExternalHostIsServed(t *testing.T) {
 	resp, _ := b.do(http.MethodGet, h.srv.URL+"/auth/login", func(r *http.Request) { r.Host = "evil.example" })
 	if resp.StatusCode != http.StatusMisdirectedRequest {
 		t.Fatalf("a request for another host = %d, want 421 (DNS rebinding)", resp.StatusCode)
+	}
+}
+
+func TestHealthEndpointNeedsNeitherASessionNorTheExternalHost(t *testing.T) {
+	h := newHarness(t, nil)
+	b := h.newBrowser()
+	resp, body := b.do(http.MethodGet, h.srv.URL+"/auth/healthz", func(r *http.Request) { r.Host = "10.1.2.3:8080" })
+	if resp.StatusCode != http.StatusOK || strings.TrimSpace(body) != "ok" {
+		t.Fatalf("healthz = %d %q, want 200 ok for a kubelet probe", resp.StatusCode, body)
+	}
+	if resp, _ := b.do(http.MethodPost, h.srv.URL+"/auth/healthz", nil); resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("POST healthz = %d, want 405", resp.StatusCode)
 	}
 }
 

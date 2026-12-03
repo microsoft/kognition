@@ -36,6 +36,7 @@ const (
 	PathCallback = "/auth/callback"
 	PathLogout   = "/auth/logout"
 	PathSession  = "/auth/session"
+	PathHealth   = "/auth/healthz"
 
 	tokenTypeAccess = "urn:ietf:params:oauth:token-type:access_token"
 	tokenTypeID     = "urn:ietf:params:oauth:token-type:id_token"
@@ -157,6 +158,11 @@ func (m *Manager) forget(key string) {
 func (m *Manager) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		setSecurityHeaders(w, r)
+		// A kubelet probe addresses the pod, not the external host, and has no session.
+		if r.URL.Path == PathHealth {
+			m.requireMethod(w, r, http.MethodGet, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
+			return
+		}
 		if !strings.EqualFold(r.Host, m.external.Host) {
 			http.Error(w, "unknown host", http.StatusMisdirectedRequest)
 			return

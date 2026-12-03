@@ -1,0 +1,313 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+{{- /*
+Hosted Studio (ADR-0032): one Studio served to many people, each acting as
+themselves. Off by default (hostedStudio.enabled).
+
+What this renders, and what it deliberately does not:
+  * A Deployment, Service, optional Ingress and a NetworkPolicy.
+  * A ServiceAccount that holds NO authority. The chart creates no Role,
+    ClusterRole or binding for it, the values schema rejects any serviceAccount
+    or rbac key under hostedStudio, and automountServiceAccountToken is false so
+    no token is mounted. Studio refuses to start if one is.
+  * No kubeconfig and no credential of any kind: every Kubernetes request is made
+    with the signed-in person's own token.
+*/ -}}
+{{- if .Values.hostedStudio.enabled }}
+{{- $s := .Values.hostedStudio }}
+{{- if ne .Values.mode "kubernetes" }}
+{{- fail "hostedStudio needs mode=kubernetes: it acts as each person against the Kubernetes API" }}
+{{- end }}
+{{- if not (hasPrefix "https://" ($s.externalURL | default "")) }}
+{{- fail "hostedStudio.externalURL must be the https address people use to reach Studio, such as https://studio.example.com" }}
+{{- end }}
+{{- if not (hasPrefix "https://" ($s.oidc.issuer | default "")) }}
+{{- fail "hostedStudio.oidc.issuer must be an https OIDC issuer URL that the Kubernetes API server also trusts" }}
+{{- end }}
+{{- if not $s.oidc.clientID }}
+{{- fail "hostedStudio.oidc.clientID is required" }}
+{{- end }}
+{{- if and (eq $s.tokenSource "exchange") (not $s.exchange.audience) }}
+{{- fail "hostedStudio.exchange.audience is required when hostedStudio.tokenSource is exchange" }}
+{{- end }}
+{{- if gt (int $s.session.maxHours) 8 }}
+{{- fail "hostedStudio.session.maxHours can only be lowered from 8 (ADR-0032, OD-4b)" }}
+{{- end }}
+{{- if gt (int $s.session.idleMinutes) 30 }}
+{{- fail "hostedStudio.session.idleMinutes can only be lowered from 30 (ADR-0032, OD-4b)" }}
+{{- end }}
+{{- if or (lt (int $s.session.maxHours) 1) (lt (int $s.session.idleMinutes) 1) }}
+{{- fail "hostedStudio.session.maxHours and idleMinutes must be at least 1" }}
+{{- end }}
+{{- if and (gt (int $s.replicaCount) 1) (not $s.acknowledgeStickySessions) }}
+{{- fail "hostedStudio keeps sessions in memory, so more than one replica needs sticky routing in front of it: set hostedStudio.acknowledgeStickySessions=true once your ingress pins a person to one replica (ADR-0032, OD-4c)" }}
+{{- end }}
+{{- if and $s.ingress.enabled (not $s.ingress.tlsSecretName) }}
+{{- fail "hostedStudio.ingress.tlsSecretName is required: Studio carries sign-in cookies and is only served over TLS" }}
+{{- end }}
+{{- $name := printf "%s-studio" (include "kognition.fullname" . | trunc 56 | trimSuffix "-") }}
+{{- $host := trimPrefix "https://" ($s.externalURL | trimSuffix "/") }}
+{{- $port := int $s.service.port }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+    app.kubernetes.io/component: hosted-studio
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+    app.kubernetes.io/component: hosted-studio
+spec:
+  replicas: {{ $s.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "kognition.name" . }}
+      app.kubernetes.io/component: hosted-studio
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      # No part-of=kognition: other components admit that label as a control-plane
+      # peer, and Studio is not one.
+      labels:
+        helm.sh/chart: {{ include "kognition.chart" . }}
+        app.kubernetes.io/name: {{ include "kognition.name" . }}
+        app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+        app.kubernetes.io/managed-by: {{ .Release.Service }}
+        app.kubernetes.io/component: hosted-studio
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: studio
+          image: {{ include "kognition.image" (dict "global" .Values.global "image" $s.image "defaultTag" .Chart.AppVersion) }}
+          imagePullPolicy: {{ $s.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          args:
+            - studio
+            - --hosted
+            - --bind=0.0.0.0
+            - --port=8080
+            - --external-url={{ $s.externalURL }}
+            - --oidc-issuer={{ $s.oidc.issuer }}
+            - --oidc-client-id={{ $s.oidc.clientID }}
+            - --token-source={{ $s.tokenSource }}
+            - --session-max={{ int $s.session.maxHours }}h
+            - --session-idle={{ int $s.session.idleMinutes }}m
+            - --max-sessions={{ int $s.session.maxSessions }}
+            - --kube-ca-file=/etc/kognition/kube-ca/ca.crt
+            {{- with $s.kubeApiServer }}
+            - --kube-api-server={{ . }}
+            {{- end }}
+            {{- with $s.oidc.usernameClaim }}
+            - --oidc-username-claim={{ . }}
+            {{- end }}
+            {{- range $s.oidc.scopes }}
+            - --oidc-scope={{ . }}
+            {{- end }}
+            {{- if eq $s.tokenSource "exchange" }}
+            - --exchange-audience={{ $s.exchange.audience }}
+            {{- with $s.exchange.subjectToken }}
+            - --exchange-subject-token={{ . }}
+            {{- end }}
+            {{- with $s.exchange.endpoint }}
+            - --exchange-endpoint={{ . }}
+            {{- end }}
+            {{- end }}
+            {{- if $s.oidc.caSecret.name }}
+            - --oidc-ca-file=/etc/kognition/oidc-ca/{{ $s.oidc.caSecret.key }}
+            {{- end }}
+          {{- if $s.oidc.clientSecret.secretName }}
+          env:
+            - name: KOGNITION_STUDIO_OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $s.oidc.clientSecret.secretName | quote }}
+                  key: {{ $s.oidc.clientSecret.secretKey | quote }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /auth/healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /auth/healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          resources:
+            {{- toYaml $s.resources | nindent 12 }}
+          volumeMounts:
+            - name: kube-ca
+              mountPath: /etc/kognition/kube-ca
+              readOnly: true
+            {{- if $s.oidc.caSecret.name }}
+            - name: oidc-ca
+              mountPath: /etc/kognition/oidc-ca
+              readOnly: true
+            {{- end }}
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        # The cluster's public CA, published to every namespace. It is not a credential.
+        - name: kube-ca
+          configMap:
+            name: kube-root-ca.crt
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- if $s.oidc.caSecret.name }}
+        - name: oidc-ca
+          secret:
+            secretName: {{ $s.oidc.caSecret.name | quote }}
+            items:
+              - key: {{ $s.oidc.caSecret.key | quote }}
+                path: {{ $s.oidc.caSecret.key | quote }}
+        {{- end }}
+        - name: tmp
+          emptyDir: {}
+      {{- with $s.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $s.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $s.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+    app.kubernetes.io/component: hosted-studio
+spec:
+  type: {{ $s.service.type }}
+  {{- if gt (int $s.replicaCount) 1 }}
+  sessionAffinity: ClientIP
+  {{- end }}
+  ports:
+    - name: http
+      port: {{ $port }}
+      targetPort: http
+      protocol: TCP
+  selector:
+    app.kubernetes.io/component: hosted-studio
+    app.kubernetes.io/instance: {{ .Release.Name }}
+{{- if $s.ingress.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+    app.kubernetes.io/component: hosted-studio
+  {{- with $s.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with $s.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  tls:
+    - secretName: {{ $s.ingress.tlsSecretName | quote }}
+      hosts:
+        - {{ $host | quote }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $name }}
+                port:
+                  number: {{ $port }}
+{{- end }}
+{{- if $s.networkPolicy.enabled }}
+---
+# Studio's only inbound traffic is from the peers listed in hostedStudio.networkPolicy.ingressFrom
+# (the same namespace when empty), and it may reach DNS, the identity provider and
+# the Kubernetes API server, nothing else.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+    app.kubernetes.io/component: hosted-studio
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: hosted-studio
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        {{- if $s.networkPolicy.ingressFrom }}
+        {{- toYaml $s.networkPolicy.ingressFrom | nindent 8 }}
+        {{- else }}
+        - podSelector: {}
+        {{- end }}
+      ports:
+        - port: 8080
+          protocol: TCP
+    {{- include "kognition.kubeletProbeIngress" (dict "cidrs" .Values.networkPolicy.kubeletProbeIngressCIDRs "port" 8080) | nindent 4 }}
+  egress:
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - ports:
+        - port: 443
+          protocol: TCP
+    {{- with .Values.networkPolicy.kubernetesApiEgressCIDRs }}
+    - to:
+        {{- range . }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        - port: 443
+          protocol: TCP
+        - port: 6443
+          protocol: TCP
+    {{- end }}
+{{- end }}
+{{- end }}

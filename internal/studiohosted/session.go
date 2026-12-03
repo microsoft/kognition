@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"sync"
 	"time"
-
 )
 
 // ErrSessionEnded means the person's session is over: it expired, was logged out,
@@ -121,21 +120,19 @@ var (
 	errExchangeFailed = errors.New("the provider refused the token exchange")
 )
 
-// renewLocked gets a fresh bearer. A token still inside its lifetime is kept when the
-// provider offers no way to renew it.
+// renewLocked gets a fresh bearer. A token that is near its end but still valid is
+// kept when the provider issued no refresh token; one that has ended is not.
 func (s *Session) renewLocked(ctx context.Context, now time.Time) error {
 	m := s.manager
-	stillValid := s.bearer != "" && now.Before(s.bearerExpiry)
 
 	if s.subjectNeedsRefreshLocked(now) {
-		if s.refreshToken == "" {
-			if stillValid {
-				return nil
+		switch {
+		case s.refreshToken != "":
+			if err := s.refreshLocked(ctx, now); err != nil {
+				return err
 			}
+		case s.subjectEndedLocked(now):
 			return errNoRefresh
-		}
-		if err := s.refreshLocked(ctx, now); err != nil {
-			return err
 		}
 	}
 	switch m.cfg.TokenSource {
@@ -158,6 +155,16 @@ func (s *Session) renewLocked(ctx context.Context, now time.Time) error {
 		return errRefreshFailed
 	}
 	return nil
+}
+
+// subjectEndedLocked reports whether the token the bearer comes from has expired.
+func (s *Session) subjectEndedLocked(now time.Time) bool {
+	m := s.manager.cfg
+	idEnds := m.TokenSource == SourceIDToken || (m.TokenSource == SourceExchange && m.ExchangeSubjectToken == SourceIDToken)
+	if idEnds {
+		return !now.Before(s.idExpiry)
+	}
+	return !now.Before(s.accessExpiry)
 }
 
 // subjectNeedsRefreshLocked reports whether the provider-issued token the bearer is
