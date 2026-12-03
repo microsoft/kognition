@@ -52,7 +52,7 @@ for an isolated practice workspace with no backend or kubeconfig dependency.
 Press Ctrl+C to stop.`,
 	RunE: runStudio,
 	PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
-		if studioTutorial {
+		if studioTutorial || studioHosted {
 			return nil
 		}
 		return resolveMode(cmd)
@@ -67,9 +67,12 @@ func init() {
 	rootCmd.AddCommand(studioCmd)
 }
 
-func runStudio(_ *cobra.Command, _ []string) error {
+func runStudio(cmd *cobra.Command, _ []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	if studioHosted {
+		return runHostedStudio(ctx, cmd)
+	}
 	return runStudioServer(ctx, localUIServerOptions{})
 }
 

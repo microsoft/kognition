@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -93,5 +94,24 @@ func TestHostedDiscoveryIsSharedButAFailureIsNeverCached(t *testing.T) {
 	}
 	if _, _, err := hostedAvailableKognitionResources(context.Background(), now.Add(time.Hour)); err == nil {
 		t.Fatal("discovery with no credential of its own must fail")
+	}
+}
+
+func TestHostedStudioDoesNotMakeOutboundToolCallsOnThePersonsBehalf(t *testing.T) {
+	previous := hostedStudio
+	t.Cleanup(func() { hostedStudio = previous })
+	hostedStudio = true
+
+	mux := http.NewServeMux()
+	registerStudioInvokeAPI(mux)
+	for _, route := range []struct{ method, path string }{
+		{http.MethodPost, "/api/invoke/tool/search"},
+		{http.MethodGet, "/api/tools/search/schema"},
+	} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(route.method, route.path, strings.NewReader(`{}`)))
+		if rec.Code != http.StatusNotImplemented {
+			t.Fatalf("%s %s = %d, want 501 so the Studio pod never calls a tool endpoint itself", route.method, route.path, rec.Code)
+		}
 	}
 }
