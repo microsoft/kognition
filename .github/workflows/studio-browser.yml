@@ -1,0 +1,72 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+# Runs Studio's browser suites, which no other workflow ran: the authoring suite
+# (including the advisory-access tests, TC-0405) and the real-server tutorial suite.
+# The suites install their own static server or start `kognitionctl studio --tutorial`.
+name: Studio browser tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "cmd/kognitionctl/cmd/studio_assets/**"
+      - "cmd/kognitionctl/cmd/studio*.go"
+      - "internal/studiotutorial/**"
+      - "internal/accesscheck/**"
+      - "tools/recording/**"
+      - "playwright.studio.config.js"
+      - "playwright.tutorial.config.js"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/studio-browser.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "cmd/kognitionctl/cmd/studio_assets/**"
+      - "cmd/kognitionctl/cmd/studio*.go"
+      - "internal/studiotutorial/**"
+      - "internal/accesscheck/**"
+      - "tools/recording/**"
+      - "playwright.studio.config.js"
+      - "playwright.tutorial.config.js"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/studio-browser.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: studio-browser-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  studio:
+    name: Studio and tutorial in Chromium
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - name: Install the test dependencies
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Studio authoring suite (desktop and mobile)
+        run: npm run test:studio:browser -- --workers=2
+      - name: Studio tutorial suite
+        run: npm run test:studio:tutorial
+      - name: Keep the failure evidence
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: studio-browser-test-results
+          path: test-results
+          if-no-files-found: ignore

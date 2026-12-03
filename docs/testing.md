@@ -168,6 +168,17 @@ go test -tags integration -count=1 .\internal\k8s\accesscontrol
 # admission code, the webhook, the chart and the suite.
 .\make.ps1 e2e-kubernetes-access-chart
 
+# The standalone CLI's credential plugin (ADR-0034) with a real OpenID Connect
+# provider: a disposable Dex container, the real int128/kubelogin plugin (pinned) and
+# the OIDC verifier the standalone API server uses. It checks that a token from the
+# plugin is accepted for the right audience and refused for another, that a verified
+# email and an issuer-qualified subject become the expected usernames, and that a
+# failed sign-in fails the request. It needs docker and go, removes its container, and
+# takes about a minute. The tests skip unless the script provides the provider, and the
+# script fails a run that skipped. .github/workflows/standalone-oidc-e2e.yml runs it
+# on changes to the auth packages, the CLI's auth code or the script.
+.\e2e\standalone-oidc-e2e.ps1
+
 # Deployed Kubernetes memory gateway, raw-service authorization boundary,
 # revoked-grant provenance filtering, lifecycle/cascade audit, and denied
 # operation audit latency for get/list/search.

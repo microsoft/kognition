@@ -107,7 +107,7 @@ async function apiCreate(plural, body, ns) {
   });
   if (!r.ok) {
     const txt = await r.text();
-    throw new Error(safeErr(txt) || `create failed (${r.status})`);
+    throw statusError(r, safeErr(txt) || `create failed (${r.status})`);
   }
   return r.json();
 }
@@ -120,7 +120,7 @@ async function apiUpdate(plural, name, body, ns) {
   });
   if (!r.ok) {
     const txt = await r.text();
-    throw new Error(safeErr(txt) || `update failed (${r.status})`);
+    throw statusError(r, safeErr(txt) || `update failed (${r.status})`);
   }
   return r.json();
 }
@@ -131,9 +131,15 @@ async function apiDelete(plural, name, ns) {
   });
   if (!r.ok) {
     const txt = await r.text();
-    throw new Error(safeErr(txt) || `delete failed (${r.status})`);
+    throw statusError(r, safeErr(txt) || `delete failed (${r.status})`);
   }
   return r.json();
+}
+// Keeps the HTTP status so callers can tell a refusal (403) from a fault.
+function statusError(response, message) {
+  const error = new Error(message);
+  error.status = response.status;
+  return error;
 }
 async function apiInvokeAgent(name, body, ns) {
   const q = ns ? `?namespace=${encodeURIComponent(ns)}` : nsParam();
@@ -886,6 +892,8 @@ function discardDraft() {
 // Editor shell
 // ============================================================================
 function renderEditor() {
+  // After this render has set the buttons, mark the ones the caller cannot use.
+  queueMicrotask(syncAccessAdvice);
   const titleEl = document.getElementById("editor-title");
   const kindPill = document.getElementById("editor-kind-pill");
   const btnDeploy = document.getElementById("btn-deploy");
@@ -1201,6 +1209,7 @@ function markDirty() {
     if (state.existsInCluster) titleEl.textContent += "  *";
   }
   refreshWorkflowAssistant();
+  syncAccessAdvice();
 }
 
 function switchView(view) {
@@ -1258,6 +1267,36 @@ function teamBlocked(draft) {
   return hasWorkflowTeam(draft) && state.mode !== "kubernetes";
 }
 
+// A rename or namespace change against a cluster object creates a new resource:
+// Kubernetes names are immutable, so the old UID cannot be PUT to the new name.
+function deployWouldUpdate(plural, ns, name) {
+  if (!state.existsInCluster) return false;
+  if (!state.draftKey) return true;
+  const [origPlural, origNs, origName] = state.draftKey.split("/");
+  return origPlural === plural && origNs === ns && origName === name;
+}
+
+function draftPlural(draft) {
+  return KIND_PLURAL[draft.kind.toLowerCase()] || (draft.kind.toLowerCase() + "s");
+}
+
+// Advisory access: asks the server what the caller may do and marks controls they
+// cannot use. Every action is still authorized server-side.
+function syncAccessAdvice() {
+  const note = document.getElementById("access-note");
+  if (!note) return;
+  const draft = state.draft;
+  const namespaced = draft ? StudioResources.namespaced(draft.kind) : false;
+  const namespace = draft ? (namespaced ? draft.metadata?.namespace || "default" : state.namespace || "") : "";
+  const kind = draft ? draft.kind : "";
+  const deployVerb = draft && deployWouldUpdate(draftPlural(draft), namespaced ? namespace : "", draft.metadata?.name) ? "update" : "create";
+  const deployButton = document.getElementById("btn-deploy");
+  StudioAccess.apply([
+    { button: deployButton, label: deployButton.textContent.trim() || "Deploy", kind, verb: deployVerb, namespace, namespaced },
+    { button: document.getElementById("btn-delete"), label: "Delete", kind: state.existsInCluster ? kind : "", verb: "delete", namespace, namespaced },
+  ], note);
+}
+
 async function deploy() {
   const draft = state.draft;
   if (!draft || deployingDrafts.has(draft)) return;
@@ -1287,13 +1326,7 @@ async function deploy() {
   // object means we're creating a new resource — Kubernetes names are
   // immutable, so we cannot PUT to the new name with the old UID. Detect this
   // by comparing the current body against the key the draft was loaded under.
-  let treatAsUpdate = state.existsInCluster;
-  if (treatAsUpdate && state.draftKey) {
-    const [origPlural, origNs, origName] = state.draftKey.split("/");
-    if (origPlural !== plural || origNs !== ns || origName !== body.metadata.name) {
-      treatAsUpdate = false;
-    }
-  }
+  const treatAsUpdate = deployWouldUpdate(plural, ns, body.metadata.name);
   if (!treatAsUpdate && body.metadata) {
     // Drop server-managed fields so the apiserver doesn't reject the create.
     delete body.metadata.uid;
@@ -1342,10 +1375,12 @@ async function deploy() {
     await refreshOne(plural);
     refreshSidebarActive();
   } catch (e) {
+    if (e.status === 403) StudioAccess.invalidate();
     if (state.draft === draft) setStatus(`deploy failed: ${e.message}`, "error");
   } finally {
     deployingDrafts.delete(draft);
     if (state.draft === draft) document.getElementById("btn-deploy").disabled = !StudioResources.editable() || teamBlocked(draft);
+    syncAccessAdvice();
   }
 }
 
@@ -1365,6 +1400,7 @@ async function deleteResource() {
     await refreshOne(plural);
     renderEditor();
   } catch (e) {
+    if (e.status === 403) StudioAccess.invalidate();
     setStatus(`delete failed: ${e.message}`, "error");
   }
 }
@@ -6486,6 +6522,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
   document.getElementById("btn-deploy").addEventListener("click", deploy);
   document.getElementById("btn-delete").addEventListener("click", deleteResource);
+  StudioAccess.configure({
+    enabled: () => state.mode === "kubernetes" && !StudioTutorial.isPractice(),
+    onChange: syncAccessAdvice,
+    onBlocked: (message) => setStatus(message, "error"),
+  });
+  StudioAccess.guard(document.querySelector(".editor-bar-actions"));
   document.getElementById("btn-discard").addEventListener("click", discardDraft);
   document.getElementById("btn-apply-yaml").addEventListener("click", applyYAML);
   document.getElementById("inspector-close").addEventListener("click", closeInspector);

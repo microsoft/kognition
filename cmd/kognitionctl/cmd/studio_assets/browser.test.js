@@ -17,13 +17,21 @@ async function openResource(page, plural, name) {
   await list.getByText(name, { exact: true }).click();
 }
 
-async function authoringAPI(page, { mode = "standalone", namespace = "default", records = [], tutorial = null } = {}) {
+async function authoringAPI(page, { mode = "standalone", namespace = "default", records = [], tutorial = null, access = null, failWrites = null } = {}) {
   const mutations = [];
   const dismissals = [];
+  const accessRequests = [];
   const stored = new Map(records.map(record => [record.metadata.name, record]));
   await page.route("**/api/**", async route => {
     const request = route.request();
     const url = new URL(request.url());
+    if (url.pathname === "/api/access") {
+      accessRequests.push(url.searchParams.get("namespace"));
+      return access ? route.fulfill({ json: access(url.searchParams.get("namespace")) }) : route.fulfill({ status: 404, json: { error: "not found" } });
+    }
+    if (failWrites && url.pathname.startsWith("/api/resources/") && ["POST", "PUT", "DELETE"].includes(request.method())) {
+      return route.fulfill({ status: failWrites, json: { error: `create: agents.kognition.dev is forbidden: User "viewer" cannot ${request.method()}` } });
+    }
     if (url.pathname === "/api/meta") {
       return route.fulfill({ json: { mode, namespace, ...(tutorial ? { tutorialAvailable: true, tutorialDismissed: tutorial.dismissed === true } : {}) } });
     }
@@ -58,6 +66,8 @@ async function authoringAPI(page, { mode = "standalone", namespace = "default", 
   });
   await page.goto("/");
   await expect(page.locator("#status")).toHaveText("ready");
+  // Non-enumerable, so assertions like expect(mutations).toEqual([]) keep meaning "nothing was sent".
+  Object.defineProperty(mutations, "accessRequests", { value: accessRequests });
   return tutorial ? Object.assign(mutations, { dismissals }) : mutations;
 }
 
@@ -2046,4 +2056,154 @@ test("selected WorkflowRun approval prompt remains stable while polling", async 
   await expect(prompt).toHaveAttribute("data-stability-marker", "original");
   await expect(reason).toHaveValue("viewer review in progress");
   await expect(reason).toBeFocused();
+});
+
+// TC-0405: Studio disables the controls the cluster says the caller cannot use,
+// says why in a way keyboards and screen readers reach, and never trusts itself:
+// controls left enabled can still be refused, and the server decides every request.
+test.describe("advisory access (TC-0405)", () => {
+  const plannerIn = namespace => ({ apiVersion: "kognition.dev/v1alpha1", kind: "Agent", metadata: { name: "planner", namespace }, spec: {} });
+  const verdicts = (create, update, remove) => ({ create, update, delete: remove });
+  const advice = (namespace, kinds) => ({ available: true, namespace, kinds });
+  const writesOf = page => {
+    const writes = [];
+    page.on("request", request => {
+      if (request.url().includes("/api/resources/") && request.method() !== "GET") writes.push(`${request.method()} ${new URL(request.url()).pathname}`);
+    });
+    return writes;
+  };
+  const deployButton = page => page.locator("#btn-deploy");
+  const deleteButton = page => page.locator("#btn-delete");
+  const note = page => page.locator("#access-note");
+
+  test("a viewer's Deploy and Delete are disabled with an explanation that keyboards and screen readers reach", async ({ page }) => {
+    const writes = writesOf(page);
+    await authoringAPI(page, { mode: "kubernetes", namespace: "team-a", records: [plannerIn("team-a")],
+      access: ns => advice(ns, { Agent: verdicts("denied", "denied", "denied") }) });
+    await openResource(page, "agents", "planner");
+
+    await expect(deployButton(page)).toHaveAttribute("aria-disabled", "true");
+    await expect(deleteButton(page)).toHaveAttribute("aria-disabled", "true");
+    await expect(note(page)).toBeVisible();
+    await expect(note(page)).toContainText("Deploy is unavailable: your Kubernetes identity may not update Agent resources in namespace team-a");
+    await expect(note(page)).toContainText("Delete is unavailable: your Kubernetes identity may not delete Agent resources in namespace team-a");
+    await expect(note(page)).toContainText("advice only; the server still decides every request");
+    await expect(deployButton(page)).toHaveAccessibleDescription(/may not update Agent resources/);
+    await expect(deleteButton(page)).toHaveAccessibleDescription(/may not delete Agent resources/);
+
+    // Keyboard: the disabled controls are still in the tab order, and activating one does nothing but say why.
+    await deleteButton(page).focus();
+    await expect(deleteButton(page)).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(deployButton(page)).toBeFocused();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
+    await expect(page.locator("#status")).toContainText("Deploy is unavailable");
+    await deleteButton(page).click({ force: true });
+    await expect(page.locator("#status")).toContainText("Delete is unavailable");
+    expect(writes).toEqual([]);
+  });
+
+  test("each control follows its own verdict: an editor who cannot delete can still deploy", async ({ page }) => {
+    const writes = writesOf(page);
+    const mutations = await authoringAPI(page, { mode: "kubernetes", namespace: "team-a", records: [plannerIn("team-a")],
+      access: ns => advice(ns, { Agent: verdicts("allowed", "allowed", "denied") }) });
+    await openResource(page, "agents", "planner");
+
+    await expect(deleteButton(page)).toHaveAttribute("aria-disabled", "true");
+    await expect(deployButton(page)).not.toHaveAttribute("aria-disabled", "true");
+    await expect(deployButton(page)).toBeEnabled();
+    await expect(note(page)).toContainText("Delete is unavailable");
+    await expect(note(page)).not.toContainText("Deploy is unavailable");
+
+    await deployButton(page).click();
+    await expect.poll(() => mutations.length).toBe(1);
+    expect(writes).toEqual(["PUT /api/resources/agents/planner"]);
+  });
+
+  for (const [verdict, disabled] of [["allowed", false], ["unknown", false], ["denied", true]]) {
+    test(`a ${verdict} Deploy is ${disabled ? "disabled" : "left enabled"} (the controls match the review)`, async ({ page }) => {
+      const requests = await authoringAPI(page, { mode: "kubernetes", namespace: "team-a", records: [plannerIn("team-a")],
+        access: ns => advice(ns, { Agent: verdicts(verdict, verdict, verdict) }) });
+      await openResource(page, "agents", "planner");
+      if (disabled) {
+        await expect(deployButton(page)).toHaveAttribute("aria-disabled", "true");
+        await expect(note(page)).toBeVisible();
+      } else {
+        await expect.poll(() => requests.accessRequests.length).toBeGreaterThan(0);
+        await page.waitForTimeout(300);
+        await expect(deployButton(page)).toBeEnabled();
+        await expect(deployButton(page)).not.toHaveAttribute("aria-disabled", "true");
+        await expect(note(page)).toBeHidden();
+      }
+    });
+  }
+
+  test("without usable advice nothing is disabled: unavailable, unreachable, malformed and standalone", async ({ page, browser, baseURL }) => {
+    const cases = [
+      { name: "unavailable", options: { mode: "kubernetes", access: () => ({ available: false, reason: "no cluster" }) }, requests: 1 },
+      { name: "endpoint missing", options: { mode: "kubernetes" }, requests: 1 },
+      { name: "malformed", options: { mode: "kubernetes", access: () => ({ available: true, kinds: null }) }, requests: 1 },
+      { name: "standalone", options: { mode: "standalone", access: () => advice("default", { Agent: verdicts("denied", "denied", "denied") }) }, requests: 0 },
+    ];
+    for (const item of cases) {
+      const context = await browser.newContext({ baseURL, viewport: page.viewportSize() });
+      const fresh = await context.newPage();
+      const mutations = await authoringAPI(fresh, { namespace: "team-a", records: [plannerIn("team-a")], ...item.options });
+      await openResource(fresh, "agents", "planner");
+      await expect(deployButton(fresh)).toBeEnabled();
+      await expect(deleteButton(fresh)).toBeEnabled();
+      await expect(deployButton(fresh)).not.toHaveAttribute("aria-disabled", "true");
+      await expect(note(fresh)).toBeHidden();
+      await deployButton(fresh).click();
+      await expect.poll(() => mutations.length, { message: item.name }).toBe(1);
+      expect(mutations.accessRequests.length > 0, item.name).toBe(item.requests > 0);
+      await context.close();
+    }
+  });
+
+  test("a new draft is judged as a create in the namespace it will be created in", async ({ page }) => {
+    const mutations = await authoringAPI(page, { mode: "kubernetes", namespace: "team-a",
+      access: ns => advice(ns, { Agent: verdicts(ns === "team-a" ? "allowed" : "denied", "denied", "denied") }) });
+    await page.locator("#btn-create").click();
+    await page.locator("#btn-new-agent").click();
+    await expect(deployButton(page)).not.toHaveAttribute("aria-disabled", "true");
+
+    await builderField(page, "Namespace").fill("team-b");
+    await expect(deployButton(page)).toHaveAttribute("aria-disabled", "true");
+    await expect(note(page)).toContainText("may not create Agent resources in namespace team-b");
+    expect(mutations.accessRequests).toEqual(expect.arrayContaining(["team-a", "team-b"]));
+
+    await builderField(page, "Namespace").fill("team-a");
+    await expect(deployButton(page)).not.toHaveAttribute("aria-disabled", "true");
+    await expect(note(page)).toBeHidden();
+  });
+
+  test("a refusal the advice did not predict is shown, and the advice is asked for again", async ({ page }) => {
+    let denied = false;
+    const mutations = await authoringAPI(page, { mode: "kubernetes", namespace: "team-a", records: [plannerIn("team-a")],
+      access: ns => advice(ns, { Agent: denied ? verdicts("denied", "denied", "denied") : verdicts("allowed", "allowed", "allowed") }) });
+    await openResource(page, "agents", "planner");
+    await expect(deployButton(page)).toBeEnabled();
+    const requestsBefore = mutations.accessRequests.length;
+
+    denied = true;
+    await page.route(/\/api\/resources\/agents\/planner(\?|$)/, route => route.request().method() === "PUT"
+      ? route.fulfill({ status: 403, json: { error: 'update: agents.kognition.dev "planner" is forbidden: User "viewer" cannot update resource "agents"' } })
+      : route.fallback());
+    await deployButton(page).click();
+    await expect(page.locator("#status")).toContainText("deploy failed:");
+    await expect(page.locator("#status")).toContainText("forbidden");
+    await expect(deployButton(page)).toHaveAttribute("aria-disabled", "true");
+    expect(mutations.accessRequests.length).toBeGreaterThan(requestsBefore);
+  });
+
+  test("advice stays inside the page: it is never rendered as markup", async ({ page }) => {
+    await authoringAPI(page, { mode: "kubernetes", namespace: "team-a", records: [plannerIn("team-a")],
+      access: ns => advice(ns, { Agent: verdicts("denied", "denied", "denied"), '<img src=x onerror="window.pwned=1">': verdicts("denied", "denied", "denied") }) });
+    await openResource(page, "agents", "planner");
+    await expect(note(page)).toBeVisible();
+    expect(await page.evaluate(() => window.pwned)).toBeUndefined();
+    await expect(note(page).locator("img")).toHaveCount(0);
+  });
 });

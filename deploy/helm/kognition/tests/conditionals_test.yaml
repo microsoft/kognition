@@ -2,6 +2,10 @@
 # Licensed under the MIT License.
 
 suite: Conditional rendering
+set:
+  apiserver:
+    auth:
+      allowUnauthenticated: true
 templates:
   - templates/postgres-statefulset.yaml
   - templates/migrations-configmap.yaml

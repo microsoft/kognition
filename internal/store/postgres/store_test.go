@@ -21,6 +21,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/kognition-ai/kognition/api/v1alpha1"
+	"github.com/kognition-ai/kognition/internal/pgtest"
 	"github.com/kognition-ai/kognition/internal/store"
 )
 
@@ -159,7 +160,7 @@ func TestMain(m *testing.M) {
 		Version(embeddedpostgres.V16).
 		RuntimePath(runtimePath))
 
-	if err := pg.Start(); err != nil {
+	if err := pgtest.Start(pg); err != nil {
 		_ = os.RemoveAll(runtimePath)
 		fmt.Fprintf(os.Stderr, "failed to start embedded postgres: %v\n", err)
 		os.Exit(1)
