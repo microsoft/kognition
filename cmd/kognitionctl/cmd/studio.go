@@ -43,6 +43,9 @@ Studio gives you:
     cluster (or the standalone apiserver — see --mode).
   • Explicit execution confirmation, read-only generated state, and clear
     explanations for protected or deferred capabilities.
+  • In Kubernetes mode, Deploy and Delete are marked unavailable, with the
+    reason, when your identity may not perform them in the namespace (advice
+    from the cluster; the server still decides every request).
 
 Normal Studio runs in-process and reuses the CLI backend. Use --tutorial
 for an isolated practice workspace with no backend or kubeconfig dependency.
@@ -102,6 +105,7 @@ func runStudioServer(ctx context.Context, opts localUIServerOptions) error {
 	mux.HandleFunc("GET /tutorial/start", practice.launch)
 	mux.HandleFunc("POST /api/studio/tutorial-dismiss", practice.dismiss)
 	registerStudioInvokeAPI(mux)
+	registerStudioAccessAPI(mux)
 	registerStudioCollaborationAPI(mux)
 	mux.HandleFunc("POST /api/studio/profile-digest", handleStudioProfileDigest)
 
