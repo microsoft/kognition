@@ -1,6 +1,7 @@
 # ADR-0031: Kubernetes human access control
 
-- Status: Proposed.
+- Status: Accepted by workspace user on 2026-12-02, with every open decision decided
+  as proposed (see [Owner confirmation](#owner-confirmation-2026-12-02)).
 - Date: 2026-11-27.
 - Scope: Kubernetes-mode authorization of people and automation that call the
   Kognition API (CLI, local Studio, hosted Studio, controllers acting for a user).
@@ -99,18 +100,16 @@ Roles. Kognition must fit that model without owning it.
 
 | ID | Question | Proposed default | Blocks |
 | --- | --- | --- | --- |
-| OD-1 | How does an end user chat with an Agent, given that no human role can create an `AgentInstance` and `invoke` is not checked for people on that path? | No chat role until either admission checks `invoke` with the caller's identity on `AgentInstance` creation and result visibility is scoped, or the aggregated action API exists (separate, separately approved stack). Until then chat is documented as an unscoped privileged action. | FR-0416 |
-| OD-2 | How is creation of a grant constrained so a grant-admin cannot delegate more than they hold? | Admission authorizes the creator with a `SubjectAccessReview` on the target before accepting the grant. | FR-0413 |
-| OD-3 | Install roles by default? | Yes, inert, with a Helm switch to disable. | Chart task |
-| OD-4 | Hosted Studio identity mode. | Per-user credential forwarded to the Kubernetes API; impersonation requires its own ADR. Proposed in [ADR-0032](0032-hosted-studio-identity.md). | FR-0417 |
-| OD-5 | How does an auditor read evidence stored outside CRDs (ConfigMap ledgers, HTTP trust query)? | Define in a later design; the first auditor role covers CRD evidence only. Proposed in [ADR-0033](0033-auditor-access-to-evidence.md): an `AuditBatch` read model projected from the ledger as sealed, hash-chained segments, in a new `evidence` class. | FR-0415 |
+| OD-1 | How does an end user chat with an Agent, given that no human role can create an `AgentInstance` and `invoke` is not checked for people on that path? | **Decided: option C** (admission checks `invoke`; opt-in `kognition-chat` role; namespace-wide result visibility accepted). Per-caller isolation stays with US-0121. | FR-0416 |
+| OD-2 | How is creation of a grant constrained so a grant-admin cannot delegate more than they hold? | **Decided: option C** (the `grant` verb; see the decision record). | FR-0413 |
+| OD-3 | Install roles by default? | **Decided: yes**, inert, with a Helm switch to disable. | Chart task |
+| OD-4 | Hosted Studio identity mode. | **Decided** in [ADR-0032](0032-hosted-studio-identity.md): the person's own token through a backend-for-frontend; impersonation excluded. | FR-0417 |
+| OD-5 | How does an auditor read evidence stored outside CRDs (ConfigMap ledgers, HTTP trust query)? | **Decided** in [ADR-0033](0033-auditor-access-to-evidence.md): an `AuditBatch` read model projected from the ledger as sealed, hash-chained segments, in a new `evidence` class. | FR-0415 |
 
 OD-1 and OD-2 sit on privileged delegation boundaries, so they are worked through
-below with options, a recommendation, and the exact decision the owners are asked
-to make. Both are recommendations for platform and security-owner review. Nothing
-here is accepted until they approve it. **Update:** the maintainer decided both in the
-implementation session; see the [decision record](#how-to-proceed), which the owners
-are asked to confirm.
+below with options, a recommendation, and the exact decision the owners were asked
+to make. The maintainer decided both in the implementation session, and the owners
+confirmed them on 2026-12-02; see the [decision record](#how-to-proceed).
 
 ### Proposal for OD-2: constraining who may create a grant
 
@@ -307,15 +306,15 @@ Propagate it (T-0473).
 ### How to proceed
 
 The implementation followed this table. The decisions below were made by the
-maintainer in the implementation session and are recorded here; the platform and
-security owners are asked to confirm them before the ADR moves to Accepted.
+maintainer in the implementation session, recorded here, and confirmed by the
+platform and security owners on 2026-12-02, which moved the ADR to Accepted.
 
 | Step | Depends on | Status |
 | --- | --- | --- |
 | T-0472 fail-closed webhook `failurePolicy`, T-0473 propagate `uid` | Nothing | Done |
 | T-0467 authorize every `WorkflowRun` creation | Nothing | Done |
 | US-0118 documentation, US-0119 access-check command, US-0120 kind end-to-end | Nothing (the documents state only verified behavior) | US-0118 and US-0119 done; US-0120 open |
-| OD-3 install default, confirm with the maintainer | Maintainer | Open, implemented as proposed |
+| OD-3 install default, confirm with the maintainer | Maintainer | Decided (enabled, inert), confirmed 2026-12-02 |
 | OD-2 decision, then T-0452 | Platform and security owners | Decided (option C), T-0452 done |
 | OD-1 decision, then T-0468 (or US-0121) | Platform and security owners | Decided (option C), T-0468 done; US-0121 remains the long-term answer |
 | Mechanism decision (webhook or policy) for T-0452 and T-0468 | Platform owners | Webhook chain, as recommended |
@@ -351,13 +350,15 @@ security owners are asked to confirm them before the ADR moves to Accepted.
    update is reviewed unless the new grant is covered by the old one, which is how
    Kubernetes treats an RBAC role update.
 
-**Decisions still requested from the owners.**
+### Owner confirmation (2026-12-02)
 
-1. Confirm the decision record above.
-2. OD-4 (hosted Studio identity) and OD-5 (auditor evidence outside CRDs) are
-   proposed in [ADR-0032](0032-hosted-studio-identity.md) and
-   [ADR-0033](0033-auditor-access-to-evidence.md), which the owners are asked to
-   review. US-0122 and US-0123 stay unscheduled until those are accepted.
+The platform and security owners confirmed the decision record above, OD-3 (roles
+installed by default, inert, with a Helm switch to disable), and accepted
+[ADR-0032](0032-hosted-studio-identity.md), [ADR-0033](0033-auditor-access-to-evidence.md)
+and [ADR-0034](0034-standalone-client-identity-authorization.md) with their proposed
+defaults. US-0122 (hosted Studio identity) and US-0123 (auditor evidence) are
+therefore approved for implementation. US-0121 (the aggregated action API) still
+needs its own ADR and threat model (T-0461) before any implementation.
 
 [rbac]: https://kubernetes.io/docs/reference/access-authn-authz/rbac/#privilege-escalation-prevention-and-bootstrapping
 [refgrant]: https://gateway-api.sigs.k8s.io/reference/api-types/referencegrant/
