@@ -1,6 +1,7 @@
 # ADR-0032: Hosted Studio identity
 
-- Status: Proposed.
+- Status: Accepted by workspace user on 2026-12-02, with every open decision decided
+  as proposed (see the decisions table).
 - Date: 2026-11-30.
 - Scope: How a Studio that is hosted for many people (not the local Studio that
   `kognitionctl studio` starts on a laptop) reaches the Kubernetes API, so that
@@ -242,6 +243,13 @@ and none decided here:**
 | OD-4e | Require a browser-bound proof for the session cookie? | No for the first release: accept the residual risk in decision 2 and the short lifetimes. Revisit when a standard mechanism is widely supported by the browsers the Studio targets. | T-0464 |
 | OD-4f | Where does standalone mode stand on person-level access? | Single team or trusted group until a separate ADR decides otherwise (see "Command line and standalone mode"). Do not extend the Kubernetes-mode roles to it by implication. | A standalone ADR |
 
+**Owner confirmation, 2026-12-02.** The owners accepted this ADR with every proposed
+default above (OD-4a to OD-4f). OD-4f is taken further by
+[ADR-0034](0034-standalone-client-identity-authorization.md). References were checked
+on the same day: the IETF browser-based-apps document is an Internet-Draft, so it is
+cited as current practice and not as a normative requirement, and RFC 8693 is a
+published standard that applies only where the provider offers token exchange.
+
 ## Consequences
 
 - No new privileged identity exists, so a compromise of the hosted Studio is bounded
@@ -320,7 +328,7 @@ and provider-specific setup, which belongs in the provider's documentation.
 [headlamp-dex]: https://github.com/kubernetes-sigs/headlamp/blob/main/docs/installation/in-cluster/dex/index.md
 [argocd-imp]: https://argo-cd.readthedocs.io/en/stable/operator-manual/app-sync-using-impersonation/
 [ietf-bff]: https://www.ietf.org/archive/id/draft-ietf-oauth-browser-based-apps-26.html
-[rfc8693]: https://www.ietf.org/ietf-ftp/rfc/rfc8693.html
+[rfc8693]: https://www.rfc-editor.org/rfc/rfc8693.html
 [k8s-plugins]: https://kubernetes.io/docs/reference/access-authn-authz/authentication/#client-go-credential-plugins
 [kubelogin]: https://github.com/int128/kubelogin
 [aks-kubelogin]: https://learn.microsoft.com/en-us/azure/aks/kubelogin-authentication

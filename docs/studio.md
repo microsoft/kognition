@@ -163,4 +163,7 @@ go build ./cmd/kognitionctl
 The generator checks registry coverage and preserves standalone/Kubernetes wire
 shapes, including resources with fields outside `spec`. The catalog test rejects
 stale checked-in assets. Browser tests cover desktop/mobile authoring, references,
-round trips, explicit launches, visible failures and read-only protections.
+round trips, explicit launches, visible failures, read-only protections and, in
+Kubernetes mode, the advisory access state of Deploy and Delete. They run in CI
+through `.github/workflows/studio-browser.yml` on changes to Studio, its server code,
+the access check or the Playwright configuration.

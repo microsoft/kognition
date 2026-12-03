@@ -7,6 +7,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 //go:embed dashboard_assets
@@ -660,11 +662,24 @@ func writeRaw(w http.ResponseWriter, body []byte) {
 func writeErr(w http.ResponseWriter, err error) {
 	msg := err.Error()
 	status := http.StatusBadGateway
+	var apiStatus apierrors.APIStatus
 	switch {
+	case errors.As(err, &apiStatus) && passesThroughStudio(int(apiStatus.Status().Code)):
+		status = int(apiStatus.Status().Code)
 	case strings.Contains(msg, "not found"), strings.Contains(msg, "(404)"):
 		status = http.StatusNotFound
 	case strings.Contains(msg, "(401)"), strings.Contains(msg, "(403)"):
 		status = http.StatusForbidden
 	}
 	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+// passesThroughStudio lists the cluster's own answers Studio relays unchanged, so a
+// refusal reads as the refusal it is and not as a gateway fault.
+func passesThroughStudio(code int) bool {
+	switch code {
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity:
+		return true
+	}
+	return false
 }
