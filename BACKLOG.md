@@ -3757,7 +3757,7 @@ endpoints, non-CRD audit evidence) are stated, not hidden.
 | TC-0411 | **Not scheduled:** Requests carry the signed-in user's identity end to end and Kubernetes audit names that user; a missing or expired credential ends the session and never falls back to a shared identity; the Studio account is denied `impersonate`, `bind` and `escalate`; a forged, expired or invalidated (after logout) session cookie is refused. Replay of a valid cookie from another browser is not a criterion: the cookie is a bearer credential and is not browser-bound (ADR-0032, OD-4e). | FR-0417, MVP-3 |
 | TC-0412 | **Not scheduled:** User credentials are never persisted or logged, and expiry and refresh behave as documented. | FR-0417, MVP-3 |
 
-#### US-0123 - Auditor Access to Non-CRD Evidence - DONE (ADR-0033; T-0465, T-0466; the owners decide whether the projection stays on by default after reading the load test in the ADR)
+#### US-0123 - Auditor Access to Non-CRD Evidence - DONE (ADR-0033; T-0465, T-0466; owner confirmed 2026-12-03: projection on by default, 365-day platform retention default, eleven-policy activation inventory)
 
 > As **Gabriela**, I want an auditor to read evidence held in ledger ConfigMaps and the trust query API under the same role model, so that audit access is not an exception.
 

@@ -453,6 +453,8 @@ ledger's one-object-per-event cost (about 1.4 KiB each) remains the dominant sto
 listing cost; batching its writers is still the separate fix. The test is
 `TestAuditProjectionLoad` and is skipped unless `KOGNITION_AUDIT_LOAD` is set.
 
+**Owner confirmation, 2026-12-03.** After reading the load test, the owners confirmed that the projection stays on by default (OD-5d), that `auditEvidence.platformRetention` keeps its `8760h` default instead of being a required value (the one difference above), and that the activation inventory pins eleven policies and bindings.
+
 **Known limits.** Two projectors that are both active against a stale cache could seal
 the same batch twice; leader election prevents it and the compare-and-swap on the segment
 name still keeps one chain. Evidence for a namespace the controller does not manage is
