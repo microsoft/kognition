@@ -104,7 +104,7 @@ Roles. Kognition must fit that model without owning it.
 | OD-2 | How is creation of a grant constrained so a grant-admin cannot delegate more than they hold? | **Decided: option C** (the `grant` verb; see the decision record). | FR-0413 |
 | OD-3 | Install roles by default? | **Decided: yes**, inert, with a Helm switch to disable. | Chart task |
 | OD-4 | Hosted Studio identity mode. | **Decided** in [ADR-0032](0032-hosted-studio-identity.md): the person's own token through a backend-for-frontend; impersonation excluded. | FR-0417 |
-| OD-5 | How does an auditor read evidence stored outside CRDs (ConfigMap ledgers, HTTP trust query)? | **Decided** in [ADR-0033](0033-auditor-access-to-evidence.md): an `AuditBatch` read model projected from the ledger, in a new `evidence` class. | FR-0415 |
+| OD-5 | How does an auditor read evidence stored outside CRDs (ConfigMap ledgers, HTTP trust query)? | **Decided** in [ADR-0033](0033-auditor-access-to-evidence.md): an `AuditBatch` read model projected from the ledger as sealed, hash-chained segments, in a new `evidence` class. | FR-0415 |
 
 OD-1 and OD-2 sit on privileged delegation boundaries, so they are worked through
 below with options, a recommendation, and the exact decision the owners were asked
