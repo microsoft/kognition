@@ -29,6 +29,9 @@ func (s *memoryAuditStore) Append(_ context.Context, entry observability.AuditEn
 	if s.err != nil {
 		return s.err
 	}
+	if err := observability.CheckAuditEntryContent(entry); err != nil {
+		return err
+	}
 	s.entries = append(s.entries, entry)
 	return nil
 }

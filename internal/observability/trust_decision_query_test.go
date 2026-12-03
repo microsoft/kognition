@@ -52,6 +52,35 @@ func (s *boundedTrustDecisionQueryStore) Query(_ context.Context, filter AuditFi
 	return entries, nil
 }
 
+func TestQueryTrustDecisionsReportsCoverageOfAsynchronouslyProjectedEvidence(t *testing.T) {
+	now := time.Date(2026, 8, 27, 18, 0, 0, 0, time.UTC)
+	through := now.Add(-7 * time.Minute)
+	store := &coverageStore{trustDecisionQueryStore: trustDecisionQueryStore{entries: []AuditEntry{
+		trustDecisionAuditEntry(t, "a", now.Add(-time.Hour), "tool", "allowed", "agent-a", "session-a", "demo-a"),
+	}}, through: &through, lagging: true}
+	result, err := QueryTrustDecisions(context.Background(), store, TrustDecisionQuery{Namespace: "demo-a"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.EvidenceCompleteThrough == nil || !result.EvidenceCompleteThrough.Equal(through) || !result.EvidenceLagging {
+		t.Fatalf("coverage was not reported: %+v", result)
+	}
+	plain, err := QueryTrustDecisions(context.Background(), &trustDecisionQueryStore{entries: store.entries}, TrustDecisionQuery{Namespace: "demo-a"}, now)
+	if err != nil || plain.EvidenceCompleteThrough != nil || plain.EvidenceLagging {
+		t.Fatalf("a store with no projection must not claim coverage: %+v, err %v", plain, err)
+	}
+}
+
+type coverageStore struct {
+	trustDecisionQueryStore
+	through *time.Time
+	lagging bool
+}
+
+func (s *coverageStore) Coverage(context.Context, string) (*time.Time, bool) {
+	return s.through, s.lagging
+}
+
 func TestQueryTrustDecisionsDefaultsFiltersOrdersAndTruncates(t *testing.T) {
 	now := time.Date(2026, 8, 27, 18, 0, 0, 0, time.UTC)
 	store := &trustDecisionQueryStore{entries: []AuditEntry{

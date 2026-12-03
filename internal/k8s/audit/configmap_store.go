@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -370,6 +371,50 @@ func (s *ConfigMapStore) DeleteAuditLogsBefore(ctx context.Context, workspace st
 		continueToken = configMaps.Continue
 	}
 	return deleted, fmt.Errorf("Kubernetes audit retention exceeds %d ConfigMap pages for workspace %q", maxRetentionPages, workspace)
+}
+
+// maxUngovernedRetentionPages bounds one sweep over the whole ledger. Batches are
+// listed in name order, not time order, so expired ones are spread among fresh ones.
+const maxUngovernedRetentionPages = 200
+
+// DeleteUngovernedBefore deletes immutable ledger batches whose newest entry is
+// older than the cutoff and whose workspace is not governed by a Workspace
+// retention policy. governed reports whether a workspace is.
+func (s *ConfigMapStore) DeleteUngovernedBefore(ctx context.Context, governed func(workspace string) bool, before time.Time) (int64, error) {
+	var deleted int64
+	continueToken := ""
+	for page := 0; page < maxUngovernedRetentionPages; page++ {
+		var configMaps corev1.ConfigMapList
+		options := []client.ListOption{client.InNamespace(s.namespace), client.MatchingLabels{managedLabel: "true"}, client.Limit(queryPageSize)}
+		if continueToken != "" {
+			options = append(options, client.Continue(continueToken))
+		}
+		if err := s.client.List(ctx, &configMaps, options...); err != nil {
+			return deleted, fmt.Errorf("list Kubernetes audit entries for platform retention: %w", err)
+		}
+		for index := range configMaps.Items {
+			if strings.HasPrefix(configMaps.Items[index].Name, indexMarkerPrefix) {
+				continue
+			}
+			batch, err := decodeEntries(&configMaps.Items[index])
+			if err != nil || len(batch) == 0 {
+				continue
+			}
+			workspace := batch[0].Workspace
+			if !batchBelongsToWorkspace(batch, workspace) || governed(workspace) || !batchBefore(batch, before) {
+				continue
+			}
+			if err := s.client.Delete(ctx, &configMaps.Items[index]); err != nil && !apierrors.IsNotFound(err) {
+				return deleted, fmt.Errorf("delete Kubernetes audit entries %s/%s: %w", configMaps.Items[index].Namespace, configMaps.Items[index].Name, err)
+			}
+			deleted += int64(len(batch))
+		}
+		if configMaps.Continue == "" {
+			return deleted, nil
+		}
+		continueToken = configMaps.Continue
+	}
+	return deleted, fmt.Errorf("Kubernetes audit platform retention exceeds %d ConfigMap pages", maxUngovernedRetentionPages)
 }
 
 func decodeEntries(configMap *corev1.ConfigMap) ([]observability.AuditEntry, error) {

@@ -121,14 +121,14 @@ func expectedRoles() []expectedRole {
 		}},
 		{name: "kognition-access-admin", binding: BindingNamespace},
 		{name: "kognition-auditor", binding: BindingNamespace, grants: []expectedGrant{
-			{kinds: namespacedKindsOf(ClassConfig, ClassKnowledge, ClassSubmit, ClassRuntime, ClassGrant, ClassGovernance, ClassDecision, ClassPlatform, ClassSystem), verbs: readVerbs},
+			{kinds: namespacedKindsOf(ClassConfig, ClassKnowledge, ClassSubmit, ClassRuntime, ClassGrant, ClassGovernance, ClassDecision, ClassPlatform, ClassSystem, ClassEvidence), verbs: readVerbs},
 		}},
 		{name: "kognition-class-viewer", binding: BindingCluster, grants: []expectedGrant{
 			{kinds: kindsOf(ClassClass), verbs: readVerbs},
 		}},
 		{name: "kognition-platform-admin", binding: BindingCluster, grants: []expectedGrant{
 			{kinds: kindsOf(ClassClass, ClassPlatform), verbs: writeVerbs},
-			{kinds: kindsOf(ClassSystem), verbs: readVerbs},
+			{kinds: kindsOf(ClassSystem, ClassEvidence), verbs: readVerbs},
 		}},
 	}
 }
@@ -359,6 +359,33 @@ func TestOnlyGrantAdminReachesCredentialKinds(t *testing.T) {
 	}
 	if reachable == 0 {
 		t.Fatal("kognition-grant-admin must be able to manage the credential class")
+	}
+}
+
+// ADR-0033: audit evidence is read by the auditor and the platform administrator
+// and by no one else, and no human role writes it. The controller projects it.
+func TestOnlyAuditorsAndPlatformAdminsReadEvidenceAndNobodyWritesIt(t *testing.T) {
+	catalog := Default()
+	requireCatalog(t, catalog)
+	readers := map[string]bool{"kognition-auditor": true, "kognition-platform-admin": true}
+	found := 0
+	for _, kind := range catalog.Kinds {
+		if kind.Class != ClassEvidence {
+			continue
+		}
+		found++
+		for _, role := range catalog.Roles {
+			for _, verb := range requestVerbs {
+				allowed := catalog.Permits(role.Name, kind.Name, "", verb)
+				want := readers[role.Name] && contains(readVerbs, verb)
+				if allowed != want {
+					t.Errorf("%s %s %s: allowed=%v, want %v", role.Name, verb, kind.Name, allowed, want)
+				}
+			}
+		}
+	}
+	if found == 0 {
+		t.Fatal("no evidence kind is classified; the check would pass vacuously")
 	}
 }
 

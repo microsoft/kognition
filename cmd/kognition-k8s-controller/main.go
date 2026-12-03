@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -330,8 +331,31 @@ func runControllerWithManager(
 	if err != nil {
 		return fmt.Errorf("configure Kubernetes audit store: %w", err)
 	}
-	if err := mgr.Add(k8saudit.NewRetentionRunnable(mgr.GetClient(), auditStore, logger, time.Hour)); err != nil {
+	auditProjection, err := auditProjectionFromEnv(os.Getenv)
+	if err != nil {
+		return fmt.Errorf("configure audit projection: %w", err)
+	}
+	// The sweep and the projector share one lock so a sweep never runs inside a
+	// projection pass and the projector never re-projects what a sweep just removed.
+	auditPassLock := &sync.Mutex{}
+	if err := mgr.Add(k8saudit.NewRetentionRunnable(mgr.GetClient(), auditStore, logger, time.Hour).
+		WithPlatformRetention(auditProjection.PlatformRetention).WithLock(auditPassLock)); err != nil {
 		return fmt.Errorf("register audit retention: %w", err)
+	}
+	if auditProjection.Enabled {
+		projector, err := k8saudit.NewProjector(k8saudit.ProjectorConfig{
+			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), LedgerNamespace: controllerNamespace,
+			ManagedNamespaces: managerOptions(options, logger).ManagedNamespaces,
+			Window:            auditProjection.Window, LagThreshold: auditProjection.LagThreshold,
+			VerifyInterval: time.Hour, Recorder: mgr.GetEventRecorderFor("kognition-audit-projector"),
+			Registerer: ctrlmetrics.Registry, Logger: logger, Lock: auditPassLock,
+		})
+		if err != nil {
+			return fmt.Errorf("configure audit projector: %w", err)
+		}
+		if err := mgr.Add(projector); err != nil {
+			return fmt.Errorf("register audit projector: %w", err)
+		}
 	}
 	costStore, err := k8scost.NewConfigMapStore(mgr.GetClient(), controllerNamespace)
 	if err != nil {

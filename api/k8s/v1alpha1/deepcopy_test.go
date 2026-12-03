@@ -61,6 +61,7 @@ func TestRegisteredResourcesDeepCopyWithoutSharedStorage(t *testing.T) {
 		&TrustProfileIndex{}, &TrustProfileIndexList{},
 		&RuntimeApproval{}, &RuntimeApprovalList{},
 		&RuntimeApprovalTombstone{}, &RuntimeApprovalTombstoneList{},
+		&AuditBatch{}, &AuditBatchList{},
 		&RuntimeApprovalQuotaTicket{}, &RuntimeApprovalQuotaTicketList{},
 		&AgentService{}, &AgentServiceList{},
 		&AgentCommunicationPolicy{}, &AgentCommunicationPolicyList{},

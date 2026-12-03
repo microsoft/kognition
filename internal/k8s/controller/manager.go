@@ -118,6 +118,8 @@ func configureConfigMapCache(options *ctrl.Options) {
 				}),
 				Transform: stripConfigMapPayload,
 			},
+			// The projector reads only each segment's sources and chain links.
+			&k8s.AuditBatch{}: {Transform: stripAuditBatchEntries},
 		},
 	}
 	options.Client = client.Options{
@@ -144,6 +146,19 @@ func configureManagedNamespaces(options *ctrl.Options, namespaces []string) erro
 		}
 	}
 	return nil
+}
+
+// stripAuditBatchEntries keeps what the projector and retention need from a cached
+// segment (sources, sequence, digests, times) and drops its entries, which are the
+// bulk of it. Reads that must see the entries use the uncached API reader.
+func stripAuditBatchEntries(object interface{}) (interface{}, error) {
+	segment, ok := object.(*k8s.AuditBatch)
+	if !ok {
+		return object, nil
+	}
+	stripped := segment.DeepCopy()
+	stripped.Spec.Entries = nil
+	return stripped, nil
 }
 
 func stripConfigMapPayload(object interface{}) (interface{}, error) {

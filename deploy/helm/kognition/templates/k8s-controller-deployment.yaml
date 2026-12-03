@@ -94,6 +94,14 @@ spec:
               value: {{ .Release.Namespace | quote }}
             - name: KOGNITION_MANAGED_NAMESPACES
               value: {{ include "kognition.controllerNamespaces" . | fromJsonArray | join "," | quote }}
+            - name: KOGNITION_AUDIT_PROJECTION_ENABLED
+              value: {{ and .Values.rbac.humanRoles.enabled .Values.auditEvidence.projection.enabled | quote }}
+            - name: KOGNITION_AUDIT_PROJECTION_WINDOW
+              value: {{ .Values.auditEvidence.projection.window | quote }}
+            - name: KOGNITION_AUDIT_PROJECTION_LAG_THRESHOLD
+              value: {{ .Values.auditEvidence.projection.lagThreshold | quote }}
+            - name: KOGNITION_AUDIT_PLATFORM_RETENTION
+              value: {{ .Values.auditEvidence.platformRetention | toString | quote }}
             {{- if $workflowExecutorEnabled }}
             - name: KOGNITION_WORKFLOW_EXECUTOR_PRINCIPALS
               value: {{ $workflowExecutor.principals | toJson | quote }}

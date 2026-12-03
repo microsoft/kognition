@@ -154,6 +154,9 @@ func (s *memoryGrantAuditStore) Append(_ context.Context, entry observability.Au
 	if s.err != nil {
 		return s.err
 	}
+	if err := observability.CheckAuditEntryContent(entry); err != nil {
+		return err
+	}
 	for _, existing := range s.entries {
 		if existing.ID == entry.ID {
 			return nil

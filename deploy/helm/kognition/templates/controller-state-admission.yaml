@@ -523,4 +523,46 @@ metadata:
 spec:
   policyName: {{ include "kognition.fullname" . }}-{{ .Release.Namespace }}-credentials
   validationActions: [Deny]
+---
+# AuditBatch segments are a projection of the audit ledger (ADR-0033). Only the
+# controller creates them. The CRD makes a segment immutable, no human role holds
+# create, update or delete on it, and deletion is deliberately not restricted here:
+# anything undeletable in a namespace blocks the namespace from terminating.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ include "kognition.fullname" . }}-{{ .Release.Namespace }}-audit-evidence
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["kognition.dev"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE"]
+        resources: ["auditbatches"]
+        scope: Namespaced
+  matchConditions:
+    - name: segment-creation
+      expression: request.operation == 'CREATE' && request.namespace != ''
+  validations:
+    - expression: request.userInfo.username == {{ $controllerUser | toJson }}
+      message: AuditBatch segments are created only by the Kognition controller, which projects them from the audit ledger.
+      reason: Forbidden
+    - expression: >-
+        object.metadata.name.matches('^kognition-audit-segment-[0-9]{12}$') &&
+        int(object.metadata.name.substring(24)) == object.spec.sequence
+      message: An AuditBatch is named by its sequence, so creating a segment is a compare-and-swap that cannot fork the chain.
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ include "kognition.fullname" . }}-{{ .Release.Namespace }}-audit-evidence
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+spec:
+  policyName: {{ include "kognition.fullname" . }}-{{ .Release.Namespace }}-audit-evidence
+  validationActions: [Deny]
 {{- end }}

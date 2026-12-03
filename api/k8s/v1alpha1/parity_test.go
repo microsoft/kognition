@@ -38,6 +38,9 @@ func TestCanonicalKindsHaveNativeKubernetesSurface(t *testing.T) {
 	expected["TrustProfileIndex"] = true
 
 	expected["KnowledgeBindingRecord"] = true
+	// AuditBatch is a Kubernetes-only read model of the audit ledger (ADR-0033).
+	// Standalone mode serves the same entries from its database.
+	expected["AuditBatch"] = true
 
 	scheme := k8sruntime.NewScheme()
 	if err := k8s.AddToScheme(scheme); err != nil {
@@ -64,6 +67,7 @@ func TestCanonicalKindsHaveKubernetesDeploymentArtifacts(t *testing.T) {
 	expected["RuntimeApprovalQuotaTicket"] = true
 	expected["TrustProfileIndex"] = true
 	expected["KnowledgeBindingRecord"] = true
+	expected["AuditBatch"] = true
 
 	_, thisFile, _, ok := runtime.Caller(0)
 	if !ok {

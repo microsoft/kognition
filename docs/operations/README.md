@@ -19,6 +19,7 @@ state and execution results for that installation.
 | Existing-installation activation and recovery | [Activation transaction](../features/knowledge-provider-execution/activation-transaction-contract.md). |
 | Settling producers | [Drain verification](../features/knowledge-provider-execution/drain-verification-contract.md). |
 | Authentication, identity and network boundaries | [Security guide](../security.md). |
+| Reading, verifying, retaining and exporting audit evidence in Kubernetes mode | [Audit evidence](audit-evidence.md). |
 | Metrics, logs and opt-in traces | [Observability](../observability.md). |
 | Sample profile and evidence | [Sample matrix](../sample-matrix.md). |
 | Vulnerability reporting | [Security reporting policy](../../SECURITY.md). |
