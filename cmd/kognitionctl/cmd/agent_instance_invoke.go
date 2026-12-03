@@ -22,7 +22,7 @@ type interactiveAgentResult struct {
 }
 
 func invokeInteractiveAgentK8s(ctx context.Context, namespace, agentName, message, conversationID, createdBy string) (interactiveAgentResult, error) {
-	revision, err := interactiveAgentRevision(namespace, agentName)
+	revision, err := interactiveAgentRevision(ctx, namespace, agentName)
 	if err != nil {
 		return interactiveAgentResult{}, explainChatForbidden(err, namespace, "get", "agents", "read the Agent it will talk to")
 	}
@@ -48,7 +48,7 @@ func invokeInteractiveAgentK8s(ctx context.Context, namespace, agentName, messag
 			"sessionContext": sessionContext,
 		},
 	}
-	if _, err := k8sCreate(namespace, obj); err != nil {
+	if _, err := k8sCreateCtx(ctx, namespace, obj); err != nil {
 		return interactiveAgentResult{}, explainChatForbidden(fmt.Errorf("create AgentInstance: %w", err), namespace, "create", "agentinstances", "start the conversation")
 	}
 
@@ -60,7 +60,7 @@ func invokeInteractiveAgentK8s(ctx context.Context, namespace, agentName, messag
 		case <-time.After(400 * time.Millisecond):
 		}
 
-		raw, err := k8sGet(namespace, "agentinstances", instanceName)
+		raw, err := k8sGetCtx(ctx, namespace, "agentinstances", instanceName)
 		if err != nil {
 			if apierrors.IsForbidden(err) {
 				return interactiveAgentResult{}, explainChatForbidden(fmt.Errorf("get AgentInstance status: %w", err), namespace, "get", "agentinstances", "read the answer")
@@ -146,8 +146,8 @@ func chatAccessHint(resource string) string {
 	return "Starting a conversation needs the kognition-chat role and the invoke right on that Agent (kognition-consumer includes it)."
 }
 
-func interactiveAgentRevision(namespace, agentName string) (int64, error) {
-	raw, err := k8sGet(namespace, "agents", agentName)
+func interactiveAgentRevision(ctx context.Context, namespace, agentName string) (int64, error) {
+	raw, err := k8sGetCtx(ctx, namespace, "agents", agentName)
 	if err != nil {
 		return 0, fmt.Errorf("get Agent %q: %w", agentName, err)
 	}

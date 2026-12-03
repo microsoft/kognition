@@ -193,7 +193,7 @@ func handleGalleryImport(w http.ResponseWriter, r *http.Request) {
 
 		res := galleryImportResult{Kind: kind, Name: name, Namespace: ns}
 		urlKind := strings.ToLower(pluralize(kind))
-		if _, err := dashCreate(ns, urlKind, obj); err != nil {
+		if _, err := dashCreate(r.Context(), ns, urlKind, obj); err != nil {
 			msg := err.Error()
 			if isAlreadyExistsError(msg) {
 				res.Status = "exists"

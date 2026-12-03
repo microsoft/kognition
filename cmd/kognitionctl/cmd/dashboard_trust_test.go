@@ -63,7 +63,7 @@ func TestDashboardTrustDecisionsKubernetesQueriesConfigMapStoreContract(t *testi
 	previousMode, previousFactory := k8sMode, dashboardAuditStoreFactory
 	k8sMode = true
 	store := &dashboardTrustStore{entries: []observability.AuditEntry{dashboardTrustEntry(t, "decision-a")}}
-	dashboardAuditStoreFactory = func() (observability.AuditQueryStore, error) { return store, nil }
+	dashboardAuditStoreFactory = func(context.Context) (observability.AuditQueryStore, error) { return store, nil }
 	t.Cleanup(func() { k8sMode, dashboardAuditStoreFactory = previousMode, previousFactory })
 
 	request := httptest.NewRequest(http.MethodGet, "/api/trust-decisions?namespace=team-a&plane=tool&outcome=allowed&limit=10", nil)
@@ -89,8 +89,8 @@ func TestDashboardTrustDecisionsKubernetesQueriesAllNamespaces(t *testing.T) {
 		dashboardTrustEntryForWorkspace(t, "decision-a", "team-a"),
 		dashboardTrustEntryForWorkspace(t, "decision-b", "team-b"),
 	}}
-	dashboardAuditStoreFactory = func() (observability.AuditQueryStore, error) { return store, nil }
-	dashboardTrustNamespaceLister = func() ([]string, error) { return []string{"team-a", "team-b"}, nil }
+	dashboardAuditStoreFactory = func(context.Context) (observability.AuditQueryStore, error) { return store, nil }
+	dashboardTrustNamespaceLister = func(context.Context) ([]string, error) { return []string{"team-a", "team-b"}, nil }
 	t.Cleanup(func() {
 		k8sMode, dashboardAuditStoreFactory, dashboardTrustNamespaceLister = previousMode, previousFactory, previousListNamespaces
 	})
@@ -129,8 +129,8 @@ func TestDashboardTrustDecisionsAllNamespacesRunIDIncludesRetainedEvidence(t *te
 	entry.EventType = observability.AuditModelCall
 	entry.Details, _ = json.Marshal(decision)
 	store := &dashboardTrustStore{entries: []observability.AuditEntry{entry}}
-	dashboardAuditStoreFactory = func() (observability.AuditQueryStore, error) { return store, nil }
-	dashboardTrustNamespaceLister = func() ([]string, error) { return []string{"team-a"}, nil }
+	dashboardAuditStoreFactory = func(context.Context) (observability.AuditQueryStore, error) { return store, nil }
+	dashboardTrustNamespaceLister = func(context.Context) ([]string, error) { return []string{"team-a"}, nil }
 	t.Cleanup(func() {
 		k8sMode, dashboardAuditStoreFactory, dashboardTrustNamespaceLister = previousMode, previousFactory, previousListNamespaces
 	})
@@ -157,8 +157,8 @@ func TestDashboardTrustDecisionsAllNamespacesMarksPageLimitedPartitionsTruncated
 		entries: []observability.AuditEntry{dashboardTrustEntryForWorkspace(t, "decision-visible", "team-visible")},
 		errors:  map[string]error{"team-noisy": fmt.Errorf("%w: test partition", k8saudit.ErrQueryPageLimit)},
 	}
-	dashboardAuditStoreFactory = func() (observability.AuditQueryStore, error) { return store, nil }
-	dashboardTrustNamespaceLister = func() ([]string, error) { return []string{"team-noisy", "team-visible"}, nil }
+	dashboardAuditStoreFactory = func(context.Context) (observability.AuditQueryStore, error) { return store, nil }
+	dashboardTrustNamespaceLister = func(context.Context) ([]string, error) { return []string{"team-noisy", "team-visible"}, nil }
 	t.Cleanup(func() {
 		k8sMode, dashboardAuditStoreFactory, dashboardTrustNamespaceLister = previousMode, previousFactory, previousListNamespaces
 	})
@@ -178,19 +178,19 @@ func TestDashboardTrustDecisionsAllNamespacesMarksPageLimitedPartitionsTruncated
 func TestDashboardTrustDecisionsAllNamespacesReportsUnexpectedFailures(t *testing.T) {
 	tests := []struct {
 		name           string
-		listNamespaces func() ([]string, error)
+		listNamespaces func(context.Context) ([]string, error)
 		store          *dashboardTrustStore
 		wantError      string
 	}{
 		{
 			name:           "namespace list",
-			listNamespaces: func() ([]string, error) { return nil, errors.New("cluster unavailable") },
+			listNamespaces: func(context.Context) ([]string, error) { return nil, errors.New("cluster unavailable") },
 			store:          &dashboardTrustStore{},
 			wantError:      "list namespaces for trust decision query: cluster unavailable",
 		},
 		{
 			name:           "partition query",
-			listNamespaces: func() ([]string, error) { return []string{"team-a"}, nil },
+			listNamespaces: func(context.Context) ([]string, error) { return []string{"team-a"}, nil },
 			store:          &dashboardTrustStore{errors: map[string]error{"team-a": errors.New("audit read failed")}},
 			wantError:      `query trust decisions in namespace "team-a": query trust decision audit store: audit read failed`,
 		},
@@ -200,7 +200,7 @@ func TestDashboardTrustDecisionsAllNamespacesReportsUnexpectedFailures(t *testin
 		t.Run(test.name, func(t *testing.T) {
 			previousMode, previousFactory, previousListNamespaces := k8sMode, dashboardAuditStoreFactory, dashboardTrustNamespaceLister
 			k8sMode = true
-			dashboardAuditStoreFactory = func() (observability.AuditQueryStore, error) { return test.store, nil }
+			dashboardAuditStoreFactory = func(context.Context) (observability.AuditQueryStore, error) { return test.store, nil }
 			dashboardTrustNamespaceLister = test.listNamespaces
 			t.Cleanup(func() {
 				k8sMode, dashboardAuditStoreFactory, dashboardTrustNamespaceLister = previousMode, previousFactory, previousListNamespaces
@@ -285,7 +285,7 @@ func TestDashboardTrustDecisionsStandaloneAndKubernetesResponsesMatch(t *testing
 	handleDashTrustDecisions(standaloneResponse, httptest.NewRequest(http.MethodGet, query, nil))
 
 	k8sMode = true
-	dashboardAuditStoreFactory = func() (observability.AuditQueryStore, error) {
+	dashboardAuditStoreFactory = func(context.Context) (observability.AuditQueryStore, error) {
 		return &dashboardTrustStore{entries: entries}, nil
 	}
 	kubernetesResponse := httptest.NewRecorder()
@@ -306,7 +306,7 @@ func TestDashboardTrustDecisionsStandaloneAndKubernetesResponsesMatch(t *testing
 func TestDashboardTrustDecisionsValidatesAndReportsStoreErrors(t *testing.T) {
 	previousMode, previousFactory := k8sMode, dashboardAuditStoreFactory
 	k8sMode = true
-	dashboardAuditStoreFactory = func() (observability.AuditQueryStore, error) {
+	dashboardAuditStoreFactory = func(context.Context) (observability.AuditQueryStore, error) {
 		return &dashboardTrustStore{err: errors.New("ConfigMap page limit exceeded; narrow the filter")}, nil
 	}
 	t.Cleanup(func() { k8sMode, dashboardAuditStoreFactory = previousMode, previousFactory })

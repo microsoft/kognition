@@ -379,7 +379,7 @@ func handleStudioInvokeWorkflow(w http.ResponseWriter, r *http.Request) {
 		},
 		"spec": spec,
 	}
-	created, err := dashCreate(ns, "workflowruns", obj)
+	created, err := dashCreate(r.Context(), ns, "workflowruns", obj)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -435,7 +435,7 @@ func handleStudioInvokeTool(w http.ResponseWriter, r *http.Request) {
 		body.Input = map[string]any{}
 	}
 
-	toolRaw, err := dashGet(ns, "tools", name)
+	toolRaw, err := dashGet(r.Context(), ns, "tools", name)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -532,7 +532,7 @@ func handleStudioToolSchema(w http.ResponseWriter, r *http.Request) {
 		ns = "default"
 	}
 
-	toolRaw, err := dashGet(ns, "tools", name)
+	toolRaw, err := dashGet(r.Context(), ns, "tools", name)
 	if err != nil {
 		writeErr(w, err)
 		return

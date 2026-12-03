@@ -203,11 +203,11 @@ func dashboardPublicURL(raw string) string {
 	return strings.TrimRight(parsed.String(), "/")
 }
 
-func handleDashMeta(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, dashboardMetadata())
+func handleDashMeta(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, dashboardMetadata(r.Context()))
 }
 
-func dashboardMetadata() dashboardMeta {
+func dashboardMetadata(ctx context.Context) dashboardMeta {
 	auditNamespace := ""
 	if k8sMode {
 		auditNamespace = effectiveDashboardAuditNamespace()
@@ -216,7 +216,7 @@ func dashboardMetadata() dashboardMeta {
 		Mode:           currentModeLabel(),
 		Namespace:      namespace,
 		AuditNamespace: auditNamespace,
-		Groups:         filterCatalog(dashboardCatalog()),
+		Groups:         filterCatalog(ctx, dashboardCatalog()),
 		HasEvents:      true,
 		Observability: dashboardObservability{
 			JaegerURL:  dashboardPublicURL(os.Getenv("KOGNITION_DASHBOARD_JAEGER_URL")),
@@ -229,11 +229,11 @@ func dashboardMetadata() dashboardMeta {
 // (k8s mode only). In standalone mode the full catalog is returned.
 // On discovery failure in k8s mode this returns an empty catalog (fail-closed)
 // rather than the full catalog, which would expose kinds whose CRDs may not exist.
-func filterCatalog(groups []dashboardGroup) []dashboardGroup {
+func filterCatalog(ctx context.Context, groups []dashboardGroup) []dashboardGroup {
 	if !k8sMode {
 		return groups
 	}
-	available, err := k8sAvailableKognitionResources()
+	available, err := k8sAvailableKognitionResourcesCtx(ctx)
 	if err != nil || available == nil {
 		return []dashboardGroup{}
 	}
@@ -254,12 +254,12 @@ func filterCatalog(groups []dashboardGroup) []dashboardGroup {
 
 // handleDashNamespaces returns the list of namespaces in the cluster (k8s mode only).
 // In standalone mode it returns an empty list so the UI can fall back to free-text input.
-func handleDashNamespaces(w http.ResponseWriter, _ *http.Request) {
+func handleDashNamespaces(w http.ResponseWriter, r *http.Request) {
 	if !k8sMode {
 		writeJSON(w, http.StatusOK, []string{})
 		return
 	}
-	ns, err := k8sListNamespaces()
+	ns, err := k8sListNamespacesCtx(r.Context())
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -270,7 +270,7 @@ func handleDashNamespaces(w http.ResponseWriter, _ *http.Request) {
 func handleDashList(w http.ResponseWriter, r *http.Request) {
 	kind := r.PathValue("kind")
 	ns := dashboardNamespace(r)
-	body, err := dashList(ns, kind)
+	body, err := dashList(r.Context(), ns, kind)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -282,7 +282,7 @@ func handleDashGet(w http.ResponseWriter, r *http.Request) {
 	kind := r.PathValue("kind")
 	name := r.PathValue("name")
 	ns := dashboardNamespace(r)
-	body, err := dashGet(ns, kind, name)
+	body, err := dashGet(r.Context(), ns, kind, name)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -350,7 +350,7 @@ func handleDashUpdate(w http.ResponseWriter, r *http.Request) {
 	// Make sure we send a resourceVersion: fetch current if missing so the user
 	// can paste a clean manifest without it.
 	if _, ok := meta["resourceVersion"]; !ok || meta["resourceVersion"] == "" {
-		if existing, err := dashGet(ns, kind, name); err == nil && len(existing) > 0 {
+		if existing, err := dashGet(r.Context(), ns, kind, name); err == nil && len(existing) > 0 {
 			var cur map[string]any
 			if jsonErr := json.Unmarshal(existing, &cur); jsonErr == nil {
 				if cm, ok := cur["metadata"].(map[string]any); ok {
@@ -362,7 +362,7 @@ func handleDashUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	body, err := dashUpdate(ns, kind, name, obj)
+	body, err := dashUpdate(r.Context(), ns, kind, name, obj)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -478,7 +478,7 @@ func handleDashCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	body, err := dashCreate(ns, kind, obj)
+	body, err := dashCreate(r.Context(), ns, kind, obj)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -508,7 +508,7 @@ func handleDashDelete(w http.ResponseWriter, r *http.Request) {
 	kind := r.PathValue("kind")
 	name := r.PathValue("name")
 	ns := dashboardNamespace(r)
-	if err := dashDelete(ns, kind, name); err != nil {
+	if err := dashDelete(r.Context(), ns, kind, name); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -571,30 +571,30 @@ func dashboardNamespace(r *http.Request) string {
 	return namespace
 }
 
-func dashList(ns, kind string) ([]byte, error) {
+func dashList(ctx context.Context, ns, kind string) ([]byte, error) {
 	if k8sMode {
-		return k8sList(ns, kind)
+		return k8sListCtx(ctx, ns, kind)
 	}
 	return doGet(apiURL(ns, kind))
 }
 
-func dashGet(ns, kind, name string) ([]byte, error) {
+func dashGet(ctx context.Context, ns, kind, name string) ([]byte, error) {
 	if k8sMode {
-		return k8sGet(ns, kind, name)
+		return k8sGetCtx(ctx, ns, kind, name)
 	}
 	return doGet(apiURLName(ns, kind, name))
 }
 
-func dashUpdate(ns, kind, name string, obj map[string]any) ([]byte, error) {
+func dashUpdate(ctx context.Context, ns, kind, name string, obj map[string]any) ([]byte, error) {
 	if k8sMode {
-		return k8sUpdate(ns, obj)
+		return k8sUpdateCtx(ctx, ns, obj)
 	}
 	jsonData, err := json.Marshal(obj)
 	if err != nil {
 		return nil, fmt.Errorf("marshal manifest: %w", err)
 	}
 	url := apiURLName(ns, kind, name)
-	resp, err := doHTTP(context.Background(), "PUT", url, jsonData)
+	resp, err := doHTTP(ctx, "PUT", url, jsonData)
 	if err != nil {
 		return nil, err
 	}
@@ -606,16 +606,16 @@ func dashUpdate(ns, kind, name string, obj map[string]any) ([]byte, error) {
 	return body, nil
 }
 
-func dashCreate(ns, kind string, obj map[string]any) ([]byte, error) {
+func dashCreate(ctx context.Context, ns, kind string, obj map[string]any) ([]byte, error) {
 	if k8sMode {
-		return k8sCreate(ns, obj)
+		return k8sCreateCtx(ctx, ns, obj)
 	}
 	jsonData, err := json.Marshal(obj)
 	if err != nil {
 		return nil, fmt.Errorf("marshal manifest: %w", err)
 	}
 	url := apiURL(ns, kind)
-	resp, err := doHTTP(context.Background(), "POST", url, jsonData)
+	resp, err := doHTTP(ctx, "POST", url, jsonData)
 	if err != nil {
 		return nil, err
 	}
@@ -627,12 +627,12 @@ func dashCreate(ns, kind string, obj map[string]any) ([]byte, error) {
 	return body, nil
 }
 
-func dashDelete(ns, kind, name string) error {
+func dashDelete(ctx context.Context, ns, kind, name string) error {
 	if k8sMode {
-		return k8sDelete(ns, kind, name)
+		return k8sDeleteCtx(ctx, ns, kind, name)
 	}
 	url := apiURLName(ns, kind, name)
-	resp, err := doHTTP(context.Background(), "DELETE", url, nil)
+	resp, err := doHTTP(ctx, "DELETE", url, nil)
 	if err != nil {
 		return err
 	}
