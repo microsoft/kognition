@@ -213,7 +213,7 @@ func TestManagedSPIREChartRequiresCompleteOperatorConfiguration(test *testing.T)
 		test.Run(override, func(test *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			command := append([]string{"template", "security-test", "../../deploy/helm/kognition", "--namespace", "control", "--set", "networkPolicy.kubeletProbeIngressCIDRs[0]=172.16.0.0/12"}, arguments...)
+			command := append([]string{"template", "security-test", "../../deploy/helm/kognition", "--namespace", "control", "--set", "apiserver.auth.allowUnauthenticated=true", "--set", "networkPolicy.kubeletProbeIngressCIDRs[0]=172.16.0.0/12"}, arguments...)
 			command = append(command, "--set", override)
 			output, err := exec.CommandContext(ctx, "helm", command...).CombinedOutput()
 			if err == nil || !strings.Contains(string(output), "Error:") {

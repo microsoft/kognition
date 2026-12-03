@@ -77,9 +77,17 @@ These decisions were accepted on 2026-12-02. Implementation is US-0124.
    static token stays for automation. The token is still sent only to the configured
    server origin and never over plaintext to a non-loopback host. The plugin's token
    audience must match the server's `KOGNITION_OIDC_AUDIENCE`. Reusing client-go's exec
-   authenticator, which already implements the protocol, is the intended way; it is
-   not yet confirmed that it can be used for a non-Kubernetes endpoint, so the first
-   task is a prototype. The CLI does not get a login command of its own: a second token
+   authenticator, which already implements the protocol, is the intended way.
+   **Prototype result (T-0480):** it can be used for a non-Kubernetes endpoint.
+   `execplugin.GetAuthenticator` needs no cluster information, and its
+   `UpdateTransportConfig` plus `transport.HTTPWrappersForConfig` give a round tripper
+   that sets `Authorization: Bearer` from the plugin, caches the credential until its
+   `expirationTimestamp`, and runs the plugin again when it has expired. It sets the
+   header on the request it receives and ignores any origin, so the CLI wraps it: the
+   token is added only for the exact server origin, never to a request that already
+   carries credentials, and a credential that is not a bearer token (a plugin that
+   returns only a client certificate) fails the request instead of sending it
+   unauthenticated. The CLI does not get a login command of its own: a second token
    store and flow would duplicate what these tools do, for less ecosystem fit.
 
 3. **Harden identity mapping to match Kubernetes practice.**
@@ -118,11 +126,63 @@ opt-out is accepted and logged; and the documentation states the position.
 | OD-6b | How does the CLI get a credential? | Exec credential plugin, after a prototype; no built-in login. | CLI work |
 | OD-6c | Does the username default change for existing installs? | No: opt-in through prefixes; new installs default to issuer-qualified. | Identity hardening |
 | OD-6d | Is refusing an unauthenticated non-loopback start acceptable as a default? | Yes, with an explicit opt-out. | Secure default |
+| OD-6e | Which claim is the username by default? | **Open, raised in implementation.** Today `email`, accepted when `email_verified` is absent. Recommendation: `sub` (Kubernetes' default and Microsoft's advice), as a major-version change with a migration note; until then the server warns and the guide recommends `sub` or `oid`. | Default identity |
 
 **Owner confirmation, 2026-12-02.** The owners accepted every proposed default above:
 standalone stays single team (OD-6a); the credential comes from an exec plugin, after a
 prototype (OD-6b); the username default changes only for new installs (OD-6c); and an
 unauthenticated non-loopback start is refused by default (OD-6d).
+
+## Implementation notes (2026-12-02)
+
+Four points where the implementation refines or goes beyond the wording above. The
+owners are asked to confirm them on the pull request; the first three do not change a
+decision, and the fourth is a new open decision (OD-6e).
+
+1. **Email verification follows Kubernetes, not the literal wording.** Decision 3 says
+   to require `email_verified` to be true. Kubernetes refuses an email whose
+   `email_verified` claim is present and false, and accepts a missing claim, because
+   some providers (Microsoft Entra ID among them) do not send it; requiring the claim
+   outright would lock those users out. The default does the same, applies the check
+   whenever the email ends up as the username (including the fallback for a missing
+   username claim), and treats any non-boolean value as not verified.
+   `requireEmailVerifiedClaim` makes a missing claim a refusal too, for providers that
+   always send it.
+2. **"New installs default to issuer-qualified" is replaced by an explicit choice.**
+   Neither the server nor the chart can tell a first install from an upgrade (a GitOps
+   tool renders the chart with no release state, and nothing persists the choice), so
+   any default would either change usernames on upgrade, which breaks approvals and
+   quorum counts, or leave two issuers able to present the same name. Kubernetes' own
+   structured authentication configuration faces the same problem and makes
+   `username.prefix` required whenever a claim is set ("explicitly set it to "" if no
+   prefix is desired"). The chart does the same: with an OIDC issuer and a
+   `usernameClaim` other than `email`, `usernamePrefix` must be set, and the render
+   fails naming the setting and the two answers (`issuer`, or `-` to keep every
+   username as it is). Outside the chart the server does not fail; it warns at every
+   start. The email claim needs no prefix. Flipping a default is a later, major-version
+   decision for the owners (OD-6e).
+3. **The start-up log is keyed on authentication, not on "no per-resource
+   authorization".** Whether policies exist lives in the database, which the server
+   does not read at start. The position is logged at every start when authentication is
+   on, with the required groups when a gate is set, and is not logged when
+   authentication is off (the open-server warning already says so).
+4. **The username claim is itself a risk, and the default is `email`.** Microsoft's
+   guidance for Entra ID is never to use `email`, `preferred_username` or `unique_name`
+   to decide who has access, because they are not unique and administrators (sometimes
+   users) can change them; it recommends the immutable `tid` plus `oid`, or `sub`.
+   Kubernetes defaults to `sub` and requires a verified email. Kognition records the
+   username on approvals, quorum counts, control-plane bindings and audit, and its
+   default is `email` with a missing `email_verified` accepted, which Entra never sends.
+   Within one tenant's issuer this is not the cross-tenant takeover that affects
+   multi-tenant applications, but it is weaker than the guidance. This ADR does not
+   change the default silently. It makes the risk visible (a warning at every start for
+   an email or mutable-claim mapping), documents `sub` and `oid` as the recommended
+   claims with a table of which claims are safe, and asks the owners to decide the
+   default (OD-6e).
+
+The unauthenticated-start refusal covers the API and the gRPC address. The chart fails
+to render, naming the fix, when authentication is off and
+`apiserver.auth.allowUnauthenticated` is not true.
 
 ## Authorization options
 

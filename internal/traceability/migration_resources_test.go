@@ -50,7 +50,7 @@ func TestMigrationContainersHaveResourceBudgets(test *testing.T) {
 		test.Run(scenario.name, func(test *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			arguments := []string{"template", "resource-test", "../../deploy/helm/kognition", "--kube-version", "1.31.1", "--show-only", "templates/migrations-job.yaml"}
+			arguments := []string{"template", "resource-test", "../../deploy/helm/kognition", "--kube-version", "1.31.1", "--set", "apiserver.auth.allowUnauthenticated=true", "--show-only", "templates/migrations-job.yaml"}
 			for _, value := range scenario.values {
 				arguments = append(arguments, "--set", value)
 			}

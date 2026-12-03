@@ -36,7 +36,7 @@ func renderControllerChart(test *testing.T, extra ...string) []runtime.RawExtens
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	args := append([]string{"template", "security-test", "../../deploy/helm/kognition", "--namespace", "control", "--kube-version", "1.30.3", "--set", "mode=kubernetes", "--set", "networkPolicy.kubeletProbeIngressCIDRs[0]=172.16.0.0/12"}, extra...)
+	args := append([]string{"template", "security-test", "../../deploy/helm/kognition", "--namespace", "control", "--kube-version", "1.30.3", "--set", "mode=kubernetes", "--set", "networkPolicy.kubeletProbeIngressCIDRs[0]=172.16.0.0/12", "--set", "apiserver.auth.allowUnauthenticated=true"}, extra...)
 	output, err := exec.CommandContext(ctx, "helm", args...).CombinedOutput()
 	if err != nil {
 		test.Fatalf("render controller RBAC: %v: %s", err, output)

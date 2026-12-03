@@ -257,6 +257,11 @@ apiserver:
   # OIDC provider (Microsoft Entra ID, Google, Auth0, Keycloak/Dex, ...).
   auth:
     enabled: false
+    # With authentication off, the API server refuses to start on a network address
+    # (ADR-0034), and this chart refuses to render, unless this is true. Set it only
+    # for a trusted network such as a local cluster or a demo; anyone who can reach
+    # the server can use the whole API.
+    allowUnauthenticated: false
     oidc:
       # Issuer URL, e.g. https://login.microsoftonline.com/<tenant-id>/v2.0
       issuer: ""
@@ -266,6 +271,20 @@ apiserver:
       usernameClaim: ""
       # Claim mapped to the caller's groups (default: groups).
       groupsClaim: ""
+      # Username prefix. Empty keeps the usernames an existing install already has
+      # (approvals and quorum counts record them). "issuer" qualifies a username that
+      # is not the email claim with "<issuer>#", so two issuers cannot present the same
+      # name, and is recommended for a new install; "-" states "no prefix"; anything
+      # else is used literally. Changing it changes every username: set it before the
+      # first approval, or plan for the change (see the upgrade notes).
+      usernamePrefix: ""
+      # Prefix put in front of every group. requiredGroups and
+      # controlPlaneAdminGroups are compared after the prefix is applied.
+      groupsPrefix: ""
+      # Require the provider's email_verified claim to be present and true when the
+      # email is the username. By default an email is refused only when the claim is
+      # present and false (some providers, such as Microsoft Entra ID, omit it).
+      requireEmailVerifiedClaim: false
       # Optional: require the caller to belong to at least one of these groups.
       requiredGroups: []
     # OIDC groups allowed to create, update, and delete standalone control-plane

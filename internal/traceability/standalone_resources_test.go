@@ -32,7 +32,7 @@ func TestStandaloneWaitContainersHaveResourceBudgets(test *testing.T) {
 			test.Run(component.name+"/"+scenario, func(test *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
-				arguments := []string{"template", "resource-test", "../../deploy/helm/kognition", "--kube-version", "1.31.1", "--show-only", "templates/" + component.template}
+				arguments := []string{"template", "resource-test", "../../deploy/helm/kognition", "--kube-version", "1.31.1", "--set", "apiserver.auth.allowUnauthenticated=true", "--show-only", "templates/" + component.template}
 				expected := []string{"10m", "16Mi", "100m", "32Mi"}
 				if scenario == "custom-budgets" {
 					expected = []string{"20m", "24Mi", "150m", "48Mi"}

@@ -86,12 +86,7 @@ func NewEnvironmentAuthenticator(ctx context.Context) (Authenticator, []string, 
 		chain = append(chain, NewStaticTokenAuthenticator(map[string]string{token: subject}))
 	}
 	if issuer := os.Getenv("KOGNITION_OIDC_ISSUER"); issuer != "" {
-		oidcAuthenticator, err := NewOIDCAuthenticator(ctx, []ProviderConfig{{
-			IssuerURL:     issuer,
-			Audience:      os.Getenv("KOGNITION_OIDC_AUDIENCE"),
-			UsernameClaim: os.Getenv("KOGNITION_OIDC_USERNAME_CLAIM"),
-			GroupsClaim:   os.Getenv("KOGNITION_OIDC_GROUPS_CLAIM"),
-		}})
+		oidcAuthenticator, err := NewOIDCAuthenticator(ctx, []ProviderConfig{ProviderConfigFromEnvironment(issuer)})
 		if err != nil {
 			return nil, nil, err
 		}

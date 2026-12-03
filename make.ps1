@@ -612,6 +612,8 @@ function Target-DeployStandalone {
     $helmArgs = @(
         'upgrade', '--install', $Release, $Chart,
         '--namespace', $Namespace, '--create-namespace',
+        # Local development only: the standalone API server stays unauthenticated (ADR-0034).
+        '--set', 'apiserver.auth.allowUnauthenticated=true',
         '--set', 'apiserver.image.pullPolicy=IfNotPresent',
         '--set', 'controllerManager.image.pullPolicy=IfNotPresent',
         '--set', 'memoryService.image.pullPolicy=IfNotPresent',

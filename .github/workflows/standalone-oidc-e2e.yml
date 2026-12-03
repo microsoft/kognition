@@ -1,0 +1,46 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+# Proves the standalone CLI's credential plugin with a real OpenID Connect provider
+# (Dex) and the real kubelogin plugin, checking the token with the verifier the
+# standalone API server uses (ADR-0034, TC-0426). The script starts and removes its own
+# container.
+name: Standalone OIDC end-to-end
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "internal/auth/**"
+      - "cmd/kognitionctl/cmd/auth*.go"
+      - "e2e/standalone-oidc*"
+      - ".github/workflows/standalone-oidc-e2e.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "internal/auth/**"
+      - "cmd/kognitionctl/cmd/auth*.go"
+      - "e2e/standalone-oidc*"
+      - ".github/workflows/standalone-oidc-e2e.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: standalone-oidc-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  credential-plugin:
+    name: Credential plugin against Dex
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - name: Run the standalone OIDC end-to-end
+        shell: pwsh
+        run: ./e2e/standalone-oidc-e2e.ps1

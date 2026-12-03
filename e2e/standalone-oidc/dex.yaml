@@ -1,0 +1,27 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+# A disposable OpenID Connect provider for e2e/standalone-oidc-e2e.ps1. It has one
+# static user and the password grant enabled so a real credential plugin can sign in
+# without a browser. Test fixture only: the credentials are public.
+issuer: http://127.0.0.1:5556/dex
+storage:
+  type: memory
+web:
+  http: 0.0.0.0:5556
+oauth2:
+  skipApprovalScreen: true
+  passwordConnector: local
+enablePasswordDB: true
+staticPasswords:
+  - email: "admin@example.com"
+    # bcrypt of "password"
+    hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
+    username: "admin"
+    userID: "08a8684b-db88-4b73-90a9-3cd1661f5466"
+staticClients:
+  - id: kognition
+    name: Kognition
+    secret: kognition-secret
+    redirectURIs:
+      - "http://127.0.0.1:8000"

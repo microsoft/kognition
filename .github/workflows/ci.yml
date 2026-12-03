@@ -209,6 +209,16 @@ jobs:
       - name: Install offline model export test dependency
         shell: pwsh
         run: Install-Module powershell-yaml -RequiredVersion 0.4.12 -Scope CurrentUser -Force
+      # The embedded-postgres library downloads PostgreSQL from Maven Central on first use and
+      # reports any non-200 answer as "no version found matching". Cache the download so most
+      # runs make no request; the tests also retry a failed download (internal/pgtest).
+      - name: Cache the embedded PostgreSQL binaries
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.embedded-postgres-go
+          key: embedded-postgres-${{ runner.os }}-${{ hashFiles('go.mod') }}
+          restore-keys: |
+            embedded-postgres-${{ runner.os }}-
       - name: Run integration tests
         env:
           DATABASE_URL: postgres://kognition:kognition@localhost:5432/kognition?sslmode=disable

@@ -28,7 +28,7 @@ func (writer failingDispositionWriter) Write([]byte) (int, error) {
 
 func TestSQLDisposition(t *testing.T) {
 	root := t.TempDir()
-	command := exec.Command("helm", "template", "security-test", "../../deploy/helm/kognition", "--namespace", "control", "--output-dir", root)
+	command := exec.Command("helm", "template", "security-test", "../../deploy/helm/kognition", "--namespace", "control", "--set", "apiserver.auth.allowUnauthenticated=true", "--output-dir", root)
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("render chart: %v\n%s", err, output)
 	}

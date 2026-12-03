@@ -229,12 +229,13 @@ jobs:
           version: v3.16.0
       - name: Lint charts
         run: |
-          helm lint deploy/helm/kognition
+          # The default standalone render needs an explicit statement about authentication (ADR-0034).
+          helm lint deploy/helm/kognition --set apiserver.auth.allowUnauthenticated=true
           helm lint deploy/helm/kognition-knowledge-azuresearch
           helm lint deploy/helm/kognition-knowledge-pgvector
       - name: Render charts (smoke)
         run: |
-          helm template kognition deploy/helm/kognition > /dev/null
+          helm template kognition --set apiserver.auth.allowUnauthenticated=true deploy/helm/kognition > /dev/null
           helm template azuresearch deploy/helm/kognition-knowledge-azuresearch > /dev/null
           helm template pgvector deploy/helm/kognition-knowledge-pgvector > /dev/null
       - name: Run chart regression suites
