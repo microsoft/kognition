@@ -21,6 +21,7 @@ import (
 
 	"github.com/kognition-ai/kognition/internal/memory"
 	adapter "github.com/kognition-ai/kognition/internal/memory/pgvector"
+	"github.com/kognition-ai/kognition/internal/pgtest"
 	storepostgres "github.com/kognition-ai/kognition/internal/store/postgres"
 )
 
@@ -70,7 +71,7 @@ func TestMain(m *testing.M) {
 			RuntimePath(runtimePath),
 	)
 
-	if err := postgres.Start(); err != nil {
+	if err := pgtest.Start(postgres); err != nil {
 		_ = os.RemoveAll(runtimePath)
 		fmt.Printf("failed to start embedded postgres: %v\n", err)
 		os.Exit(1)
