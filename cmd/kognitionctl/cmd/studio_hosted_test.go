@@ -316,7 +316,7 @@ type hostedRoute struct {
 
 const manifest = `{"apiVersion":"kognition.dev/v1alpha1","kind":"Agent","metadata":{"name":"a1"},"spec":{}}`
 
-var hostedRoutes = []hostedRoute{
+var baseHostedRoutes = []hostedRoute{
 	{"GET /api/meta", "GET", "/api/meta", "", true},
 	{"GET /api/namespaces", "GET", "/api/namespaces", "", true},
 	{"GET /api/trust-decisions", "GET", "/api/trust-decisions", "", true},
@@ -335,10 +335,26 @@ var hostedRoutes = []hostedRoute{
 	{"POST /api/studio/profile-digest", "POST", "/api/studio/profile-digest", `{}`, false},
 }
 
+// hostedRoutes is every Studio route with a request that exercises it, including the
+// gallery, whose item ids come from the embedded manifest.
+func hostedRoutes(t *testing.T) []hostedRoute {
+	t.Helper()
+	items, err := loadGallery()
+	if err != nil || len(items) == 0 {
+		t.Fatalf("the gallery has no items to exercise: %v", err)
+	}
+	id := items[0].ID
+	return append(append([]hostedRoute(nil), baseHostedRoutes...),
+		hostedRoute{"GET /api/gallery", "GET", "/api/gallery", "", false},
+		hostedRoute{"GET /api/gallery/{id}/yaml", "GET", "/api/gallery/" + id + "/yaml", "", false},
+		hostedRoute{"POST /api/gallery/{id}/import", "POST", "/api/gallery/" + id + "/import?namespace=team-a", "", true},
+	)
+}
+
 func TestEveryHostedStudioRouteIsInTheRouteTable(t *testing.T) {
 	registered := registeredStudioRoutes(t)
 	listed := map[string]bool{}
-	for _, route := range hostedRoutes {
+	for _, route := range hostedRoutes(t) {
 		listed[route.pattern] = true
 	}
 	var missing []string
@@ -365,6 +381,7 @@ func registeredStudioRoutes(t *testing.T) map[string]bool {
 	wanted := map[string]bool{
 		"registerResourceAPIWithMeta": true, "registerStudioInvokeAPI": true,
 		"registerStudioAccessAPI": true, "registerStudioCollaborationAPI": true, "newHostedStudioHandler": true,
+		"registerGalleryAPI": true,
 	}
 	files, err := filepath.Glob("*.go")
 	if err != nil {
@@ -419,7 +436,7 @@ func TestEveryHostedRouteActsAsTheSignedInPersonAndNoOneElse(t *testing.T) {
 		browser *hostedBrowser
 		subject string
 	}{{"alice", alice, "alice-sub"}, {"bob", bob, "bob-sub"}} {
-		for _, route := range hostedRoutes {
+		for _, route := range hostedRoutes(t) {
 			resetHostedDiscovery()
 			h.kube.reset()
 			person.browser.do(route.method, h.srv.URL+route.path, route.body, nil)
@@ -460,7 +477,7 @@ func TestNoHostedRouteReachesTheClusterWithoutASession(t *testing.T) {
 	h.kube.reset()
 
 	for _, forged := range []string{"", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"} {
-		for _, route := range hostedRoutes {
+		for _, route := range hostedRoutes(t) {
 			var body io.Reader
 			if route.body != "" {
 				body = strings.NewReader(route.body)

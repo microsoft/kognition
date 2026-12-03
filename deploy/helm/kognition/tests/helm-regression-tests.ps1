@@ -1215,6 +1215,32 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # ============================================================
+# Hosted Studio (ADR-0032, TC-0412): opt-in, acts as each person, holds no authority
+# ============================================================
+Write-Host "[Group 15] Hosted Studio" -ForegroundColor Yellow
+$hostedBase = @("mode=kubernetes", "hostedStudio.enabled=true", "hostedStudio.externalURL=https://studio.example.com", "hostedStudio.oidc.issuer=https://idp.example.com", "hostedStudio.oidc.clientID=studio", "hostedStudio.oidc.clientSecret.secretName=studio-oidc")
+Assert-NotContains $workflowDefault "app.kubernetes.io/component: hosted-studio" "Hosted Studio: off by default"
+$hostedOutput = Invoke-HelmTemplate -SetValues $hostedBase
+Assert-Contains $hostedOutput "app.kubernetes.io/component: hosted-studio" "Hosted Studio: renders when enabled"
+Assert-Contains $hostedOutput "automountServiceAccountToken: false" "Hosted Studio: mounts no service account token"
+Assert-Contains $hostedOutput "- --hosted" "Hosted Studio: starts in hosted mode"
+Assert-Contains $hostedOutput "- --session-max=8h" "Hosted Studio: session maximum defaults to the ADR ceiling"
+Assert-Contains $hostedOutput "- --session-idle=30m" "Hosted Studio: idle timeout defaults to the ADR ceiling"
+Assert-Contains $hostedOutput "secretKeyRef" "Hosted Studio: the client secret comes from a Secret"
+Assert-Contains $hostedOutput "path: /auth/healthz" "Hosted Studio: probes use the sessionless health endpoint"
+Assert-NotContains $hostedOutput "--kubeconfig" "Hosted Studio: is never given a kubeconfig"
+$hostedIngress = Invoke-HelmTemplate -SetValues ($hostedBase + @("hostedStudio.ingress.enabled=true", "hostedStudio.ingress.tlsSecretName=studio-tls"))
+Assert-Contains $hostedIngress 'secretName: "studio-tls"' "Hosted Studio: Ingress terminates TLS"
+$hostedLowered = Invoke-HelmTemplate -SetValues ($hostedBase + @("hostedStudio.session.maxHours=4", "hostedStudio.session.idleMinutes=10"))
+Assert-Contains $hostedLowered "- --session-max=4h" "Hosted Studio: the session maximum can be lowered"
+Assert-HelmTemplateFails -SetValues ($hostedBase + @("hostedStudio.session.maxHours=9")) -Pattern @("maxHours") -TestName "Hosted Studio: a session above 8 hours is refused"
+Assert-HelmTemplateFails -SetValues ($hostedBase + @("hostedStudio.session.idleMinutes=31")) -Pattern @("idleMinutes") -TestName "Hosted Studio: an idle timeout above 30 minutes is refused"
+Assert-HelmTemplateFails -SetValues ($hostedBase + @("hostedStudio.externalURL=http://studio.example.com")) -Pattern @("externalURL") -TestName "Hosted Studio: a plain-http address is refused"
+Assert-HelmTemplateFails -SetValues ($hostedBase + @("hostedStudio.replicaCount=2")) -Pattern @("acknowledgeStickySessions") -TestName "Hosted Studio: several replicas need acknowledged sticky routing"
+Assert-HelmTemplateFails -SetValues ($hostedBase + @("hostedStudio.ingress.enabled=true")) -Pattern @("tlsSecretName") -TestName "Hosted Studio: an Ingress without TLS is refused"
+Assert-HelmTemplateFails -SetValues ($hostedBase + @("hostedStudio.serviceAccount.name=kognition-controller")) -Pattern @("serviceAccount", "additional properties") -TestName "Hosted Studio: its account cannot be pointed at a privileged one"
+Assert-HelmTemplateFails -SetValues ($hostedBase + @("hostedStudio.rbac.create=true")) -Pattern @("rbac", "additional properties") -TestName "Hosted Studio: no RBAC can be requested for it"
+# ============================================================
 # RESULTS
 # ============================================================
 Write-Host ""

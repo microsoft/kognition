@@ -134,6 +134,15 @@ go test .\internal\traceability -run 'HumanRole|RenderedHuman|AccessAdminBinds|C
 $env:KUBEBUILDER_ASSETS = (setup-envtest use 1.30.x -p path)
 go test -tags integration -count=1 .\internal\k8s\accesscontrol
 
+# Hosted Studio (ADR-0032) against a real kube-apiserver that trusts a fake OIDC
+# provider: people are allowed and denied by RBAC, the audit log names them, an
+# expired token ends the session, and the Studio account holds no authority with
+# the whole chart installed. Needs helm and the envtest binaries.
+go test -tags integration -count=1 .\cmd\kognitionctl\cmd -run HostedStudio
+go test -race .\internal\studiohosted\... 
+go test .\cmd\kognitionctl\cmd -run 'Hosted'
+go test .\internal\traceability -run HostedStudio
+
 # The same roles on a disposable kind cluster with two credential types (a client
 # certificate from the CSR API and a ServiceAccount token), through install, a
 # helm upgrade that aggregates into the built-in view and edit roles, an upgrade

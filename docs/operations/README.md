@@ -19,6 +19,7 @@ state and execution results for that installation.
 | Existing-installation activation and recovery | [Activation transaction](../features/knowledge-provider-execution/activation-transaction-contract.md). |
 | Settling producers | [Drain verification](../features/knowledge-provider-execution/drain-verification-contract.md). |
 | Authentication, identity and network boundaries | [Security guide](../security.md). |
+| Hosted Studio acting as each signed-in person | [Hosted Studio](hosted-studio.md). |
 | Metrics, logs and opt-in traces | [Observability](../observability.md). |
 | Sample profile and evidence | [Sample matrix](../sample-matrix.md). |
 | Vulnerability reporting | [Security reporting policy](../../SECURITY.md). |

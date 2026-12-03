@@ -161,6 +161,40 @@ invalidated (for example after logout) session cookie is refused. Replay of a
 valid cookie copied to another browser is not a criterion, because decision 2
 does not bind the cookie to a browser (see the residual risk there).
 
+## Implementation notes (T-0464)
+
+Implemented as `kognitionctl studio --hosted` in the existing `ctl` image, with the
+sign-in and session layer in `internal/studiohosted` and an optional, default-off
+`hostedStudio` chart workload. The operator guide is
+[Hosted Studio](../operations/hosted-studio.md). These points go beyond the text above
+and are recorded for the owners to confirm.
+
+1. **Tool endpoint routes are disabled in a hosted Studio** (`/api/invoke/tool` and
+   `/api/tools/{name}/schema` answer 501). They call an address from the Studio pod,
+   which would use the pod's network position and not the person's authority, so a
+   person could reach any address the pod can. Tools remain testable through an agent.
+2. **Renewal must return an ID token naming the same subject.** A provider that omits
+   the ID token on refresh cannot keep a session beyond its token's lifetime. The
+   session ends rather than continuing on an unverified subject.
+3. **The session cookie is SameSite=Lax**, not Strict, because the provider's redirect
+   back is a cross-site navigation and Strict would drop the cookie. Cross-site
+   state-changing requests are refused by `Origin` and `Sec-Fetch-Site` checks plus a
+   session-bound header token that a page on another site cannot read. A login attempt
+   is bound to its browser by a second short-lived cookie, so a callback another person
+   started cannot be completed.
+4. **Token source** defaults to the ID token, which is what a Kubernetes OIDC
+   authenticator expects. RFC 8693 exchange offers the access token by default.
+5. **OD-4b is enforced twice**: the process refuses limits above 8 hours and 30
+   minutes, and the chart schema and templates do the same. The chart refuses any
+   `serviceAccount`, `rbac` or binding key under `hostedStudio`, so the Studio account
+   cannot be pointed at a privileged one, and renders its pod without the
+   `part-of: kognition` label other components admit as a control-plane peer.
+6. **A session that ends shows a banner and keeps unsaved work**, instead of navigating
+   away, so a person can sign in again in a new tab and retry.
+7. **Not verified**: Microsoft Entra ID, whose on-behalf-of flow is outside OD-4d, and
+   admission webhooks as the person, which rely on the cluster and the existing kind-tier
+   principals.
+
 ## Command line and standalone mode
 
 This ADR is about the hosted Studio, but the same question applies to every client,
