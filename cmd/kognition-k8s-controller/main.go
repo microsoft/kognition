@@ -347,7 +347,7 @@ func runControllerWithManager(
 			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), LedgerNamespace: controllerNamespace,
 			ManagedNamespaces: managerOptions(options, logger).ManagedNamespaces,
 			Window:            auditProjection.Window, LagThreshold: auditProjection.LagThreshold,
-			VerifyInterval: time.Hour, Recorder: mgr.GetEventRecorderFor("kognition-audit-projector"),
+			VerifyInterval: time.Hour, Recorder: mgr.GetEventRecorder("kognition-audit-projector"),
 			Registerer: ctrlmetrics.Registry, Logger: logger, Lock: auditPassLock,
 		})
 		if err != nil {

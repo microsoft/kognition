@@ -90,7 +90,7 @@ func EntryFromSegment(entry k8s.AuditBatchEntry) (observability.AuditEntry, erro
 // and sequence stops a segment being moved to another chain or position.
 func SegmentDigest(namespace string, sequence int64, previousDigest string, entries []k8s.AuditBatchEntry) (string, error) {
 	hash := sha256.New()
-	fmt.Fprintf(hash, "%s\n%s\n%d\n%s\n", segmentHeader, namespace, sequence, previousDigest)
+	_, _ = fmt.Fprintf(hash, "%s\n%s\n%d\n%s\n", segmentHeader, namespace, sequence, previousDigest)
 	for index := range entries {
 		encoded, err := json.Marshal(entries[index])
 		if err != nil {

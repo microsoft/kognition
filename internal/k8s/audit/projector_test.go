@@ -18,7 +18,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -35,7 +35,7 @@ type projectorFixture struct {
 	client    client.Client
 	ledger    *ConfigMapStore
 	now       time.Time
-	recorder  *record.FakeRecorder
+	recorder  *events.FakeRecorder
 	projector *Projector
 }
 
@@ -53,7 +53,7 @@ func newProjectorFixture(t *testing.T, managed ...string) *projectorFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &projectorFixture{t: t, client: cl, ledger: ledger, now: projectorStart.Add(time.Hour), recorder: record.NewFakeRecorder(256)}
+	f := &projectorFixture{t: t, client: cl, ledger: ledger, now: projectorStart.Add(time.Hour), recorder: events.NewFakeRecorder(256)}
 	if len(managed) == 0 {
 		managed = []string{"team-a", "team-b"}
 	}
@@ -413,6 +413,50 @@ func TestProjectorReportsAnAlteredSegmentAndDoesNotRepairIt(t *testing.T) {
 	}
 	if f.segments("team-a")[0].Spec.Entries[0].Verb != "delete" {
 		t.Fatal("the projector rewrote evidence instead of reporting it")
+	}
+}
+
+func drainEvents(recorder *events.FakeRecorder) []string {
+	var out []string
+	for {
+		select {
+		case event := <-recorder.Events:
+			out = append(out, event)
+		default:
+			return out
+		}
+	}
+}
+
+func TestProjectorRaisesEachFindingOnceAndAgainWhenItChanges(t *testing.T) {
+	f := newProjectorFixture(t)
+	f.write("team-a", projectorStart, 1, `{"prompt":"summarize the contract"}`)
+	f.run()
+	f.run()
+	got := drainEvents(f.recorder)
+	if len(got) != 1 || !strings.Contains(got[0], "AuditBatchNotProjected") || !strings.Contains(got[0], ReasonContent) {
+		t.Fatalf("a content finding must raise one event, not one per pass: %v", got)
+	}
+
+	f.write("team-a", projectorStart.Add(time.Hour), 2, okDetails)
+	f.now = projectorStart.Add(3 * time.Hour)
+	f.run()
+	segment := f.segments("team-a")[0]
+	segment.Spec.Entries[0].Verb = "delete"
+	if err := f.client.Update(context.Background(), &segment); err != nil {
+		t.Fatal(err)
+	}
+	f.run()
+	f.run()
+	got = drainEvents(f.recorder)
+	broken := 0
+	for _, event := range got {
+		if strings.Contains(event, "AuditChainBroken") {
+			broken++
+		}
+	}
+	if broken != 1 {
+		t.Fatalf("an altered segment must raise one AuditChainBroken event, got %d in %v", broken, got)
 	}
 }
 

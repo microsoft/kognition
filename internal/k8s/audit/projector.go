@@ -17,7 +17,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	k8s "github.com/kognition-ai/kognition/api/k8s/v1alpha1"
@@ -69,7 +69,7 @@ type ProjectorConfig struct {
 	// Zero verifies on every run.
 	VerifyInterval time.Duration
 	Now            func() time.Time
-	Recorder       record.EventRecorder
+	Recorder       events.EventRecorder
 	Registerer     prometheus.Registerer
 	Logger         *zap.Logger
 	// Lock, when set, is held for each pass so retention never runs inside one.
@@ -815,7 +815,7 @@ func (p *Projector) reportProblems(report ProjectionReport) {
 	for _, item := range report.Unprojectable {
 		configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: p.cfg.LedgerNamespace, Name: item.Batch}}
 		note("batch/"+item.Batch, item.Reason+": "+item.Detail, func() {
-			p.cfg.Recorder.Event(configMap, corev1.EventTypeWarning, "AuditBatchNotProjected", item.Reason+": "+item.Detail)
+			p.cfg.Recorder.Eventf(configMap, nil, corev1.EventTypeWarning, "AuditBatchNotProjected", "Project", "%s: %s", item.Reason, item.Detail)
 		})
 	}
 	for namespace, count := range report.Unmanaged {
@@ -826,7 +826,7 @@ func (p *Projector) reportProblems(report ProjectionReport) {
 			key := fmt.Sprintf("chain/%s/%d/%s", namespace, problem.Sequence, problem.Kind)
 			segment := &k8s.AuditBatch{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: SegmentName(problem.Sequence)}}
 			note(key, problem.Detail, func() {
-				p.cfg.Recorder.Event(segment, corev1.EventTypeWarning, "AuditChainBroken", problem.String())
+				p.cfg.Recorder.Eventf(segment, nil, corev1.EventTypeWarning, "AuditChainBroken", "Verify", "%s", problem.String())
 			})
 		}
 	}
