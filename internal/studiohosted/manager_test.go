@@ -143,7 +143,16 @@ func (h *harness) newBrowser() *browser {
 	}}
 }
 
-func (b *browser) do(method, target string, mutate func(*http.Request)) (*http.Response, string) {
+// testResponse is what a test needs from a response whose body has already been read and closed.
+type testResponse struct {
+	StatusCode int
+	Header     http.Header
+	cookies    []*http.Cookie
+}
+
+func (r testResponse) Cookies() []*http.Cookie { return r.cookies }
+
+func (b *browser) do(method, target string, mutate func(*http.Request)) (testResponse, string) {
 	b.h.t.Helper()
 	req, err := http.NewRequest(method, target, nil)
 	if err != nil {
@@ -158,10 +167,10 @@ func (b *browser) do(method, target string, mutate func(*http.Request)) (*http.R
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(resp.Body)
-	return resp, string(body)
+	return testResponse{StatusCode: resp.StatusCode, Header: resp.Header, cookies: resp.Cookies()}, string(body)
 }
 
-func (b *browser) get(path string, headers ...string) (*http.Response, string) {
+func (b *browser) get(path string, headers ...string) (testResponse, string) {
 	return b.do(http.MethodGet, b.h.srv.URL+path, func(r *http.Request) {
 		for i := 0; i+1 < len(headers); i += 2 {
 			r.Header.Set(headers[i], headers[i+1])
@@ -171,7 +180,7 @@ func (b *browser) get(path string, headers ...string) (*http.Response, string) {
 
 var apiHeaders = []string{"Accept", "application/json", "Sec-Fetch-Mode", "cors"}
 
-func (b *browser) api(path string) (*http.Response, string) { return b.get(path, apiHeaders...) }
+func (b *browser) api(path string) (testResponse, string) { return b.get(path, apiHeaders...) }
 
 // startLogin runs the sign-in as far as the provider's answer, and returns the
 // callback address the provider sent the browser to.
@@ -197,7 +206,7 @@ func (b *browser) startLogin(returnTo string) string {
 }
 
 // login signs the browser in and returns the callback's response.
-func (b *browser) login(returnTo string) *http.Response {
+func (b *browser) login(returnTo string) testResponse {
 	b.h.t.Helper()
 	callback := b.startLogin(returnTo)
 	resp, _ := b.do(http.MethodGet, callback, nil)
