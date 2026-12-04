@@ -30,6 +30,10 @@ file, an exec plugin, `KOGNITION_API_TOKEN` or a mounted service account token.
 
 ## Before you install
 
+- **Every address is https.** Studio refuses to start if the issuer's discovery document
+  advertises an authorization, token or JWKS endpoint that is not https, or if the
+  Kubernetes API server address is not https or carries credentials. A client secret, an
+  authorization code, a refresh token or a person's bearer token never crosses plain http.
 - **The API server must trust your identity provider.** Configure the Kubernetes API
   server's OIDC authentication (`--oidc-issuer-url`, `--oidc-client-id`,
   `--oidc-username-claim`, `--oidc-groups-claim`, or the structured authentication
@@ -66,7 +70,21 @@ hostedStudio:
       - namespaceSelector:
           matchLabels:
             kubernetes.io/metadata.name: ingress-nginx
+
+# The NetworkPolicy must say how Studio reaches the API server and how the kubelet
+# probes it. List the reviewed addresses, or use the Cilium entity policies below.
+networkPolicy:
+  kubeletProbeIngressCIDRs: ["10.0.0.0/16"]      # node CIDRs that run kubelet probes
+  kubernetesApiEgressCIDRs: ["10.96.0.1/32", "10.0.0.4/32"]   # the API Service and its endpoints
 ```
+
+The two settings are required because a port rule cannot know them. The kubelet probes come
+from the node, not a pod. The API server's endpoints answer on 6443, so allowing port 443
+alone times out on a network that enforces policy after Service translation. On Cilium,
+set `networkPolicy.ciliumHostProbeIngress` and `networkPolicy.ciliumApiServerEgress`
+instead (with `admissionGuard.stdioIsolationProfile=cilium`); the chart then renders
+Studio's own `CiliumNetworkPolicy` objects for both. The chart refuses to render the policy
+without one of the two ways of each, so a policy that would cut Studio off never installs.
 
 The chart renders a Deployment, a Service, an optional Ingress and a NetworkPolicy. It
 rejects, at render time: an address that is not https, an issuer that is not https, a
@@ -101,6 +119,18 @@ Sessions live in memory. Restarting a pod signs everyone out. With more than one
 replica, your ingress must send a person to the same replica every time; set
 `acknowledgeStickySessions: true` once it does. The Service uses `ClientIP` affinity as
 a fallback.
+
+The session's idle timeout counts only what the person does. A page left open polls the
+cluster in the background (a running workflow, for example); those reads mark themselves
+as background, the server checks that the session is alive for them but does not count them
+as activity, and so an unattended tab reaches the idle limit and signs out. A change is
+always activity, even if a client marks it background.
+
+Studio checks the person's token at each request it makes to the cluster, not once when a
+browser request begins. A token renewed during a long request, such as a chat that waits
+minutes for an agent, is the one the next call carries, and once the session has ended
+nothing more is sent. Signing in again from the same browser ends that browser's earlier
+session.
 
 A session ends, and nothing is tried in its place, when:
 
@@ -154,6 +184,7 @@ Every other request needs a valid session and the external `Host`.
 | Symptom | Cause |
 | --- | --- |
 | Studio exits with "holds no credential of its own; remove ..." | A kubeconfig, token file, plugin, `KOGNITION_API_TOKEN` or a mounted service account token is present. Remove it; the chart sets `automountServiceAccountToken: false`. |
+| Studio exits naming an "https" endpoint | The provider's discovery document advertises an `http://` authorization, token or JWKS URL, or `--kube-api-server` is not https. Fix the provider's configured URLs. |
 | Studio exits at start naming the provider | The issuer is unreachable or not https. Studio checks it at start so a misconfigured Studio does not run. Use `--oidc-ca-file` (`oidc.caSecret`) for a private CA. |
 | Sign-in ends with "sign-in failed" | Check the redirect URI registered at the provider, the client secret, and that the provider returns an ID token and (for refresh) a refresh token. Studio logs the reason without any token. |
 | Everything returns 403 naming the person | The API server accepted the token and RBAC denied it. Bind the person's name, as the API server derives it (including any username prefix), to a Kognition role. |

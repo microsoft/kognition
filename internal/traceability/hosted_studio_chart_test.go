@@ -15,8 +15,9 @@ import (
 	"k8s.io/apimachinery/pkg/util/yaml"
 )
 
-// hostedStudioValues is the smallest configuration that turns hosted Studio on.
-var hostedStudioValues = []string{
+// hostedStudioBase is hosted Studio switched on, with nothing that says how it reaches the
+// Kubernetes API.
+var hostedStudioBase = []string{
 	"--set", "mode=kubernetes",
 	"--set", "hostedStudio.enabled=true",
 	"--set", "hostedStudio.externalURL=https://studio.example.com",
@@ -24,6 +25,10 @@ var hostedStudioValues = []string{
 	"--set", "hostedStudio.oidc.clientID=studio",
 	"--set", "hostedStudio.oidc.clientSecret.secretName=studio-oidc",
 }
+
+// hostedStudioValues is the smallest configuration that renders: Studio's egress policy
+// also needs reviewed API Service and endpoint addresses.
+var hostedStudioValues = append(append([]string{}, hostedStudioBase...), "--set", "networkPolicy.kubernetesApiEgressCIDRs[0]=10.0.0.1/32")
 
 type renderedObject map[string]any
 
@@ -276,4 +281,65 @@ func contains(values []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestHostedStudioNetworkPolicyNeedsReviewedAPIAddresses(test *testing.T) {
+	withoutAddresses := hostedStudioBase
+	// Port 443 alone does not reach an API server whose endpoints answer on 6443, so a
+	// policy with no reviewed addresses would time out and look like an outage.
+	if output, err := runHelmTemplate(test, withoutAddresses...); err == nil || !strings.Contains(string(output), "kubernetesApiEgressCIDRs") {
+		test.Fatalf("Studio's NetworkPolicy without reviewed API addresses must be refused with a message naming them, got err=%v\n%s", err, output[:min(len(output), 300)])
+	}
+	// The other ways to say the same thing are accepted.
+	for name, extra := range map[string][]string{
+		"the policy switched off":     {"--set", "hostedStudio.networkPolicy.enabled=false"},
+		"an entity policy for Cilium": {"--set", "networkPolicy.enabled=true", "--set", "networkPolicy.ciliumApiServerEgress=true", "--set", "admissionGuard.stdioIsolationProfile=cilium"},
+	} {
+		if output, err := runHelmTemplate(test, append(append([]string{}, withoutAddresses...), extra...)...); err != nil {
+			test.Fatalf("%s must render: %v\n%s", name, err, output[:min(len(output), 400)])
+		}
+	}
+}
+
+func TestHostedStudioNetworkPolicyNeedsAProbePath(test *testing.T) {
+	noProbe := append(append([]string{}, hostedStudioValues...), "--set", "networkPolicy.kubeletProbeIngressCIDRs=null")
+	if output, err := runHelmTemplate(test, noProbe...); err == nil || !strings.Contains(string(output), "probes are blocked") {
+		test.Fatalf("a NetworkPolicy that blocks the kubelet's probes must be refused with a message naming the setting, got err=%v\n%s", err, output[:min(len(output), 300)])
+	}
+	if output, err := runHelmTemplate(test, append(append([]string{}, noProbe...), "--set", "hostedStudio.networkPolicy.enabled=false")...); err != nil {
+		test.Fatalf("with the policy off no probe path is needed: %v\n%s", err, output[:min(len(output), 300)])
+	}
+}
+
+func TestHostedStudioIsSelectedByTheCiliumPolicies(test *testing.T) {
+	objects := renderObjects(test, append(append([]string{}, hostedStudioValues...),
+		"--set", "networkPolicy.enabled=true", "--set", "networkPolicy.ciliumHostProbeIngress=true",
+		"--set", "networkPolicy.ciliumApiServerEgress=true", "--set", "admissionGuard.stdioIsolationProfile=cilium")...)
+	var probes, api renderedObject
+	for _, object := range objects {
+		if object.kind() != "CiliumNetworkPolicy" || !strings.HasSuffix(object.name(), "-studio-probes") && !strings.HasSuffix(object.name(), "-studio-kubernetes-api") {
+			continue
+		}
+		if strings.HasSuffix(object.name(), "-studio-probes") {
+			probes = object
+		} else {
+			api = object
+		}
+	}
+	if probes == nil || api == nil {
+		test.Fatalf("hosted Studio must have its own Cilium probe and API policies; probes=%v api=%v", probes != nil, api != nil)
+	}
+	for name, policy := range map[string]renderedObject{"probe": probes, "API": api} {
+		selector := policy["spec"].(map[string]any)["endpointSelector"].(map[string]any)["matchLabels"].(map[string]any)
+		if selector["k8s:app.kubernetes.io/component"] != "hosted-studio" {
+			test.Fatalf("the %s policy must select the hosted Studio pod, got %v", name, selector)
+		}
+	}
+	egress := api["spec"].(map[string]any)["egress"].([]any)[0].(map[string]any)
+	if entities := egress["toEntities"].([]any); len(entities) != 2 {
+		test.Fatalf("the API policy must reach the host and the kube-apiserver entities, got %v", entities)
+	}
+	if ports := egress["toPorts"].([]any)[0].(map[string]any)["ports"].([]any); len(ports) != 2 {
+		test.Fatalf("the API policy must allow 443 and 6443, got %v", ports)
+	}
 }

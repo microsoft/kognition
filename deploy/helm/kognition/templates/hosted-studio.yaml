@@ -259,6 +259,19 @@ spec:
                   number: {{ $port }}
 {{- end }}
 {{- if $s.networkPolicy.enabled }}
+{{- /*
+The policy must not cut Studio off from what it needs, so the chart refuses to render it
+unless the two paths a plain port rule cannot know are stated. The kubelet probes come from
+the node, not from a pod. The API server's backing endpoints answer on 6443 (443 is the
+Service), so allowing 443 alone times out on a network that enforces policy after Service
+translation. Either list the reviewed addresses or use the Cilium entity policies below.
+*/ -}}
+{{- if and (not .Values.networkPolicy.kubeletProbeIngressCIDRs) (not .Values.networkPolicy.ciliumHostProbeIngress) }}
+{{- fail "hostedStudio.networkPolicy.enabled needs networkPolicy.kubeletProbeIngressCIDRs (the node CIDRs that run kubelet probes) or networkPolicy.ciliumHostProbeIngress=true, or the readiness and liveness probes are blocked" }}
+{{- end }}
+{{- if and (not .Values.networkPolicy.kubernetesApiEgressCIDRs) (not .Values.networkPolicy.ciliumApiServerEgress) }}
+{{- fail "hostedStudio.networkPolicy.enabled needs networkPolicy.kubernetesApiEgressCIDRs (the reviewed API Service and endpoint CIDRs) or networkPolicy.ciliumApiServerEgress=true, or Studio cannot reach the Kubernetes API" }}
+{{- end }}
 ---
 # Studio's only inbound traffic is from the peers listed in hostedStudio.networkPolicy.ingressFrom
 # (the same namespace when empty), and it may reach DNS, the identity provider and
@@ -309,5 +322,44 @@ spec:
         - port: 6443
           protocol: TCP
     {{- end }}
+{{- if .Values.networkPolicy.ciliumHostProbeIngress }}
+---
+# Cilium: let the kubelet probe Studio by host and health entity, as it does the other components.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ printf "%s-probes" $name }}
+  namespace: {{ .Release.Namespace }}
+  {{- include "kognition.ciliumProbeOwnership" . | nindent 2 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      k8s:app.kubernetes.io/component: hosted-studio
+      k8s:app.kubernetes.io/instance: {{ .Release.Name }}
+  {{- include "kognition.ciliumProbeIngress" (dict "port" 8080) | nindent 2 }}
+{{- end }}
+{{- if .Values.networkPolicy.ciliumApiServerEgress }}
+---
+# Cilium: reach the API server by entity, wherever its endpoints are.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ printf "%s-kubernetes-api" $name }}
+  namespace: {{ .Release.Namespace }}
+  {{- include "kognition.ciliumProbeOwnership" . | nindent 2 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      k8s:app.kubernetes.io/component: hosted-studio
+      k8s:app.kubernetes.io/instance: {{ .Release.Name }}
+  egress:
+    - toEntities: [host, kube-apiserver]
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+            - port: "6443"
+              protocol: TCP
+{{- end }}
 {{- end }}
 {{- end }}

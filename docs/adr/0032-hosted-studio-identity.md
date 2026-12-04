@@ -191,7 +191,17 @@ and are recorded for the owners to confirm.
    `part-of: kognition` label other components admit as a control-plane peer.
 6. **A session that ends shows a banner and keeps unsaved work**, instead of navigating
    away, so a person can sign in again in a new tab and retry.
-7. **Not verified**: Microsoft Entra ID, whose on-behalf-of flow is outside OD-4d, and
+7. **Review of the first implementation changed four things.** (a) Every endpoint a person's
+   credential or the client's secret can reach must be https: the discovered
+   authorization, token and JWKS URLs and the Kubernetes API server address are verified
+   at start, because an https issuer chooses where the rest of the flow goes and client-go
+   keeps the scheme it is given. (b) The person's token is resolved at each request to the
+   cluster, not once per browser request, so renewal works during a long request and an
+   ended session sends nothing. (c) Reads the page makes on a timer are marked background
+   and do not count as activity, so an unattended tab cannot defeat the idle timeout; a
+   change always counts. (d) Signing in again from a browser ends its earlier session, and
+   the page reads the CSRF proof fresh for each change.
+8. **Not verified**: Microsoft Entra ID, whose on-behalf-of flow is outside OD-4d, and
    admission webhooks as the person, which rely on the cluster and the existing kind-tier
    principals.
 

@@ -1228,7 +1228,7 @@ if ($LASTEXITCODE -ne 0) {
 # Hosted Studio (ADR-0032, TC-0412): opt-in, acts as each person, holds no authority
 # ============================================================
 Write-Host "[Group 15] Hosted Studio" -ForegroundColor Yellow
-$hostedBase = @("mode=kubernetes", "hostedStudio.enabled=true", "hostedStudio.externalURL=https://studio.example.com", "hostedStudio.oidc.issuer=https://idp.example.com", "hostedStudio.oidc.clientID=studio", "hostedStudio.oidc.clientSecret.secretName=studio-oidc")
+$hostedBase = @("mode=kubernetes", "hostedStudio.enabled=true", "hostedStudio.externalURL=https://studio.example.com", "hostedStudio.oidc.issuer=https://idp.example.com", "hostedStudio.oidc.clientID=studio", "hostedStudio.oidc.clientSecret.secretName=studio-oidc", "networkPolicy.kubernetesApiEgressCIDRs[0]=10.0.0.1/32")
 Assert-NotContains $workflowDefault "app.kubernetes.io/component: hosted-studio" "Hosted Studio: off by default"
 $hostedOutput = Invoke-HelmTemplate -SetValues $hostedBase
 Assert-Contains $hostedOutput "app.kubernetes.io/component: hosted-studio" "Hosted Studio: renders when enabled"
@@ -1250,6 +1250,11 @@ Assert-HelmTemplateFails -SetValues ($hostedBase + @("hostedStudio.replicaCount=
 Assert-HelmTemplateFails -SetValues ($hostedBase + @("hostedStudio.ingress.enabled=true")) -Pattern @("tlsSecretName") -TestName "Hosted Studio: an Ingress without TLS is refused"
 Assert-HelmTemplateFails -SetValues ($hostedBase + @("hostedStudio.serviceAccount.name=kognition-controller")) -Pattern @("serviceAccount", "additional properties") -TestName "Hosted Studio: its account cannot be pointed at a privileged one"
 Assert-HelmTemplateFails -SetValues ($hostedBase + @("hostedStudio.rbac.create=true")) -Pattern @("rbac", "additional properties") -TestName "Hosted Studio: no RBAC can be requested for it"
+Assert-HelmTemplateFails -SetValues (@("apiserver.auth.allowUnauthenticated=true", "networkPolicy.kubeletProbeIngressCIDRs[0]=172.16.0.0/12") + ($hostedBase | Where-Object { $_ -notlike "networkPolicy.kubernetesApiEgressCIDRs*" })) -Pattern @("kubernetesApiEgressCIDRs") -TestName "Hosted Studio: its NetworkPolicy needs reviewed API addresses"
+$hostedCilium = Invoke-HelmTemplate -SetValues ($hostedBase + @("networkPolicy.enabled=true", "networkPolicy.ciliumHostProbeIngress=true", "networkPolicy.ciliumApiServerEgress=true", "admissionGuard.stdioIsolationProfile=cilium"))
+Assert-Contains $hostedCilium "-studio-probes" "Hosted Studio: Cilium probe policy selects Studio"
+Assert-Contains $hostedCilium "-studio-kubernetes-api" "Hosted Studio: Cilium API policy selects Studio"
+
 # ============================================================
 # RESULTS
 # ============================================================

@@ -175,7 +175,7 @@ func (c *oidcCluster) installChartRBAC(ctx context.Context) {
 func hostedStudioHelmValues() []string {
 	return []string{
 		"--set", "mode=kubernetes", "--set", "networkPolicy.kubeletProbeIngressCIDRs[0]=172.16.0.0/12",
-		"--set", "apiserver.auth.allowUnauthenticated=true",
+		"--set", "apiserver.auth.allowUnauthenticated=true", "--set", "networkPolicy.kubernetesApiEgressCIDRs[0]=10.0.0.1/32",
 		"--set", "hostedStudio.enabled=true", "--set", "hostedStudio.externalURL=https://studio.example.com",
 		"--set", "hostedStudio.oidc.issuer=https://idp.example.com", "--set", "hostedStudio.oidc.clientID=studio",
 	}

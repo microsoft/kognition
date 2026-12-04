@@ -182,6 +182,9 @@ hostedStudio:
     tlsSecretName: ""
   # -- Inbound traffic only from ingressFrom (the same namespace when empty); outbound
   # only to DNS, HTTPS and the API server addresses in networkPolicy.kubernetesApiEgressCIDRs.
+  # The chart refuses to render it unless networkPolicy.kubeletProbeIngressCIDRs (or
+  # ciliumHostProbeIngress) and networkPolicy.kubernetesApiEgressCIDRs (or
+  # ciliumApiServerEgress) say how probes and the API server are reached.
   networkPolicy:
     enabled: true
     ingressFrom: []
