@@ -32,6 +32,11 @@ const (
 	// CSRFHeader carries the session's CSRF token on state-changing requests.
 	CSRFHeader = "X-Kognition-CSRF"
 
+	// BackgroundHeader marks a read the page made on a timer, not because the person did
+	// something. The session must still be alive for it, but it does not count as
+	// activity, so a tab left open cannot keep a session from going idle.
+	BackgroundHeader = "X-Kognition-Background"
+
 	PathLogin    = "/auth/login"
 	PathCallback = "/auth/callback"
 	PathLogout   = "/auth/logout"
@@ -85,6 +90,20 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 		return nil, fmt.Errorf("hosted Studio sign-in: discover the OIDC provider: %w", err)
 	}
 	endpoint := provider.Endpoint()
+	var discovered struct {
+		JWKSURL string `json:"jwks_uri"`
+	}
+	if err := provider.Claims(&discovered); err != nil {
+		return nil, fmt.Errorf("hosted Studio sign-in: read the provider's discovery document: %w", err)
+	}
+	// The issuer is https, but it chooses where the rest of the flow goes. A client
+	// secret, an authorization code or a refresh token must never be sent over plain
+	// http, and signing keys must not be fetched that way.
+	for name, address := range map[string]string{"authorization": endpoint.AuthURL, "token": endpoint.TokenURL, "jwks": discovered.JWKSURL} {
+		if err := requireHTTPS(address); err != nil {
+			return nil, fmt.Errorf("hosted Studio sign-in: the provider's %s endpoint %w", name, err)
+		}
+	}
 	m := &Manager{
 		cfg:         cfg,
 		external:    external,
@@ -234,7 +253,9 @@ func (m *Manager) authenticate(r *http.Request) *Session {
 	if s == nil {
 		return nil
 	}
-	if !s.touch(m.cfg.Now()) {
+	// A background poll must find the session alive but is not the person's activity.
+	background := r.Method == http.MethodGet && r.Header.Get(BackgroundHeader) == "1"
+	if !s.touch(m.cfg.Now(), !background) {
 		m.forget(key)
 		return nil
 	}
@@ -415,6 +436,17 @@ func (m *Manager) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Signing in again replaces the session this browser held, so the earlier cookie
+	// stops working instead of living on until it expires.
+	if previous, err := r.Cookie(SessionCookie); err == nil && previous.Value != "" {
+		m.mu.Lock()
+		old := m.sessions[hashKey(previous.Value)]
+		m.mu.Unlock()
+		if old != nil {
+			old.End()
+		}
+	}
+
 	m.sweep()
 	m.mu.Lock()
 	if len(m.sessions) >= m.cfg.MaxSessions {
@@ -546,6 +578,15 @@ func (m *Manager) exchange(ctx context.Context, subject, subjectType string, now
 		return "", time.Time{}, errExchangeFailed
 	}
 	return resp.AccessToken, now.Add(time.Duration(resp.ExpiresIn) * time.Second), nil
+}
+
+// requireHTTPS refuses anything but an absolute https URL that carries no credentials.
+func requireHTTPS(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return errors.New("must be an https URL")
+	}
+	return nil
 }
 
 // safeReturn keeps a post-sign-in destination on this Studio: a path, never another

@@ -62,6 +62,10 @@ func invokeInteractiveAgentK8s(ctx context.Context, namespace, agentName, messag
 
 		raw, err := k8sGetCtx(ctx, namespace, "agentinstances", instanceName)
 		if err != nil {
+			// A rejected credential or an ended session does not recover by waiting.
+			if credentialEnded(err) {
+				return interactiveAgentResult{}, err
+			}
 			if apierrors.IsForbidden(err) {
 				return interactiveAgentResult{}, explainChatForbidden(fmt.Errorf("get AgentInstance status: %w", err), namespace, "get", "agentinstances", "read the answer")
 			}

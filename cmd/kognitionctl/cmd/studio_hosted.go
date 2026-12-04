@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/kognition-ai/kognition/internal/studiohosted"
 	"github.com/spf13/cobra"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -216,46 +218,94 @@ func hostedKubeFromFlags() (hostedKube, error) {
 	if err != nil {
 		return hostedKube{}, fmt.Errorf("read the API server CA: %w", err)
 	}
-	return hostedKube{host: host, caData: ca}, nil
+	return newHostedKube(host, ca)
 }
 
-// restConfig is the one way a hosted request reaches the cluster: the person's bearer
-// token and nothing else. It is built from nothing rather than from a kubeconfig or
-// in-cluster configuration, so no certificate, token file, exec plugin or
-// impersonation can come with it. A 401 from the cluster ends the session.
-func (k hostedKube) restConfig(bearer string, onUnauthorized func()) *rest.Config {
+// newHostedKube refuses any API server address that is not https: every person's
+// bearer token travels to it, and a CA does not make an http URL secure, because
+// client-go keeps the scheme it is given.
+func newHostedKube(host string, caData []byte) (hostedKube, error) {
+	u, err := url.Parse(host)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+		return hostedKube{}, errors.New("hosted Studio needs an https Kubernetes API server address without credentials: it sends each person's token there")
+	}
+	return hostedKube{host: host, caData: caData}, nil
+}
+
+// credentialEnded reports whether a call failed because the person's credential is no
+// longer accepted: the cluster refused it, or the session is over. Waiting does not help.
+func credentialEnded(err error) bool {
+	return apierrors.IsUnauthorized(err) || errors.Is(err, studiohosted.ErrSessionEnded)
+}
+
+// bearerSource is the signed-in person, as the Kubernetes client sees them: the token
+// to send right now, and a way to end the session when the cluster refuses it.
+type bearerSource interface {
+	Bearer(ctx context.Context) (string, error)
+	End()
+}
+
+// sessionPerson adapts a session. Credential renews the token when it is near its end
+// and fails once the session is over.
+type sessionPerson struct{ session *studiohosted.Session }
+
+func (p sessionPerson) Bearer(ctx context.Context) (string, error) {
+	credential, err := p.session.Credential(ctx)
+	if err != nil {
+		return "", err
+	}
+	return credential.Bearer(), nil
+}
+
+func (p sessionPerson) End() { p.session.End() }
+
+// restConfig is the one way a hosted request reaches the cluster. It is built from
+// nothing rather than from a kubeconfig or in-cluster configuration, so no static token,
+// certificate, token file, exec plugin or impersonation can come with it. The person's
+// token is added by the transport on each request, so a token renewed while a long
+// request is still running is the one the next call carries, and nothing is sent once the
+// session has ended.
+func (k hostedKube) restConfig(person bearerSource) *rest.Config {
 	return &rest.Config{
 		Host:            k.host,
 		TLSClientConfig: rest.TLSClientConfig{CAData: k.caData},
-		BearerToken:     bearer,
 		UserAgent:       hostedUserAgent,
 		QPS:             20,
 		Burst:           40,
 		Timeout:         60 * time.Second,
 		WrapTransport: func(next http.RoundTripper) http.RoundTripper {
-			return endSessionOnUnauthorized{next: next, end: onUnauthorized}
+			return personTransport{next: next, person: person}
 		},
 	}
 }
 
-// endSessionOnUnauthorized ends the person's session when the cluster stops accepting
-// their token, so a revoked or expired token does not linger as a session.
-type endSessionOnUnauthorized struct {
-	next http.RoundTripper
-	end  func()
+// personTransport authenticates each request as the person, and ends their session when
+// the cluster stops accepting their token.
+type personTransport struct {
+	next   http.RoundTripper
+	person bearerSource
 }
 
-func (t endSessionOnUnauthorized) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := t.next.RoundTrip(req)
+func (t personTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	token, err := t.person.Bearer(req.Context())
+	if err != nil {
+		return nil, err
+	}
+	// A RoundTripper must not change the request it is given.
+	authenticated := req.Clone(req.Context())
+	authenticated.Header.Set("Authorization", "Bearer "+token)
+	resp, err := t.next.RoundTrip(authenticated)
 	if err == nil && resp.StatusCode == http.StatusUnauthorized {
-		t.end()
+		t.person.End()
 	}
 	return resp, err
 }
 
-// bindPersonClients gives each request the Kubernetes clients of the person who
-// made it. A request without a session, or whose token cannot be had, never reaches a
-// handler, and a handler that was not wired to these clients finds none.
+// bindPersonClients gives each request the Kubernetes clients of the person who made
+// it. A request without a session never reaches a handler, and a handler that was not
+// wired to these clients finds none. The token is resolved when the clients call the
+// cluster, not here, so a person whose token cannot be renewed still loads the page and
+// is told their session ended by the first call that needs the cluster.
 func (k hostedKube) bindPersonClients(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		session, ok := studiohosted.SessionFrom(r.Context())
@@ -263,12 +313,7 @@ func (k hostedKube) bindPersonClients(next http.Handler) http.Handler {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "sign in required", "login": studiohosted.PathLogin})
 			return
 		}
-		credential, err := session.Credential(r.Context())
-		if err != nil {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "sign in required", "login": studiohosted.PathLogin})
-			return
-		}
-		cfg := k.restConfig(credential.Bearer(), session.End)
+		cfg := k.restConfig(sessionPerson{session})
 		dyn, dynErr := dynamic.NewForConfig(cfg)
 		core, coreErr := kubernetes.NewForConfig(cfg)
 		if dynErr != nil || coreErr != nil {

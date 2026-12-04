@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/kognition-ai/kognition/internal/studiohosted"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -660,6 +661,11 @@ func writeRaw(w http.ResponseWriter, body []byte) {
 }
 
 func writeErr(w http.ResponseWriter, err error) {
+	// An ended hosted session is not a gateway fault: the person has to sign in again.
+	if errors.Is(err, studiohosted.ErrSessionEnded) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "sign in required", "login": studiohosted.PathLogin})
+		return
+	}
 	msg := err.Error()
 	status := http.StatusBadGateway
 	var apiStatus apierrors.APIStatus

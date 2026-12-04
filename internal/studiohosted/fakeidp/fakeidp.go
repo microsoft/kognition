@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -55,6 +56,9 @@ type Server struct {
 	NoExchange bool
 	// WrongNonce makes the ID token carry a nonce the client did not send.
 	WrongNonce bool
+	// HTTPEndpoint names one discovered endpoint ("authorization", "token" or "jwks")
+	// that discovery advertises over plain http, as a misconfigured provider might.
+	HTTPEndpoint string
 
 	clientID     string
 	clientSecret string
@@ -193,12 +197,21 @@ func (s *Server) Mint(u User, audience, nonce string, ttl time.Duration) string 
 	return token
 }
 
+// endpoint is where discovery says a named endpoint is.
+func (s *Server) endpoint(name, path string) string {
+	base := s.Issuer()
+	if s.HTTPEndpoint == name {
+		base = "http://" + strings.TrimPrefix(base, "https://")
+	}
+	return base + path
+}
+
 func (s *Server) discovery(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"issuer":                                s.Issuer(),
-		"authorization_endpoint":                s.Issuer() + "/authorize",
-		"token_endpoint":                        s.Issuer() + "/token",
-		"jwks_uri":                              s.Issuer() + "/jwks",
+		"authorization_endpoint":                s.endpoint("authorization", "/authorize"),
+		"token_endpoint":                        s.endpoint("token", "/token"),
+		"jwks_uri":                              s.endpoint("jwks", "/jwks"),
 		"response_types_supported":              []string{"code"},
 		"subject_types_supported":               []string{"public"},
 		"id_token_signing_alg_values_supported": []string{"RS256"},
@@ -211,15 +224,26 @@ func (s *Server) jwks(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, set)
 }
 
+// registeredRedirect returns the registered redirect URI equal to candidate, or "".
+func (s *Server) registeredRedirect(candidate string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for registered := range s.redirects {
+		if registered == candidate {
+			return registered
+		}
+	}
+	return ""
+}
+
 // authorize signs the configured person in without a prompt and sends the browser
 // back with a one-time code.
 func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	redirect := q.Get("redirect_uri")
-	s.mu.Lock()
-	allowed := s.redirects[redirect]
-	s.mu.Unlock()
-	if q.Get("client_id") != s.clientID || !allowed || q.Get("response_type") != "code" {
+	// The redirect target is the registered URI itself, selected by comparison, and
+	// never the string the request supplied.
+	redirect := s.registeredRedirect(q.Get("redirect_uri"))
+	if q.Get("client_id") != s.clientID || redirect == "" || q.Get("response_type") != "code" {
 		http.Error(w, "invalid_request", http.StatusBadRequest)
 		return
 	}

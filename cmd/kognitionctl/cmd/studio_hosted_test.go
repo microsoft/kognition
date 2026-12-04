@@ -529,15 +529,17 @@ func TestAClusterRejectionOfThePersonsTokenEndsTheirSessionAndNothingElseIsTried
 	}
 }
 
-func TestHostedClientsAreBearerOnly(t *testing.T) {
-	cfg := (hostedKube{host: "https://kube.example", caData: []byte("ca")}).restConfig("person-token", func() {})
-	if cfg.BearerToken != "person-token" || cfg.Host != "https://kube.example" {
+func TestHostedClientsCarryNoCredentialOfTheirOwn(t *testing.T) {
+	cfg := (hostedKube{host: "https://kube.example", caData: []byte("ca")}).restConfig(&fakePerson{token: "person-token"})
+	if cfg.Host != "https://kube.example" || cfg.WrapTransport == nil {
 		t.Fatalf("config = %+v", cfg)
 	}
-	if cfg.BearerTokenFile != "" || cfg.Username != "" || cfg.Password != "" || cfg.ExecProvider != nil || cfg.AuthProvider != nil ||
+	// The person's token is added per request by the transport, so the config holds
+	// no static token, and no other credential of any kind.
+	if cfg.BearerToken != "" || cfg.BearerTokenFile != "" || cfg.Username != "" || cfg.Password != "" || cfg.ExecProvider != nil || cfg.AuthProvider != nil ||
 		cfg.Impersonate.UserName != "" || len(cfg.Impersonate.Groups) != 0 || cfg.Impersonate.UID != "" || len(cfg.Impersonate.Extra) != 0 ||
 		len(cfg.CertData) != 0 || cfg.CertFile != "" || len(cfg.KeyData) != 0 || cfg.KeyFile != "" || cfg.Insecure {
-		t.Fatalf("a hosted config must carry the person's bearer token and nothing else: %+v", cfg)
+		t.Fatalf("a hosted config must carry no credential of its own: %+v", cfg)
 	}
 }
 

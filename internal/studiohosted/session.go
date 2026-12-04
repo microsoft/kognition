@@ -77,15 +77,18 @@ func (s *Session) aliveLocked(now time.Time) bool {
 	return !s.ended && now.Before(s.created.Add(m.MaxSession)) && now.Before(s.lastSeen.Add(m.IdleTimeout))
 }
 
-// touch records activity and reports whether the session is still usable.
-func (s *Session) touch(now time.Time) bool {
+// touch reports whether the session is still usable and, when the request is the
+// person's own activity, records it.
+func (s *Session) touch(now time.Time, activity bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.aliveLocked(now) {
 		s.endLocked()
 		return false
 	}
-	s.lastSeen = now
+	if activity {
+		s.lastSeen = now
+	}
 	return true
 }
 
