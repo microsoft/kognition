@@ -2,9 +2,10 @@
 
 - Status: Proposed. The owners decided OD-7a (2026-12-03) and confirmed OD-7b to OD-7n
   (2026-12-04). A security review (2026-12-04) found no critical issue and its findings
-  are folded into this text; OD-7o, which it added, awaits the owners. The ADR is not
-  accepted until OD-7o is decided and the first part of the platform gate (decision 11,
-  "blocks acceptance") is recorded; the second part blocks T-0462 being done.
+  are folded into this text, and OD-7o, which it added, was decided the same day. The ADR
+  is not accepted until the first part of the platform gate (decision 11, "blocks
+  acceptance") is recorded and OD-6e is settled; the second part blocks T-0462 being
+  done.
 - Date: 2026-12-02. Revised 2026-12-03 and 2026-12-04 (see "Owner decisions and review
   history").
 - Scope: How a person with a least-privilege role invokes an Agent and decides a runtime
@@ -300,12 +301,22 @@ for a server that stores nothing.
    **An approval raised by an agent has no initiator to compare with** (`IsSelfDecision`
    records none for approvals raised by an agent runtime), so a person who holds both
    `kognition-chat` and `kognition-approver` can invoke an Agent and approve the action it
-   raises. The headline flow of this ADR makes that reachable, so it is stated and then
-   bounded (OD-7o): where the approval's policy requires independence, the webhook
-   resolves the owner annotation of the approval's `AgentInstance` and refuses a decision
-   by that owner, as it does for an initiator. Where independence is not required, a
-   person approving what their own invocation raised is allowed, and is the residual in
-   the threat model.
+   raises. The headline flow of this ADR makes that reachable, and it is the
+   human-in-the-loop case that agent frameworks (LangGraph, the OpenAI Agents SDK, Claude
+   Code) treat as normal: the person who runs the agent is the one who approves its
+   actions. So the default is to allow it (OD-7o). Four-eyes control is an opt-in
+   per policy, as in GitHub's "Prevent self-review" and Azure Pipelines' setting for
+   approvers approving their own runs:
+   - A runtime approval policy gains an optional `requireIndependentApprover` (default
+     false; the field's exact home on the Agent or tool policy is decided in T-0462). When
+     it is set, the webhook resolves the owner annotation of the approval's `AgentInstance`
+     and refuses a decision by that owner, as `IsSelfDecision` does for an initiator.
+     Workflow-executor approvals keep their unconditional initiator check.
+   - Every decision records whether the decider was the instance's owner (`selfApproved`)
+     in its evidence, so an auditor can find them whatever the policy said.
+   - The guide says plainly that the flag is not separation of duties by itself: the
+     owner can ask a colleague, and real four-eyes also needs the two roles not to be bound
+     to the same person.
 
    The residual is stated in the threat model: whoever controls the action server can
    present any identity to the webhook, and so can decide an approval as any person who
@@ -585,8 +596,9 @@ principal and a ServiceAccount-token principal alike:
   recorded identically except for the channel value in its evidence (the issuer stays
   `kubernetes.io/tokenreview` in both);
 - an approval cannot be made by its submitter where independence is required, through
-  either channel; where the approval was raised by an agent for an invocation and
-  independence is required, it cannot be made by that invocation's owner (OD-7o); a
+  either channel; where the approval was raised by an agent for an invocation and its
+  policy sets `requireIndependentApprover`, it cannot be made by that invocation's owner
+  (OD-7o), and every decision records `selfApproved`; a
   decision with a stale `expectedResourceVersion` is refused with `409`; and a second
   person deciding an already-decided approval differently gets `409`, not `200`;
 - a request with `dryRun` set is refused on every kind and commits nothing;
@@ -683,7 +695,7 @@ compromised action server.
 | The server is used as a confused deputy to run something the caller may not | The `invoke` check by `SubjectAccessReview` happens before the instance is created; the server never forwards the caller's credential or widens it (decision 5) | None identified |
 | **The action server is compromised: invocations** | It holds only `create`, `get` and `list` on `agentinstances` in declared namespaces, no `impersonate`, `bind`, `escalate`, Secrets or key material (decisions 5 and 13). Admission lets its account create an instance only with an owner annotation and never with the routing annotation, and lets no one else set the owner | **Not merely "creating instances":** whoever controls the server can start any Agent in a managed namespace as any owner, because the server chooses the owner it records and the `invoke` check is made by the server, not by admission. The server's integrity is the boundary; its account, image and deployment are in scope of the security review |
 | **The action server is compromised: approvals** | It holds no binding key and no `RuntimeApproval` write. The webhook accepts the delegated call only from its account, re-runs the `SubjectAccessReview` for the attested identity, and applies the independence and version rules (decision 5) | Whoever controls the server can decide an approval as any person who holds the `approve` right for it and is not its submitter. The decision's channel value names the path, so reviewers can see it; the person is not authenticated a second time. In scope of the security review |
-| A person approves the action their own invocation raised | Where the approval requires independence, the webhook refuses the invocation's owner, resolved from the owner annotation (decision 5, OD-7o) | Where independence is not required, a person holding both `kognition-chat` and `kognition-approver` can approve what their own invocation raised. This is the design of human-in-the-loop on one's own run, not a bypass, and is stated |
+| A person approves the action their own invocation raised | The default allows it (the human-in-the-loop case); a policy that sets `requireIndependentApprover` has the webhook refuse the invocation's owner, resolved from the owner annotation; every decision records `selfApproved` (decision 5, OD-7o) | Where the flag is not set, a person holding both `kognition-chat` and `kognition-approver` can approve what their own invocation raised. Where it is set, the owner can still ask a colleague, so real four-eyes also needs the two roles on different people |
 | `kubectl create --dry-run=server` commits a decision | `dryRun` is refused on every kind (decision 12) | None identified |
 | `system:auth-delegator` widens the server's account | It is the Kubernetes-documented binding for an extension server. It grants cluster-wide `create` on `tokenreviews` and `subjectaccessreviews`, and nothing else | A compromised server can ask the kube-apiserver whether any token is valid and what any identity may do. It learns validity and permissions, not content |
 | Prompts and results land in the kube-apiserver's audit log | The guide says to audit `actions.kognition.dev` at `Metadata`; the server logs no content (decision 14) | An operator who audits at `Request` or `RequestResponse` stores the content in a log the operator owns |
@@ -715,7 +727,7 @@ compromised action server.
 | OD-7l | Who writes the platform audit entry? | **Confirmed 2026-12-04:** the existing webhook admission path, so the server needs no ConfigMap write and the audit-batch policy does not change (decision 8). | T-0462 |
 | OD-7m | Are conversation ids scoped to the owner? | **Confirmed 2026-12-04:** yes, derived from owner and id, for invocations made through the action API (decision 4). | T-0462 |
 | OD-7n | Idempotency and existence disclosure. | **Confirmed 2026-12-04:** an owner-scoped `clientToken` makes create idempotent, and a non-owner's read is `404` (decision 12). | T-0462 |
-| OD-7o | Can a person approve an action raised by their own invocation? | **Proposed (from the security review):** where the approval requires independence, no: the webhook resolves the owner annotation of the approval's `AgentInstance` and refuses that owner, as it does for an initiator. Where independence is not required, yes, and it is a stated residual (decision 5). | ADR acceptance |
+| OD-7o | Can a person approve an action raised by their own invocation? | **Decided 2026-12-04:** yes by default, as in agent frameworks and GitHub; an opt-in `requireIndependentApprover` policy flag makes the webhook refuse the invocation's owner (GitHub's "Prevent self-review", Azure Pipelines' setting); every decision records `selfApproved` (decision 5). | T-0462 |
 
 ## Owner decisions and review history
 
@@ -775,7 +787,8 @@ forbidden subject), the full spec constraint on the narrow admission rule and UI
 comparison, `409` for an already-decided approval, refusing `dryRun`, a stable CA issuer
 so a renewal does not change the trust anchor, a separate probe and metrics listener,
 cache time to live by action, the in-flight limit mechanism, the supply-chain note, the
-agent-raised-approval residual (OD-7o), more threat-model rows, and a platform gate split
+agent-raised-approval case (OD-7o, decided the same day: allowed by default, with an opt-in
+`requireIndependentApprover` and a `selfApproved` record), more threat-model rows, and a platform gate split
 into the part that blocks acceptance and the part that blocks T-0462.
 
 ## Consequences
@@ -832,6 +845,7 @@ the person's own token.
 - [KEP-4601: Authorize with selectors](https://www.kubernetes.dev/resources/keps/4601/)
 - [Amazon EKS: Configuring control plane egress routing][eks-egress]
 - [IETF draft: The Idempotency-Key HTTP header field][idem] (an Internet-Draft, cited as current practice, not as a standard)
+- Self-approval precedents (OD-7o): [GitHub: deployments and environments][gh-env] ("Prevent self-review", opt-in), [GitLab: merge request approval settings][gl-mr] (author cannot approve by default), [Azure Pipelines: approvals][az-appr] (configurable per check), [NIST SP 800-53 AC-5][nist-ac5] (separation of duties)
 - [ADR-0031](0031-kubernetes-human-access-control.md), [ADR-0032](0032-hosted-studio-identity.md),
   [ADR-0033](0033-auditor-access-to-evidence.md), [ADR-0034](0034-standalone-client-identity-authorization.md)
 - [Security guide](../security.md): RuntimeApproval Writer Authority; Resource Webhook Audit Creation
@@ -842,3 +856,7 @@ the person's own token.
 [kubevirt]: https://kubevirt.io/2018/KubeVirt-API-Access-Control.html
 [eks-egress]: https://docs.aws.amazon.com/eks/latest/userguide/control-plane-egress.html
 [idem]: https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/
+[gh-env]: https://docs.github.com/actions/reference/workflows-and-actions/deployments-and-environments
+[gl-mr]: https://docs.gitlab.com/user/project/merge_requests/approvals/settings/
+[az-appr]: https://learn.microsoft.com/en-us/azure/devops/pipelines/process/approvals?view=azure-devops
+[nist-ac5]: https://csrc.nist.gov/projects/cprt/catalog#/cprt/framework/version/SP_800_53_5_1_1/home?element=AC-05
