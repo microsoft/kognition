@@ -2,10 +2,11 @@
 
 - Status: Proposed. The owners decided OD-7a (2026-12-03) and confirmed OD-7b to OD-7n
   (2026-12-04). A security review (2026-12-04) found no critical issue and its findings
-  are folded into this text, and OD-7o, which it added, was decided the same day. The ADR
-  is not accepted until the first part of the platform gate (decision 11, "blocks
-  acceptance") is recorded and OD-6e is settled; the second part blocks T-0462 being
-  done.
+  are folded into this text, and OD-7o, which it added, was decided the same day. The
+  platform gate (decision 11) is now a support matrix: the AKS evidence is recorded, and
+  EKS and GKE are listed as unverified until a probe is run on them. The ADR is not
+  accepted until the kind end-to-end test passes and OD-6e is settled; the per-platform
+  tests block T-0462 being done.
 - Date: 2026-12-02. Revised 2026-12-03 and 2026-12-04 (see "Owner decisions and review
   history").
 - Scope: How a person with a least-privilege role invokes an Agent and decides a runtime
@@ -146,19 +147,37 @@ for a server that stores nothing.
      server started without the `--requestheader-*` flags, which was verified on a
      default API server: the aggregation layer is off, and a server that carried on
      would have nothing to authenticate against;
-   - the allowed-name list is empty, unless an explicit setting says it is accepted.
+   - the allowed-name list is empty and neither of the two settings below applies;
+   - the request-header CA is the same certificate as the cluster's client CA and no
+     common name is configured. Then the name check is the only control, because anyone
+     who can obtain a client certificate from that CA (for example through a
+     certificate signing request) can choose the allowed name. This case has no opt-out.
    It ignores identity headers on any connection that did not present a verified
    certificate. The operator may configure the expected common names (the chart value
    `actionAPI.aggregatorCommonNames`, for example `front-proxy-client`); when set, the
-   server requires the certificate's name to be in both lists. That is the way to run
-   on a platform that publishes an empty list without accepting any name. What each
-   target platform publishes is a verification gate for T-0462 (decision 11), not an
-   assumption. It never accepts a bearer token, a client certificate or a header from
+   server requires the certificate's name to be in both lists. **An empty list is the
+   real default on AKS** (verified on AKS 1.35.9, decision 11), and an operator cannot
+   read the managed proxy certificate to learn its name. So there is a second, explicit
+   setting, `actionAPI.acceptAnyAggregatorName`, which is allowed only when the
+   request-header CA differs from the client CA (the AKS case): the CA then signs only
+   the control plane's proxy certificate, and the name check is defence in depth, not
+   the control. When it is used, the server logs the common name of the first verified
+   aggregator connection (the name of a certificate, not an identity header), so the
+   operator can pin it in `aggregatorCommonNames` and turn the setting off; the guide
+   says to do that. **The server also keeps checking, not only at start.** The library's
+   dynamic request-header authenticator is reported to keep the old CA and allowed names
+   in memory if the ConfigMap is deleted
+   ([kubernetes/kubernetes#140130](https://github.com/kubernetes/kubernetes/issues/140130)),
+   so the server watches the ConfigMap itself, reports not-ready and refuses requests if
+   it disappears or loses its request-header CA, and a test deletes it. What each target
+   platform publishes is recorded with its version and date (decision 11), not assumed. It never accepts a bearer token, a client certificate or a header from
    a client in place of this, so there is exactly one way in. The caller's identity is
    the whole of what the aggregator forwards: username, UID, groups and extra, and all
    four are passed to every `SubjectAccessReview`, because RBAC and webhook authorizers
    may decide on any of them. The UID header is forwarded only on platforms that publish
-   it, so the platform gate records that, and the server never requires it.
+   it, and **AKS 1.35.9 does not** (its ConfigMap has no `requestheader-uid-headers`
+   key), so the server never requires it and ownership there rests on the username;
+   decision 4 states what that means.
 
    **Probes and metrics use a separate listener.** With bearer, client-certificate and
    anonymous authentication all off, a kubelet probe or a metrics scrape cannot
@@ -223,7 +242,10 @@ for a server that stores nothing.
    caller-chosen id, which is part of the visibility ADR-0031 accepted for that path.
 
    Because ownership is a string, the cluster's usernames must be unique across issuers
-   and must not be reassigned to another person. The server cannot see the
+   and must not be reassigned to another person. Where the aggregator forwards no UID
+   (AKS 1.35.9 does not), a deleted and recreated service account that reuses a name also
+   reads its predecessor's results until retention removes them (decision 9), and the
+   guide says to retire a service account's name rather than reuse it. The server cannot see the
    kube-apiserver's authentication configuration and so cannot check this;
    identity-provider integration is the operator's responsibility (ADR-0031), and the
    guide states two requirements: set a username prefix, as Kubernetes' own OIDC
@@ -432,24 +454,50 @@ for a server that stores nothing.
     - A test stops the server on a real cluster and records what discovery and a
       namespace deletion do, so the consequence is measured and documented, not assumed.
 
-    **Platform gate, in two parts.** The part that decides whether the design is viable
-    blocks acceptance of this ADR; the part that is about operating it blocks T-0462 being
-    done. The guide records each for AKS, EKS and GKE.
-    - *Blocks acceptance.* That an `APIService` for a customer extension is supported;
-      what `extension-apiserver-authentication` publishes for
-      `requestheader-allowed-names`, and whether the request-header CA is separate from the
-      cluster's client CA (if they are the same, a holder of any client certificate the CA
-      signs could present the aggregator's name); and that the platform lets the chart bind
-      `system:auth-delegator` and create the `kube-system` RoleBinding. Where a platform
-      publishes an empty list, the guide requires the configured common name from
-      decision 2.
-    - *Blocks T-0462 done.* Whether the platform's own audit log records requests proxied
-      to an extension server; what the platform needs so that its control plane can reach
-      the server's port (security-group, firewall or routing rules; for example, EKS
-      lists aggregated API server requests among the control-plane traffic that leaves
+    **Platform gate: a support matrix, a preflight and a real-cluster test.** Whether a
+    platform works is not one question to answer once; each item below has a defined
+    outcome in this design (works, works with a stated setting, or refuses), so the gate
+    records evidence per platform with its Kubernetes version and date, and the product
+    checks it on every install.
+    - *Evidence so far.* Read-only probe of AKS 1.35.9 (Free tier, Azure CNI with Cilium),
+      2026-12-04, with cluster-admin credentials, using server-side dry-run so nothing was
+      persisted:
+
+      | Item | AKS 1.35.9 |
+      | --- | --- |
+      | Customer `APIService` | The `metrics.k8s.io` `APIService` is Available; a dry-run of `v1alpha1.actions.kognition.dev` was admitted |
+      | `requestheader-allowed-names` | Empty (`[]`): any name signed by the request-header CA is accepted |
+      | Request-header CA vs client CA | Different certificates |
+      | `extension-apiserver-authentication-reader` and `system:auth-delegator` | `metrics-server` holds both; dry-runs of the `kube-system` RoleBinding and the ClusterRoleBinding were admitted |
+      | UID header (`requestheader-uid-headers`) | Not published |
+      | Not verified | AKS Automatic and Azure Policy; the proxy certificate's name; an installer limited by ordinary RBAC (the probe used administrator credentials) |
+
+      EKS and GKE are **unverified**: no probe has been run on either, and neither platform
+      documents the values. `metrics-server` is served as an `APIService` on all three, and
+      KEDA and KubeVirt install the same bindings on managed clusters, which makes support
+      likely but is not evidence. They are listed as "expected to work, unverified" until
+      someone with an account runs the preflight and the test below and the output is added
+      with its version and date.
+    - *Blocks acceptance.* AKS evidence for the items above (recorded) and the end-to-end
+      test on a cluster built with the `--requestheader-*` flags, such as kind (T-0462).
+      It does not wait for EKS or GKE, because the design refuses rather than runs unsafe
+      where a platform differs (decision 2), and the support matrix says which platforms
+      are verified.
+    - *A preflight, read-only.* A command in `kognitionctl`, or a chart pre-install check
+      (T-0462 chooses), reports the ConfigMap and request-header CA presence, the allowed
+      names, whether the request-header CA equals the client CA (by comparing the
+      certificates), whether a UID header is published, and the installer's ability to
+      create the three cluster objects by server-side dry-run. It changes nothing, and its
+      output is what goes in the matrix.
+    - *Blocks T-0462 done, per platform.* The end-to-end test on each platform the guide
+      lists as verified, including whether the platform's own audit log records requests
+      proxied to an extension server; what the platform needs so that its control plane
+      can reach the server's port (security-group, firewall or routing rules; for example,
+      EKS lists aggregated API server requests among the control-plane traffic that leaves
       through the cluster's network interfaces and is subject to its security groups);
-      whether the aggregator forwards the UID header; and whether the cert-manager CA
-      injector is available and supports `APIService` objects.
+      and whether the cert-manager CA injector is available and supports `APIService`
+      objects. A private GKE cluster's firewall and the managed-platform modes with extra
+      policy (AKS Automatic, GKE Autopilot) are part of that evidence, not assumed.
 
 12. **The API contract.** The group is `actions.kognition.dev`, version `v1alpha1`, with
     kinds `AgentInvocation`, `RuntimeApprovalDecision` and
@@ -610,10 +658,16 @@ principal and a ServiceAccount-token principal alike:
   a certificate from another CA, with a valid client certificate or bearer token of the
   cluster, or with a common name that is not allowed, is refused even when it carries
   valid-looking identity headers;
-- the server refuses to start with an empty allowed-name list unless explicitly told
-  otherwise, and reports not-ready and refuses to serve when the request-header CA is
-  absent from the ConfigMap, tested on an API server started without the
-  `--requestheader-*` flags and again with them;
+- the server refuses to start with an empty allowed-name list unless a common name is
+  configured or `acceptAnyAggregatorName` is set; refuses to start when the request-header
+  CA equals the client CA and no common name is configured, even with
+  `acceptAnyAggregatorName`; logs the verified common name once when it is used; and
+  reports not-ready and refuses to serve when the request-header CA is absent from the
+  ConfigMap, or when the ConfigMap is deleted while running, tested on an API server
+  started without the `--requestheader-*` flags and again with them;
+- the preflight reports the ConfigMap, allowed names, CA equality, UID header and the
+  installer's rights, changes nothing, and its output for each verified platform is in
+  the guide with the version and date;
 - with every other authenticator disabled, the `APIService` reaches `Available`, discovery
   works, and the probe and metrics port answers the kubelet and nothing else;
 
@@ -684,7 +738,7 @@ compromised action server.
 | --- | --- | --- |
 | A client forges `X-Remote-User` to act as someone else (spoofing) | The server reads identity headers only from a connection with a verified aggregator certificate, and every other authentication method is disabled (decision 2) | None for a client without the aggregator's key |
 | A workload in the cluster calls the Service directly | Same: no verified certificate, no identity. A NetworkPolicy narrows who can connect, but the kube-apiserver's address is not stable on managed clusters, so the certificate is the control (decision 13) | Reachability alone gives nothing |
-| The empty allowed-name setting accepts any common name, or the CA is absent | The server refuses to start with either unless explicitly accepted (decision 2) | An operator who accepts it widens trust knowingly |
+| The empty allowed-name setting accepts any common name, the CA is absent, or the request-header CA is also the client CA | The server refuses to start with an absent CA, with an empty list unless a name is configured or the explicit setting is used, and with equal CAs unless a name is configured; it re-checks the ConfigMap while running (decision 2) | An operator who accepts any name on a platform whose request-header CA is separate (AKS) relies on that CA signing only the control plane's proxy certificate; the guide says to pin the logged name |
 | **The aggregator uses one client certificate for every extension server** (a holder of its key can present any identity to us and to every other extension server) | Authorization is still a `SubjectAccessReview` for the claimed user, so a forged caller can do only what that user could already do; the key is the kube-apiserver's own and has the same standing as the kube-apiserver. Other extension servers receive forwarded headers, not the key | Accepted and stated: an attacker with that key can act as any user toward every extension server. This is a property of the Kubernetes aggregation layer, not of this design. If a platform's request-header CA is also its client CA, the risk widens (decision 11) |
 | One holder reads another's result (information disclosure) | Ownership by exact username (and UID when recorded), checked on every read (decision 4); `kognition-chat` has no `get` on instances | Platform roles that read instances by design (`run-viewer`, `auditor`, `kognition-operator`, administrators, `kognition-invoker`) and the platform gateways' own accounts still can |
 | One holder reads another's conversation through the model's memory | The caller's conversation id never reaches the runtime; the effective id is derived from the owner with length-prefixed framing and a reserved prefix admission protects (decision 4) | An instance created through the CRD path keeps the caller-chosen id; Agent memory (`MemoryClaim`) is shared by the Agent's design |
@@ -715,7 +769,7 @@ compromised action server.
 | --- | --- | --- | --- |
 | OD-7a | Build the aggregated API, or grant each caller access to their own instance with a per-instance Role and RoleBinding (alternative E)? | **Decided 2026-12-03:** build the aggregated API. | T-0462 |
 | OD-7b | The API group name. | **Confirmed 2026-12-04:** `actions.kognition.dev`. | T-0462 |
-| OD-7c | Refuse to start with an empty allowed-name list? | **Confirmed 2026-12-04:** yes, with an explicit opt-out; extended to an absent request-header CA (decision 2). | T-0462 |
+| OD-7c | Refuse to start with an empty allowed-name list? | **Confirmed 2026-12-04:** yes, with an explicit opt-out; extended to an absent request-header CA (decision 2). **Refined 2026-12-04 after the AKS probe** (the list is empty there): the opt-out is allowed only when the request-header CA differs from the client CA, with the verified name logged for pinning; equal CAs always need a configured name; the ConfigMap is re-checked while running. | T-0462 |
 | OD-7d | Owner semantics: exact username only, or username or any group the owner shares? | **Confirmed 2026-12-04:** exact username only; a team result is a shared namespace. The guide requires a username prefix and a non-reused claim; OD-6e stays open in ADR-0034. | T-0462 |
 | OD-7e | Streaming in v1? | **Confirmed 2026-12-04:** no: request, response and polling, with cached authorization and limits (decisions 3 and 9). | T-0462 |
 | OD-7f | Remove `get agentinstances` from `kognition-chat` when this ships? | **Confirmed 2026-12-04:** yes, and `create` with it, in the same change that moves the CLI and Studio to the action API, chosen by discovery of the `APIService` (decision 7). | T-0462 |
@@ -790,6 +844,14 @@ cache time to live by action, the in-flight limit mechanism, the supply-chain no
 agent-raised-approval case (OD-7o, decided the same day: allowed by default, with an opt-in
 `requireIndependentApprover` and a `selfApproved` record), more threat-model rows, and a platform gate split
 into the part that blocks acceptance and the part that blocks T-0462.
+
+**2026-12-04: platform gate evidence.** A read-only probe of AKS 1.35.9 (server-side
+dry-run, nothing persisted) showed an empty `requestheader-allowed-names`, a request-header
+CA separate from the client CA, no UID header, and `metrics-server` holding the reader and
+auth-delegator bindings, with dry-runs of the chart's three cluster objects admitted.
+Decision 2 was refined for the empty list (OD-7c), decision 4 states what a missing UID
+means for ownership, and decision 11 became a support matrix: AKS recorded, EKS and GKE
+unverified, a read-only preflight, and a kind end-to-end test that blocks acceptance.
 
 ## Consequences
 
