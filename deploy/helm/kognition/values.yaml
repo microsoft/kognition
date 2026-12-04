@@ -23,6 +23,32 @@ canaryOperationRetention: "720h"
 # Uses Go duration syntax and must be at least 2160h (90 days).
 runtimeApprovalTombstoneRetention: "2160h"
 
+# Audit evidence in Kubernetes mode (ADR-0033). The ConfigMap ledger stays the
+# system of record. A leader-elected projector copies it into sealed, hash-chained
+# AuditBatch segments in each namespace, which is what kognition-auditor reads, so
+# no role needs access to ConfigMaps.
+auditEvidence:
+  projection:
+    # -- Project the ledger into AuditBatch segments. Applies when
+    # rbac.humanRoles.enabled is true, because the auditor role has no other reader.
+    # Stopping it never fails an audit append or denies an admission; readers see
+    # the lag instead.
+    enabled: true
+    # -- Time window one segment covers. A window is sealed after it closes, so
+    # evidence is visible within about two windows. From 1m to 1h.
+    window: "5m"
+    # -- Lag past which a namespace is reported as lagging (Workspace
+    # status.auditEvidence.lagging and the kognition_audit_projection_lag_seconds
+    # metric). At least twice the window.
+    lagThreshold: "30m"
+  # -- How long audit evidence is kept when no live Workspace governs it: a
+  # Workspace with no retention.auditLogTTL, a deleted Workspace, and entries
+  # recorded as "cluster". Entries carry user names, which an identity provider may
+  # make email addresses, so the default is not "forever". Go duration syntax, at
+  # least 24h. "0" keeps such evidence until you remove it; choose that only with
+  # your data-protection reviewers. A Workspace's own auditLogTTL always wins.
+  platformRetention: "8760h"
+
 global:
   imageRegistry: ""
   # -- Optional registry containing verified mirrors of chart-owned third-party

@@ -459,6 +459,7 @@ rules:
     - agents
     - agentservices
     - approvaldecisions
+    - auditbatches
     - autonomyreviews
     - cognitiveadmissionpolicies
     - cognitivelimitranges
@@ -533,6 +534,7 @@ rules:
     - kognition.dev
     resources:
     - agentidentities
+    - auditbatches
     - knowledgebindingrecords
     - runtimeapprovalquotatickets
     - runtimeapprovaltombstones

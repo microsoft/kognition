@@ -37,6 +37,9 @@ func (s *modelAuditStore) Append(_ context.Context, entry observability.AuditEnt
 	if s.err != nil {
 		return s.err
 	}
+	if err := observability.CheckAuditEntryContent(entry); err != nil {
+		return err
+	}
 	if entry.EventType == observability.AuditModelCall && entry.Verb == "complete" && len(s.entries) == 0 && s.providerCalls != nil && s.providerCalls() {
 		return errors.New("authorization evidence was written after provider dispatch")
 	}

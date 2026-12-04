@@ -369,6 +369,16 @@ Assert-RegexMatch $output '(?s)kind: ClusterRole\s+metadata:\s+name: test-releas
 Assert-RegexMatch $output '(?s)kind: ClusterRole\s+metadata:\s+name: test-release-kognition-memory-policy-gateway(?:(?!\r?\n---)[\s\S])*?resources: \["runtimeapprovalquotatickets"\]\s+verbs: \["get", "list", "create", "update"\]' "Memory Policy Gateway can reserve and bind RuntimeApproval quota tickets"
 Assert-Contains $output "name: audit.kognition.dev" "Kubernetes audit admission webhook records every Kognition resource mutation"
 Assert-Contains $output "path: /audit" "Kubernetes audit webhook routes to the write-ahead audit endpoint"
+Assert-Contains $output "name: not-audit-evidence" "The audit webhook is told not to audit the AuditBatch projection of its own ledger"
+Assert-Contains $output "request.resource.resource != 'auditbatches'" "The audit webhook exclusion names the auditbatches resource"
+Assert-RegexMatch $output '(?s)resources: \["auditbatches"\]\s+verbs: \["get", "list", "watch", "create", "delete"\]' "Kubernetes controller can project, read and expire AuditBatch segments but never update them"
+Assert-RegexMatch $output '(?s)kind: ValidatingAdmissionPolicy\s+metadata:\s+name: test-release-kognition-default-audit-evidence(?:(?!\r?\n---)[\s\S])*?operations: \["CREATE"\]\s+resources: \["auditbatches"\]' "AuditBatch creation is restricted by an admission policy and deletion is not"
+Assert-RegexMatch $output '(?s)name: KOGNITION_AUDIT_PROJECTION_ENABLED\s+value: "true"' "The audit projection is on when the human roles are installed"
+Assert-RegexMatch $output '(?s)name: KOGNITION_AUDIT_PLATFORM_RETENTION\s+value: "8760h"' "Evidence no Workspace governs is not kept forever by default"
+$noRolesAudit = Invoke-HelmTemplate -SetValues @("mode=kubernetes", "rbac.humanRoles.enabled=false")
+Assert-RegexMatch $noRolesAudit '(?s)name: KOGNITION_AUDIT_PROJECTION_ENABLED\s+value: "false"' "The audit projection is off when the auditor role has no reader to serve"
+$keepForever = Invoke-HelmTemplate -SetValues @("mode=kubernetes", "auditEvidence.platformRetention=0")
+Assert-RegexMatch $keepForever '(?s)name: KOGNITION_AUDIT_PLATFORM_RETENTION\s+value: "0"' "Keeping ungoverned evidence forever is an explicit choice"
 Assert-RegexMatch $output '(?s)resources:\s*\n\s*- configmaps\s*\n\s*verbs: \["get", "list", "watch", "create", "delete"\]' "Kubernetes controller can delete expired audit ConfigMaps"
 Assert-RegexMatch $output '(?s)kind: Role\s+metadata:\s+name: test-release-kognition-controller\s+namespace: "default"(?:(?!\r?\n---)[\s\S])*?resources: \["configmaps"\]\s+verbs: \["update"\]' "Kubernetes controller can update receipt ledgers in the release namespace"
 Assert-Contains $output "name: KOGNITION_RUNTIME_AUTH_TOKEN" "Kubernetes controller receives runtime control token"

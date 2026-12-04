@@ -28,8 +28,8 @@ func TestManagedNamespacesFailClosed(test *testing.T) {
 			test.Errorf("cache does not watch %s", namespace)
 		}
 	}
-	if len(options.Cache.ByObject) != 1 {
-		test.Fatal("namespace configuration discarded the ConfigMap cache policy")
+	if len(options.Cache.ByObject) != 2 {
+		test.Fatal("namespace configuration discarded the ConfigMap or AuditBatch cache policy")
 	}
 	options.LeaderElectionNamespace = "unrelated"
 	if err := configureManagedNamespaces(options, []string{"control", "tenant"}); err == nil {

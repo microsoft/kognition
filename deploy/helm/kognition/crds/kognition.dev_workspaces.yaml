@@ -80,6 +80,38 @@ spec:
           status:
             description: WorkspaceStatus describes the observed state of a Workspace.
             properties:
+              auditEvidence:
+                description: |-
+                  AuditEvidence reports how far the namespace's audit evidence (AuditBatch)
+                  is complete, so a reader can say from when evidence may be missing.
+                properties:
+                  completeThrough:
+                    description: CompleteThrough is the time up to which every ledger
+                      entry is projected.
+                    format: date-time
+                    type: string
+                  headDigest:
+                    type: string
+                  headSequence:
+                    description: |-
+                      HeadSequence and HeadDigest are the newest segment the projector sealed. They
+                      let it notice a deleted newest segment, which no later segment would reveal.
+                    format: int64
+                    type: integer
+                  lagging:
+                    description: Lagging is true when the projection is further behind
+                      than the alert threshold.
+                    type: boolean
+                  observedAt:
+                    description: ObservedAt is when the projector last reported.
+                    format: date-time
+                    type: string
+                  pendingBatches:
+                    description: PendingBatches counts ledger batches of this namespace
+                      not yet projected.
+                    format: int32
+                    type: integer
+                type: object
               phase:
                 description: Phase is the current lifecycle phase.
                 type: string

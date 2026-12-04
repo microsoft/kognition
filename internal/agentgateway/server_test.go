@@ -56,6 +56,9 @@ func (s *communicationAuditStore) Append(_ context.Context, entry observability.
 	if s.err != nil {
 		return s.err
 	}
+	if err := observability.CheckAuditEntryContent(entry); err != nil {
+		return err
+	}
 	hasInvokeEvidence := false
 	for _, existing := range s.entries {
 		if existing.Verb == "invoke" {

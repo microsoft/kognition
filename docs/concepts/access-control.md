@@ -235,6 +235,15 @@ Read these before you depend on the roles.
   `kognition-run-viewer` shows every run and result in the namespace.
   `kognition-data-reader` shows stored memory content. Bind them narrowly and
   separate sensitive work into its own namespace.
+- **Audit evidence is projected, and it names people.** `kognition-auditor`
+  reads the platform's audit evidence as `AuditBatch` segments in its namespace,
+  with no access to ConfigMaps. The segments are copied from the audit ledger by
+  the controller, so a new entry appears within about ten minutes, and readers
+  report how far the evidence is complete. Entries carry user names (which your
+  identity provider may make email addresses) and the free-text reason a reviewer
+  wrote. Retention is the control over that data. See
+  [Audit evidence](../operations/audit-evidence.md) for the integrity claims, what
+  to export, and what each managed platform records about reads.
 - **`kognition-access-admin` is a privileged delegator.** It can bind any
   namespace-bound Kognition role, including to itself. It cannot bind the
   cluster-bound roles. It can delete any `RoleBinding` in its namespace, not
@@ -312,9 +321,9 @@ Access shows what each role grants. `read` is `get`, `list` and `watch`. `manage
 | `kognition-policy-admin` | RoleBinding | Manage policy, quota, limit and trust configuration. | `governance`: manage |
 | `kognition-grant-admin` | RoleBinding | Manage grants, agent roles and secret references, and delegate the definitions they share. | `grant`, `credential`: manage; `config`, `knowledge`, `Memory`, `ExternalAgent`, `AgentRole`: grant |
 | `kognition-access-admin` | RoleBinding | Bind the Kognition roles to users, groups and service accounts in a namespace. | `rbac.authorization.k8s.io roles`, `rbac.authorization.k8s.io rolebindings`: read; `rbac.authorization.k8s.io rolebindings`: create, update, patch, delete; `rbac.authorization.k8s.io clusterroles`: bind (limited to 14 named resources) |
-| `kognition-auditor` | RoleBinding | Read all namespaced resources except stored memory content. | `config`, `knowledge`, `submit`, `runtime`, `grant`, `governance`, `decision`, `platform`, `system`: read |
+| `kognition-auditor` | RoleBinding | Read all namespaced resources except stored memory content, including sealed audit evidence. | `config`, `knowledge`, `submit`, `runtime`, `grant`, `governance`, `decision`, `platform`, `system`, `evidence`: read |
 | `kognition-class-viewer` | ClusterRoleBinding | Read the cluster-scoped classes that definitions refer to. | `class`: read |
-| `kognition-platform-admin` | ClusterRoleBinding | Manage cluster-scoped classes and platform resources, and read internal controller state. | `class`, `platform`: manage; `system`: read |
+| `kognition-platform-admin` | ClusterRoleBinding | Manage cluster-scoped classes and platform resources, and read internal controller state and audit evidence. | `class`, `platform`: manage; `system`, `evidence`: read |
 
 ### Resource classes
 
@@ -332,5 +341,6 @@ Access shows what each role grants. `read` is `get`, `list` and `watch`. `manage
 | `platform` | Platform-owned resources in a namespace, such as workspaces and external agents. | `ExternalAgent`, `Workspace` |
 | `class` | Cluster-scoped classes that definitions refer to. | `AutonomyClass`, `KnowledgeBaseClass`, `MemoryClass`, `ModelClass`, `ToolClass` |
 | `system` | Internal controller state. No role grants humans write access to it. | `AgentIdentity`, `KnowledgeBindingRecord`, `RuntimeApprovalQuotaTicket`, `RuntimeApprovalTombstone`, `TrustProfileIndex` |
+| `evidence` | Sealed audit evidence the controller projects from the audit ledger. It holds user names and reviewer justifications, so only the auditor and platform administrator read it, and no human role writes it. | `AuditBatch` |
 
 <!-- END GENERATED: access-catalog -->

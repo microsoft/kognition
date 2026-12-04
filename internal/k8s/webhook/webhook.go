@@ -419,6 +419,9 @@ func (h *AuditHandler) Handle(ctx context.Context, req admission.Request) admiss
 	if req.DryRun != nil && *req.DryRun {
 		return admission.Allowed("")
 	}
+	if req.Kind.Group == "kognition.dev" && req.Kind.Kind == "AuditBatch" {
+		return admission.Allowed("")
+	}
 	op, err := mapOperation(req.Operation)
 	if err != nil {
 		return admission.Errored(http.StatusBadRequest, err)

@@ -298,6 +298,9 @@ func (s *auditGatewayStore) Append(_ context.Context, entry observability.AuditE
 	if s.err != nil {
 		return s.err
 	}
+	if err := observability.CheckAuditEntryContent(entry); err != nil {
+		return err
+	}
 	s.entries = append(s.entries, entry)
 	return nil
 }

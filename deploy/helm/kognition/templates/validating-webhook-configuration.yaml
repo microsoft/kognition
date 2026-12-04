@@ -92,6 +92,11 @@ webhooks:
     sideEffects: NoneOnDryRun
     failurePolicy: {{ .Values.webhook.failurePolicy }}
     timeoutSeconds: {{ .Values.webhook.timeoutSeconds }}
+    # AuditBatch is a projection of the ledger (ADR-0033). Auditing it would write
+    # ledger entries for the projection itself, and a failure would block it.
+    matchConditions:
+      - name: not-audit-evidence
+        expression: request.resource.resource != 'auditbatches'
     clientConfig:
       {{- include "kognition.resourceWebhookCABundle" . | nindent 6 }}
       service:
