@@ -5,7 +5,7 @@
   are folded into this text, and OD-7o, which it added, was decided the same day. The
   platform gate (decision 11) is now a support matrix: the AKS evidence is recorded, and
   EKS and GKE are listed as unverified until a probe is run on them. The ADR is not
-  accepted until the kind end-to-end test passes and OD-6e is settled; the per-platform
+  accepted until the kind end-to-end test passes; the per-platform
   tests block T-0462 being done.
 - Date: 2026-12-02. Revised 2026-12-03 and 2026-12-04 (see "Owner decisions and review
   history").
@@ -249,11 +249,14 @@ for a server that stores nothing.
    kube-apiserver's authentication configuration and so cannot check this;
    identity-provider integration is the operator's responsibility (ADR-0031), and the
    guide states two requirements: set a username prefix, as Kubernetes' own OIDC
-   configuration expects, and take the username from a claim that is not reused, such as
-   `sub`, not one a provider may reassign, such as `email`. Which claim is the default for
-   Kognition's own servers is still open as OD-6e in
-   [ADR-0034](0034-standalone-client-identity-authorization.md); until the owners settle
-   it, the guide carries the requirement.
+   configuration expects, and take the username from a claim that is not reused: `sub`,
+   or `oid` on Microsoft Entra ID (whose `sub` is specific to the app registration), and
+   not one a provider may reassign, such as `email`. These requirements are on the
+   operator's cluster authentication configuration, which decides the username the
+   kube-apiserver forwards. They do not depend on the default claim of Kognition's own
+   standalone server (OD-6e in
+   [ADR-0034](0034-standalone-client-identity-authorization.md)), which this ADR does not
+   use: in Kubernetes mode the person's own token goes to the cluster.
 
 5. **The server acts for the caller and never more.** It never forwards the caller's
    credential or widens what the caller may do, it holds no `impersonate`, `bind` or
@@ -770,7 +773,7 @@ compromised action server.
 | OD-7a | Build the aggregated API, or grant each caller access to their own instance with a per-instance Role and RoleBinding (alternative E)? | **Decided 2026-12-03:** build the aggregated API. | T-0462 |
 | OD-7b | The API group name. | **Confirmed 2026-12-04:** `actions.kognition.dev`. | T-0462 |
 | OD-7c | Refuse to start with an empty allowed-name list? | **Confirmed 2026-12-04:** yes, with an explicit opt-out; extended to an absent request-header CA (decision 2). **Refined 2026-12-04 after the AKS probe** (the list is empty there): the opt-out is allowed only when the request-header CA differs from the client CA, with the verified name logged for pinning; equal CAs always need a configured name; the ConfigMap is re-checked while running. | T-0462 |
-| OD-7d | Owner semantics: exact username only, or username or any group the owner shares? | **Confirmed 2026-12-04:** exact username only; a team result is a shared namespace. The guide requires a username prefix and a non-reused claim; OD-6e stays open in ADR-0034. | T-0462 |
+| OD-7d | Owner semantics: exact username only, or username or any group the owner shares? | **Confirmed 2026-12-04:** exact username only; a team result is a shared namespace. The guide requires a username prefix and a non-reused claim (`sub`, or `oid` on Entra) in the operator's cluster authentication configuration; ADR-0034's OD-6e, which concerns Kognition's own standalone server, does not affect this ADR. | T-0462 |
 | OD-7e | Streaming in v1? | **Confirmed 2026-12-04:** no: request, response and polling, with cached authorization and limits (decisions 3 and 9). | T-0462 |
 | OD-7f | Remove `get agentinstances` from `kognition-chat` when this ships? | **Confirmed 2026-12-04:** yes, and `create` with it, in the same change that moves the CLI and Studio to the action API, chosen by discovery of the `APIService` (decision 7). | T-0462 |
 | OD-7g | Retire the `TokenReview` runtime-approval endpoints once the action API ships? | **Confirmed 2026-12-04, as amended:** retire by criteria, not by release count: the certificate-parity test passes on a real cluster, the CLI and Studio use the action API, and a usage counter by credential type (added in T-0462; nothing in the repository calls the endpoints today and they have no metrics) has stayed at zero for a period the owners set. | T-0462 |
