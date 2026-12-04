@@ -64,10 +64,11 @@ func initK8sClient() error {
 }
 
 func k8sCurrentUsername(ctx context.Context) (string, error) {
-	if k8sCoreClient == nil {
-		return "", fmt.Errorf("kube client not initialized")
+	core := kubeCore(ctx)
+	if core == nil {
+		return "", errNoKubeClient
 	}
-	review, err := k8sCoreClient.AuthenticationV1().SelfSubjectReviews().Create(ctx, &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
+	review, err := core.AuthenticationV1().SelfSubjectReviews().Create(ctx, &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
 	if err != nil {
 		return "", fmt.Errorf("resolve current Kubernetes user: %w", err)
 	}
@@ -111,9 +112,18 @@ func kubeconfigPath() string {
 
 // k8sGet retrieves a single CRD resource and returns it as JSON bytes.
 func k8sGet(ns, resource, name string) ([]byte, error) {
+	return k8sGetCtx(context.TODO(), ns, resource, name)
+}
+
+// k8sGetCtx is k8sGet for the clients of ctx's request.
+func k8sGetCtx(ctx context.Context, ns, resource, name string) ([]byte, error) {
 	plural := pluralize(resource)
 	gvr := schema.GroupVersionResource{Group: kognitionGV.Group, Version: kognitionGV.Version, Resource: plural}
-	obj, err := nsClientFor(ns, gvr).Get(context.TODO(), name, metav1.GetOptions{})
+	client, err := nsClientForCtx(ctx, ns, gvr)
+	if err != nil {
+		return nil, err
+	}
+	obj, err := client.Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("get %s/%s: %w", plural, name, err)
 	}
@@ -122,9 +132,17 @@ func k8sGet(ns, resource, name string) ([]byte, error) {
 
 // k8sList lists CRD resources and returns them as JSON bytes (in standard list form).
 func k8sList(ns, resource string) ([]byte, error) {
+	return k8sListCtx(context.TODO(), ns, resource)
+}
+
+func k8sListCtx(ctx context.Context, ns, resource string) ([]byte, error) {
 	plural := pluralize(resource)
 	gvr := schema.GroupVersionResource{Group: kognitionGV.Group, Version: kognitionGV.Version, Resource: plural}
-	list, err := nsClientFor(ns, gvr).List(context.TODO(), metav1.ListOptions{})
+	client, err := nsClientForCtx(ctx, ns, gvr)
+	if err != nil {
+		return nil, err
+	}
+	list, err := client.List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("list %s: %w", plural, err)
 	}
@@ -133,15 +151,23 @@ func k8sList(ns, resource string) ([]byte, error) {
 
 // k8sCreate creates a CRD resource from an unstructured map.
 func k8sCreate(ns string, obj map[string]any) ([]byte, error) {
+	return k8sCreateCtx(context.TODO(), ns, obj)
+}
+
+func k8sCreateCtx(ctx context.Context, ns string, obj map[string]any) ([]byte, error) {
 	u := &unstructured.Unstructured{Object: obj}
 	gvr := gvrFromObject(u)
 	// Cluster-scoped resources must not carry a metadata.namespace; strip it.
-	if !k8sIsNamespaced(gvr.Resource) {
+	if !k8sIsNamespacedCtx(ctx, gvr.Resource) {
 		if md, ok := obj["metadata"].(map[string]any); ok {
 			delete(md, "namespace")
 		}
 	}
-	result, err := nsClientFor(ns, gvr).Create(context.TODO(), u, metav1.CreateOptions{})
+	client, err := nsClientForCtx(ctx, ns, gvr)
+	if err != nil {
+		return nil, err
+	}
+	result, err := client.Create(ctx, u, metav1.CreateOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("create: %w", err)
 	}
@@ -150,14 +176,22 @@ func k8sCreate(ns string, obj map[string]any) ([]byte, error) {
 
 // k8sUpdate updates a CRD resource from an unstructured map (must have resourceVersion).
 func k8sUpdate(ns string, obj map[string]any) ([]byte, error) {
+	return k8sUpdateCtx(context.TODO(), ns, obj)
+}
+
+func k8sUpdateCtx(ctx context.Context, ns string, obj map[string]any) ([]byte, error) {
 	u := &unstructured.Unstructured{Object: obj}
 	gvr := gvrFromObject(u)
-	if !k8sIsNamespaced(gvr.Resource) {
+	if !k8sIsNamespacedCtx(ctx, gvr.Resource) {
 		if md, ok := obj["metadata"].(map[string]any); ok {
 			delete(md, "namespace")
 		}
 	}
-	result, err := nsClientFor(ns, gvr).Update(context.TODO(), u, metav1.UpdateOptions{})
+	client, err := nsClientForCtx(ctx, ns, gvr)
+	if err != nil {
+		return nil, err
+	}
+	result, err := client.Update(ctx, u, metav1.UpdateOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("update: %w", err)
 	}
@@ -166,9 +200,17 @@ func k8sUpdate(ns string, obj map[string]any) ([]byte, error) {
 
 // k8sDelete deletes a named CRD resource.
 func k8sDelete(ns, resource, name string) error {
+	return k8sDeleteCtx(context.TODO(), ns, resource, name)
+}
+
+func k8sDeleteCtx(ctx context.Context, ns, resource, name string) error {
 	plural := pluralize(resource)
 	gvr := schema.GroupVersionResource{Group: kognitionGV.Group, Version: kognitionGV.Version, Resource: plural}
-	return nsClientFor(ns, gvr).Delete(context.TODO(), name, metav1.DeleteOptions{})
+	client, err := nsClientForCtx(ctx, ns, gvr)
+	if err != nil {
+		return err
+	}
+	return client.Delete(ctx, name, metav1.DeleteOptions{})
 }
 
 // resolveAgentBaseURL returns a base URL (like "http://localhost:PORT") that can
@@ -197,11 +239,12 @@ func resolveAgentBaseURL(ctx context.Context, namespace, agentName string) (stri
 }
 
 func resolveAgentRuntimeAuthorization(ctx context.Context, namespace, agentName string) (string, error) {
-	if k8sCoreClient == nil {
+	core := kubeCore(ctx)
+	if core == nil {
 		return "", nil
 	}
 	selector := fmt.Sprintf("kognition.dev/agent-name=%s,kognition.dev/agent-namespace=%s,app.kubernetes.io/managed-by=kognition", agentName, namespace)
-	pods, err := k8sCoreClient.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
+	pods, err := core.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
 	if err != nil {
 		return "", fmt.Errorf("list agent pods: %w", err)
 	}
@@ -212,7 +255,7 @@ func resolveAgentRuntimeAuthorization(ctx context.Context, namespace, agentName 
 					continue
 				}
 				ref := env.ValueFrom.SecretKeyRef
-				secret, err := k8sCoreClient.CoreV1().Secrets(namespace).Get(ctx, ref.Name, metav1.GetOptions{})
+				secret, err := core.CoreV1().Secrets(namespace).Get(ctx, ref.Name, metav1.GetOptions{})
 				if err != nil {
 					return "", fmt.Errorf("read agent runtime authorization: %w", err)
 				}
@@ -248,6 +291,20 @@ var (
 // k8sIsNamespaced reports whether the given plural Kognition resource is
 // namespaced. Defaults to true when discovery is unavailable.
 func k8sIsNamespaced(plural string) bool {
+	return k8sIsNamespacedCtx(context.TODO(), plural)
+}
+
+func k8sIsNamespacedCtx(ctx context.Context, plural string) bool {
+	if _, ok := requestKubeClients(ctx); ok {
+		_, scope, err := hostedAvailableKognitionResources(ctx, time.Now())
+		if err != nil {
+			return true
+		}
+		if v, ok := scope[plural]; ok {
+			return v
+		}
+		return true
+	}
 	if _, err := k8sAvailableKognitionResources(); err != nil {
 		return true
 	}
@@ -259,19 +316,32 @@ func k8sIsNamespaced(plural string) bool {
 
 // nsClientFor returns the correct dynamic client for a GVR, honoring scope.
 func nsClientFor(ns string, gvr schema.GroupVersionResource) dynamic.ResourceInterface {
-	if k8sIsNamespaced(gvr.Resource) {
-		return k8sDynClient.Resource(gvr).Namespace(ns)
+	client, err := nsClientForCtx(context.TODO(), ns, gvr)
+	if err != nil {
+		return nil
 	}
-	return k8sDynClient.Resource(gvr)
+	return client
+}
+
+func nsClientForCtx(ctx context.Context, ns string, gvr schema.GroupVersionResource) (dynamic.ResourceInterface, error) {
+	dyn := kubeDyn(ctx)
+	if dyn == nil {
+		return nil, errNoKubeClient
+	}
+	if k8sIsNamespacedCtx(ctx, gvr.Resource) {
+		return dyn.Resource(gvr).Namespace(ns), nil
+	}
+	return dyn.Resource(gvr), nil
 }
 
 // k8sListEvents returns Events for the given involved object, newest first.
 func k8sListEvents(ctx context.Context, ns, kind, name string) ([]corev1.Event, error) {
-	if k8sCoreClient == nil {
-		return nil, fmt.Errorf("kube client not initialized")
+	core := kubeCore(ctx)
+	if core == nil {
+		return nil, errNoKubeClient
 	}
 	fs := fmt.Sprintf("involvedObject.kind=%s,involvedObject.name=%s", kind, name)
-	list, err := k8sCoreClient.CoreV1().Events(ns).List(ctx, metav1.ListOptions{FieldSelector: fs})
+	list, err := core.CoreV1().Events(ns).List(ctx, metav1.ListOptions{FieldSelector: fs})
 	if err != nil {
 		return nil, fmt.Errorf("list events: %w", err)
 	}
@@ -295,11 +365,16 @@ func eventTime(e corev1.Event) time.Time {
 
 // k8sListNamespaces returns the names of all namespaces in the cluster.
 func k8sListNamespaces() ([]string, error) {
-	if k8sDynClient == nil {
+	return k8sListNamespacesCtx(context.TODO())
+}
+
+func k8sListNamespacesCtx(ctx context.Context) ([]string, error) {
+	dyn := kubeDyn(ctx)
+	if dyn == nil {
 		return nil, fmt.Errorf("kube client not initialized")
 	}
 	gvr := schema.GroupVersionResource{Group: "", Version: "v1", Resource: "namespaces"}
-	list, err := k8sDynClient.Resource(gvr).List(context.TODO(), metav1.ListOptions{})
+	list, err := dyn.Resource(gvr).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("list namespaces: %w", err)
 	}
@@ -308,6 +383,20 @@ func k8sListNamespaces() ([]string, error) {
 		out = append(out, ns.GetName())
 	}
 	return out, nil
+}
+
+// k8sAvailableKognitionResourcesCtx returns the Kognition resources the cluster serves,
+// asking with the request's own credential when it has one. A hosted request never
+// uses the process's.
+func k8sAvailableKognitionResourcesCtx(ctx context.Context) (map[string]bool, error) {
+	if _, ok := requestKubeClients(ctx); ok {
+		plural, _, err := hostedAvailableKognitionResources(ctx, time.Now())
+		return plural, err
+	}
+	if hostedStudio {
+		return nil, errNoKubeClient
+	}
+	return k8sAvailableKognitionResources()
 }
 
 // k8sAvailableKognitionResources returns the set of plural resource names served

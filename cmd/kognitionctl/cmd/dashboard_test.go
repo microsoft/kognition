@@ -1059,14 +1059,14 @@ func TestDashboardMutationsPropagateTransportErrors(t *testing.T) {
 		run  func() error
 	}{
 		{name: "create", run: func() error {
-			_, err := dashCreate("team-a", "agents", map[string]any{"kind": "Agent"})
+			_, err := dashCreate(context.Background(), "team-a", "agents", map[string]any{"kind": "Agent"})
 			return err
 		}},
 		{name: "update", run: func() error {
-			_, err := dashUpdate("team-a", "agents", "planner", map[string]any{"kind": "Agent"})
+			_, err := dashUpdate(context.Background(), "team-a", "agents", "planner", map[string]any{"kind": "Agent"})
 			return err
 		}},
-		{name: "delete", run: func() error { return dashDelete("team-a", "agents", "planner") }},
+		{name: "delete", run: func() error { return dashDelete(context.Background(), "team-a", "agents", "planner") }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			err := test.run()

@@ -379,7 +379,7 @@ func handleStudioInvokeWorkflow(w http.ResponseWriter, r *http.Request) {
 		},
 		"spec": spec,
 	}
-	created, err := dashCreate(ns, "workflowruns", obj)
+	created, err := dashCreate(r.Context(), ns, "workflowruns", obj)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -400,6 +400,18 @@ func studioRunName(workflow string) string {
 	return fmt.Sprintf("%s%s%d", wf, suffix, time.Now().UnixNano())
 }
 
+// refuseHostedToolCall keeps a hosted Studio from calling tool endpoints itself. Those
+// calls would leave the Studio pod with its network position, not the person's
+// authority, so a person could reach any address the pod can. Tools run from the
+// agent runtime, whose scoped capabilities are the intended boundary.
+func refuseHostedToolCall(w http.ResponseWriter) bool {
+	if !hostedStudio {
+		return false
+	}
+	writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "Tool endpoints are not called from a hosted Studio. Run the tool through an agent instead."})
+	return true
+}
+
 // handleStudioInvokeTool directly executes a Tool with the caller-supplied
 // input, bypassing the ToolGrantEngine (studio is a trusted, interactive
 // context). Only network protocols (OpenAPI, MCP) can be tested —
@@ -410,6 +422,9 @@ func studioRunName(workflow string) string {
 // the cluster or namespace they are pointing at and grants are an
 // agent-scoped policy, not a suitability check for a human tester.
 func handleStudioInvokeTool(w http.ResponseWriter, r *http.Request) {
+	if refuseHostedToolCall(w) {
+		return
+	}
 	name := r.PathValue("name")
 	ns := dashboardNamespace(r)
 	if ns == "" {
@@ -435,7 +450,7 @@ func handleStudioInvokeTool(w http.ResponseWriter, r *http.Request) {
 		body.Input = map[string]any{}
 	}
 
-	toolRaw, err := dashGet(ns, "tools", name)
+	toolRaw, err := dashGet(r.Context(), ns, "tools", name)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -526,13 +541,16 @@ func handleStudioInvokeTool(w http.ResponseWriter, r *http.Request) {
 //	  raw:         <object>,          // matched MCP tools/list entry, or the OpenAPI document returned by the endpoint
 //	}
 func handleStudioToolSchema(w http.ResponseWriter, r *http.Request) {
+	if refuseHostedToolCall(w) {
+		return
+	}
 	name := r.PathValue("name")
 	ns := dashboardNamespace(r)
 	if ns == "" {
 		ns = "default"
 	}
 
-	toolRaw, err := dashGet(ns, "tools", name)
+	toolRaw, err := dashGet(r.Context(), ns, "tools", name)
 	if err != nil {
 		writeErr(w, err)
 		return

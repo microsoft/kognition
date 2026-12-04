@@ -38,13 +38,13 @@ func handleStudioAccess(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "namespace must be a valid Kubernetes namespace name"})
 		return
 	}
-	if !k8sMode || k8sCoreClient == nil {
+	if !k8sMode || kubeCore(r.Context()) == nil {
 		writeJSON(w, http.StatusOK, studioAccessResponse{Reason: "Access advice uses the cluster's authorization and is only available in Kubernetes mode; standalone mode has its own role model."})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), studioAccessTimeout)
 	defer cancel()
-	advice, err := accesscheck.Advise(ctx, k8sCoreClient.AuthorizationV1(), namespaceName)
+	advice, err := accesscheck.Advise(ctx, kubeCore(ctx).AuthorizationV1(), namespaceName)
 	if err != nil {
 		writeJSON(w, http.StatusOK, studioAccessResponse{Reason: "The cluster could not describe your access: " + err.Error()})
 		return

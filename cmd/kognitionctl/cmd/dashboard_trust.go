@@ -4,6 +4,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -23,8 +24,9 @@ import (
 	"github.com/kognition-ai/kognition/internal/observability"
 )
 
-var dashboardAuditStoreFactory = func() (observability.AuditQueryStore, error) {
-	if k8sRESTConfig == nil {
+var dashboardAuditStoreFactory = func(ctx context.Context) (observability.AuditQueryStore, error) {
+	restConfig := kubeREST(ctx)
+	if restConfig == nil {
 		return nil, errors.New("kube client not initialized")
 	}
 	scheme := k8sruntime.NewScheme()
@@ -34,7 +36,7 @@ var dashboardAuditStoreFactory = func() (observability.AuditQueryStore, error) {
 	if err := k8s.AddToScheme(scheme); err != nil {
 		return nil, fmt.Errorf("register Kognition audit scheme: %w", err)
 	}
-	kubernetesClient, err := ctrlclient.New(k8sRESTConfig, ctrlclient.Options{Scheme: scheme})
+	kubernetesClient, err := ctrlclient.New(restConfig, ctrlclient.Options{Scheme: scheme})
 	if err != nil {
 		return nil, fmt.Errorf("create Kubernetes audit client: %w", err)
 	}
@@ -43,7 +45,7 @@ var dashboardAuditStoreFactory = func() (observability.AuditQueryStore, error) {
 	return k8saudit.NewSegmentQueryStore(kubernetesClient, effectiveDashboardAuditNamespace())
 }
 
-var dashboardTrustNamespaceLister = k8sListNamespaces
+var dashboardTrustNamespaceLister = k8sListNamespacesCtx
 
 func effectiveDashboardAuditNamespace() string {
 	if auditNamespace := strings.TrimSpace(dashboardAuditNamespace); auditNamespace != "" {
@@ -66,7 +68,7 @@ func handleDashTrustDecisions(w http.ResponseWriter, r *http.Request) {
 		forwardStandaloneTrustDecisions(w, r, query.Namespace)
 		return
 	}
-	auditStore, err := dashboardAuditStoreFactory()
+	auditStore, err := dashboardAuditStoreFactory(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": fmt.Sprintf("initialize Kubernetes trust decision store: %v", err)})
 		return
@@ -90,7 +92,7 @@ func queryDashboardTrustDecisions(r *http.Request, auditStore observability.Audi
 	if query.Namespace != "" {
 		return observability.QueryTrustDecisions(r.Context(), auditStore, query, now)
 	}
-	namespaces, err := dashboardTrustNamespaceLister()
+	namespaces, err := dashboardTrustNamespaceLister(r.Context())
 	if err != nil {
 		return nil, fmt.Errorf("list namespaces for trust decision query: %w", err)
 	}

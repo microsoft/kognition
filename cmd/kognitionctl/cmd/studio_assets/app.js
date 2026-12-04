@@ -67,8 +67,58 @@ const state = {
 // ============================================================================
 // API helpers
 // ============================================================================
-function studioFetch(path, options) {
-  return StudioTutorial.isPractice() ? StudioTutorial.request(path, options) : fetch(path, options);
+// A hosted Studio (ADR-0032) keeps the person's token on the server; the browser holds
+// one session cookie. Every change carries the session's CSRF token, read fresh for that
+// change because the cookie can be replaced by a sign-in in another tab. Any 401 means the
+// session ended: the page shows a banner instead of navigating away, so unsaved work is
+// not lost. Reads made on a timer say so, so a tab left open cannot keep a session alive.
+const StudioHosted = {
+  enabled: false,
+  async csrfToken() {
+    const response = await fetch("/auth/session", { headers: { Accept: "application/json" }, credentials: "same-origin", cache: "no-store" });
+    if (!response.ok) {
+      if (response.status === 401) this.sessionEnded();
+      throw new Error("sign in required");
+    }
+    const token = (await response.json()).csrfToken || "";
+    if (!token) throw new Error("sign in required");
+    return token;
+  },
+  sessionEnded() {
+    const banner = document.getElementById("session-ended");
+    if (!banner) return;
+    document.getElementById("session-signin").href = `/auth/login?return=${encodeURIComponent(window.location.pathname + window.location.search)}`;
+    banner.hidden = false;
+  },
+  sessionResumed() {
+    const banner = document.getElementById("session-ended");
+    if (banner && !banner.hidden) banner.hidden = true;
+  },
+  async signOut() {
+    await studioFetch("/auth/logout", { method: "POST" });
+    window.location.assign("/");
+  },
+};
+
+// options.background marks a read the page made on a timer, not because the person did
+// something. It is not sent to the server except as a header, and only by a hosted Studio.
+async function studioFetch(path, options) {
+  if (StudioTutorial.isPractice()) return StudioTutorial.request(path, options);
+  const { background, ...fetchOptions } = options || {};
+  const method = (fetchOptions.method || "GET").toUpperCase();
+  let init = fetchOptions;
+  if (StudioHosted.enabled) {
+    const headers = new Headers(fetchOptions.headers || {});
+    if (method !== "GET" && method !== "HEAD") headers.set("X-Kognition-CSRF", await StudioHosted.csrfToken());
+    else if (background) headers.set("X-Kognition-Background", "1");
+    init = { ...fetchOptions, headers };
+  }
+  const response = await fetch(path, init);
+  if (StudioHosted.enabled) {
+    if (response.status === 401) StudioHosted.sessionEnded();
+    else StudioHosted.sessionResumed();
+  }
+  return response;
 }
 
 function nsParam() {
@@ -92,9 +142,9 @@ async function apiList(plural) {
   const data = await r.json();
   return data.items || [];
 }
-async function apiGet(plural, name, ns) {
+async function apiGet(plural, name, ns, options) {
   const q = StudioResources.query(plural, ns);
-  const r = await studioFetch(`/api/resources/${plural}/${encodeURIComponent(name)}${q}`);
+  const r = await studioFetch(`/api/resources/${plural}/${encodeURIComponent(name)}${q}`, options);
   if (!r.ok) throw new Error(`get ${plural}/${name}: ${r.status}`);
   return r.json();
 }
@@ -324,7 +374,13 @@ async function boot() {
     const meta = await apiMeta();
     state.mode = meta.mode;
     state.namespace = meta.namespace || "";
-    document.getElementById("meta-mode").textContent = meta.mode;
+    document.getElementById("meta-mode").textContent = meta.hosted && meta.person ? `${meta.mode} · ${meta.person}` : meta.mode;
+    StudioHosted.enabled = meta.hosted === true;
+    if (StudioHosted.enabled) {
+      const signOut = document.getElementById("btn-signout");
+      signOut.hidden = false;
+      signOut.addEventListener("click", () => StudioHosted.signOut());
+    }
     await StudioTutorial.configure(meta);
     await StudioResources.load();
 
@@ -612,7 +668,7 @@ function startViewerPolling(plural, name, ns) {
     if (!state.draft || state.draftKey !== keyOf(plural, name, ns)) { stopViewerPolling(); return; }
     if (state.dirty) return;
     try {
-      const obj = await apiGet(plural, name, ns);
+      const obj = await apiGet(plural, name, ns, { background: true });
       if (!state.draft || state.draftKey !== keyOf(plural, name, ns)) { stopViewerPolling(); return; }
       const presentationChanged = runPresentationKey(state.draft) !== runPresentationKey(obj);
       const resourceChanged = JSON.stringify(state.draft) !== JSON.stringify(obj);
@@ -6246,9 +6302,10 @@ function runPresentationKey(resource) {
 
 function startRunPolling(key, runName, ns, plural = "workflowruns") {
   stopRunPolling(key);
-  const tick = async () => {
+  // The first poll answers something the person just did; the ones on the timer do not.
+  const tick = async (background = true) => {
     try {
-      const obj = await apiGet(plural, runName, ns);
+      const obj = await apiGet(plural, runName, ns, { background });
       const run = state.preview.runs[key];
       if (!run || run.runName !== runName) { stopRunPolling(key); return; }
       const previousPresentation = runPresentationKey({ metadata: run.metadata, status: run.status });
@@ -6281,8 +6338,8 @@ function startRunPolling(key, runName, ns, plural = "workflowruns") {
       }
     }
   };
-  tick();
-  state.previewPollers[key] = setInterval(tick, 1500);
+  tick(false);
+  state.previewPollers[key] = setInterval(() => tick(true), 1500);
 }
 
 function stopRunPolling(key) {

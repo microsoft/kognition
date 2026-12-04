@@ -225,6 +225,9 @@ body {
 .action:disabled { opacity: 0.4; cursor: not-allowed; }
 /* Advisory access: unavailable to this identity. Stays focusable so the reason is reachable. */
 .action[aria-disabled="true"], .action[aria-disabled="true"]:hover { opacity: 0.55; cursor: not-allowed; background: var(--panel-2, transparent); border-color: var(--border); border-style: dashed; }
+.session-ended { margin: 0; padding: 0.5rem 1rem; font-size: 0.85rem; line-height: 1.4; border-bottom: 1px solid var(--warn); background: rgba(210, 153, 34, 0.16); color: var(--text); }
+.session-ended a { color: var(--accent); font-weight: 600; }
+.session-ended[hidden] { display: none; }
 .access-note { margin: 0; padding: 0.5rem 1rem; font-size: 0.8rem; line-height: 1.4; border-bottom: 1px solid var(--border); background: rgba(210, 153, 34, 0.1); color: var(--text); }
 button:focus-visible,
 select:focus-visible,
