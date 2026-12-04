@@ -1,7 +1,8 @@
 # ADR-0035: An aggregated action API for end-user invocation and approval
 
-- Status: Proposed.
-- Date: 2026-12-02.
+- Status: Proposed. OD-7a is decided (2026-12-03, below); the other open decisions
+  and the security review are still pending.
+- Date: 2026-12-02. Amended 2026-12-03 after the owners decided OD-7a.
 - Scope: How a person with a least-privilege role invokes an Agent and decides an
   approval in Kubernetes mode without being able to read other people's results, and
   with the same outcome whether they authenticate with a bearer token or a client
@@ -93,7 +94,12 @@ ordinary RBAC on `virtualmachines/console` and `virtualmachines/vnc`, including
    published allowed names before it reads any `X-Remote-*` header. It refuses to start
    when the allowed-name list is empty unless an explicit setting says it is accepted,
    and it ignores identity headers on any connection that did not present a verified
-   certificate. It never accepts a bearer token, a client certificate or a header from
+   certificate. The operator may configure the expected common names (the chart value
+   `actionAPI.aggregatorCommonNames`, for example `front-proxy-client`); when set, the
+   server requires the certificate's name to be in both lists. That is the way to run
+   on a platform that publishes an empty list without accepting any name. What each
+   target platform publishes is a verification gate for T-0462 (decision 11), not an
+   assumption. It never accepts a bearer token, a client certificate or a header from
    a client in place of this, so there is exactly one way in.
 
 3. **Authorize every action by a `SubjectAccessReview` for the caller, with the same
@@ -106,7 +112,14 @@ ordinary RBAC on `virtualmachines/console` and `virtualmachines/vnc`, including
 
 4. **A result belongs to the person who asked for it.** The server records the caller's
    exact authenticated username on the invocation and returns the result only to that
-   username, after the `SubjectAccessReview`. Group membership does not confer
+   username, after the `SubjectAccessReview`. The server has no storage of its own:
+   `agentinvocations` is a virtual resource backed by the `AgentInstance` it creates.
+   The owner is an annotation on that instance, and a read of `agentinvocations/{name}`
+   reads the instance with the server's account, compares the annotation with the
+   caller, and returns a projection of the result. Admission refuses the owner
+   annotation from anyone but the action server's account, as it already does for the
+   execution-routing annotation, so no other holder can set or change it. The label
+   `kognition.dev/created-by` is set by the client and is never used for ownership. Group membership does not confer
    ownership. A holder of `kognition-run-viewer` or `kognition-auditor` keeps reading
    instances as before, which is their purpose; `kognition-chat` no longer holds `get`
    on `agentinstances`. Because ownership is a string, the cluster's usernames must be
@@ -147,11 +160,45 @@ ordinary RBAC on `virtualmachines/console` and `virtualmachines/vnc`, including
 
 9. **Limits.** The server enforces a request size, a per-caller rate and concurrency
    limit, and a timeout, and v1 is request and response with polling: no streaming. A
-   result is retained for a configured window and deleted after it.
+   result is retained for a configured window and deleted after it. `AgentInstance`
+   has no retention today (completed instances are never removed), so this is new work
+   in T-0462: the controller deletes a completed instance that carries the owner
+   annotation once the window has passed. Instances created through the CRD path are
+   not affected.
 
 10. **Shares nothing it does not need.** The server may later host ADR-0033's evidence
     API as a second group in the same binary if that fallback is ever taken; this ADR
     does not require it and adds no code for it.
+
+11. **An unavailable `APIService` affects the whole cluster, so availability is a
+    requirement and not an optimization.** The namespace controller lists every
+    namespaced API before it finishes deleting a namespace. While this server is
+    unavailable, namespace deletion stalls with `NamespaceDeletionDiscoveryFailure`
+    anywhere in the cluster, and API discovery (`kubectl api-resources`, and clients
+    that discover groups) reports errors for every user, not only Kognition's. The
+    mitigations are these.
+    - The group exposes `create` and `get` only: no `list`, `delete` or
+      `deletecollection`, and it stores nothing (decision 4), so the server never has
+      content to remove. This does not avoid the discovery failure while the server is
+      down; it keeps the server out of every delete.
+    - At least two replicas spread across nodes or zones, a disruption budget, a
+      priority class, and a rollout strategy that never drops below one ready replica.
+    - Readiness fails on loss of the kube-apiserver or the ConfigMap, so the aggregator
+      stops routing to a replica that cannot answer, and a rolling update never leaves
+      the group without one.
+    - `helm uninstall` removes the `APIService` with the server, and the install guide
+      says to remove the `APIService` first if the server is being retired separately.
+    - The operations guide carries the symptom, the one-line diagnosis
+      (`kubectl get apiservice` and the namespace conditions) and the recovery.
+    - A test stops the server on a real cluster and records what discovery and a
+      namespace deletion do, so the consequence is measured and documented, not assumed.
+
+    **Platform gate.** Before T-0462 is considered done, the guide records for AKS, EKS
+    and GKE: that an `APIService` for a customer extension is supported; what
+    `extension-apiserver-authentication` publishes for `requestheader-allowed-names`;
+    and whether the platform's own audit log records requests proxied to an extension
+    server. Where a platform publishes an empty list, the guide requires the
+    configured common name from decision 2.
 
 **Acceptance (extends TC-0409 and TC-0410).** On a real cluster, for a client-certificate
 principal and a ServiceAccount-token principal alike:
@@ -173,7 +220,14 @@ principal and a ServiceAccount-token principal alike:
 - an approval cannot be made by its submitter where independence is required;
 - the audit entry names the caller, and the kube-apiserver audit record is checked;
 - the server's service account holds no `impersonate`, `bind`, `escalate` or Secrets
-  access.
+  access;
+- no holder other than the server's account can set or change the owner annotation on an
+  instance, and a read of an invocation whose annotation was removed or changed by
+  anyone else is refused;
+- with the server stopped on a real cluster, the effect on API discovery and on
+  namespace deletion is recorded, and the recovery in the guide restores both;
+- a completed instance is deleted once the retention window has passed, and an instance
+  created through the CRD path is not.
 
 ## Threat model
 
@@ -196,7 +250,7 @@ certificate and key; a compromised extension API server in the same cluster.
 | An action bypasses the checks that admission applies to the CRD path (elevation) | The rules are one shared package, and a parity test runs both paths (decision 3) | A new rule added to only one path is caught by the parity test, not by the compiler |
 | The server is used as a confused deputy to run something the caller may not | The `invoke` check by `SubjectAccessReview` happens before the instance is created; the server never forwards the caller's credential or widens it (decision 5) | None identified |
 | The server's own account is stolen | It holds one permission, no `impersonate`, `bind`, `escalate` or Secrets (decision 5), and the chart asserts it | Bounded to creating instances |
-| The server is unavailable (denial of service) | Closed failure, replicas and a disruption budget, `APIService` condition reported (decision 6); the CRD path is unaffected | Actions through this path are down for the duration |
+| The server is unavailable (denial of service) | Closed failure, replicas and a disruption budget, `APIService` condition reported (decision 6); the CRD path is unaffected | Actions through this path are down for the duration. **Namespace deletion and API discovery degrade cluster-wide until it is back** (decision 11); mitigated by availability requirements, measured by a test and documented, not removed |
 | A caller floods the server | Size, rate, concurrency and time limits per caller (decision 9) | Limits are per replica unless a shared limiter is added |
 | A forged or replayed approval | Approval needs `approve` or `reject`, the independence rule and expiry, all by the shared package; the action is a single create the API server has already authenticated and authorized | A bearer token stolen from its owner is the owner |
 | An action leaves no trace | Write-ahead audit entry (decision 8) plus the kube-apiserver's record, verified by a test | Where a managed platform does not export reads or the audit policy omits the request, only the platform's entry exists; the guide says so |
@@ -207,7 +261,7 @@ certificate and key; a compromised extension API server in the same cluster.
 
 | ID | Question | Proposed default | Blocks |
 | --- | --- | --- | --- |
-| OD-7a | Build the aggregated API (this ADR), or grant each caller access to their own instance with a per-instance Role and RoleBinding created by the controller (alternative E)? | The aggregated API, because it also gives certificate parity on the decision endpoints and a single place for limits and audit. E is the lighter choice if isolation is the only goal; the owners should pick E if they will not run another always-on component. | T-0462 |
+| OD-7a | Build the aggregated API (this ADR), or grant each caller access to their own instance with a per-instance Role and RoleBinding created by the controller (alternative E)? | **Decided 2026-12-03: build the aggregated API.** See "Owner decision on OD-7a" below. | T-0462 |
 | OD-7b | The API group name. | `actions.kognition.dev`, separate from `kognition.dev`. | T-0462 |
 | OD-7c | Refuse to start with an empty allowed-name list? | Yes, with an explicit opt-out. | T-0462 |
 | OD-7d | Owner semantics: exact username only, or username or any group the owner shares? | Exact username only; a team result is a shared namespace. | T-0462 |
@@ -215,13 +269,41 @@ certificate and key; a compromised extension API server in the same cluster.
 | OD-7f | Remove `get agentinstances` from `kognition-chat` when this ships? | Yes. Holding it defeats the isolation. | T-0462 |
 | OD-7g | Retire the `TokenReview` runtime-approval endpoints once the action API ships? | Keep them for one release, document that certificates use the action API, then decide with usage evidence. | T-0462 |
 
+## Owner decision on OD-7a
+
+**Decided by the workspace user on 2026-12-03: build the aggregated API.** The question
+was whether the platform needs both per-person isolation inside a namespace and
+certificate parity on runtime-approval decisions, and whether the owners will run
+another always-on component. The owners answered yes to all three, which is the
+condition under which this design is the right one. With only one of those goals,
+alternative E (isolation) or alternative H (parity) would have been lighter; neither
+solves both, and the owners need both.
+
+This decision approves the direction and unblocks T-0462's design. It does not accept
+the ADR: OD-7b to OD-7g keep their proposed defaults until the owners confirm them, and
+the security review of the server, the shared rules package and the owner annotation
+is still required before the server merges. These amendments came from reviewing
+OD-7a, and each is a condition of implementation:
+
+1. **Decision 11 is new.** An unavailable `APIService` stalls namespace deletion and
+   degrades API discovery cluster-wide. The first draft did not say so. The mitigations,
+   the measurement and the platform gate are in decision 11.
+2. **Where state lives is now stated** (decision 4): the server has no storage, an
+   invocation is the backing `AgentInstance`, and the owner is a protected annotation.
+3. **Retention is new work** (decision 9): instances have no retention today.
+4. **A configured common name** (decision 2) lets the server run on a platform that
+   publishes an empty allowed-name list without accepting any name.
+5. **Alternative H** was missing from the alternatives and is recorded below.
+
 ## Consequences
 
 - A person can chat and approve with the least privilege, with the same outcome for
   certificates and tokens, and without reading anyone else's result.
 - The platform gains an always-on, security-sensitive component: an `APIService`, a
   server with replicas and a disruption budget, a service account, a certificate
-  bundle, and its tests. Its availability is now part of how people use Kognition.
+  bundle, and its tests. Its availability is now part of how people use Kognition, and
+  while it is down, namespace deletion and API discovery degrade across the cluster,
+  not only for Kognition (decision 11).
 - The approval and invocation rules must live in one package that two entry points use.
   That is a refactor of the admission code before the server can be written.
 - The shared proxy certificate stays a property of the cluster. The ADR says what it
@@ -233,11 +315,12 @@ certificate and key; a compromised extension API server in the same cluster.
 
 | Option | Why not |
 | --- | --- |
-| A. Status quo (option C of ADR-0031) | Cheap and accepted for now, but no isolation between people and no certificate parity on the decision endpoints. Remains the answer if the owners decline OD-7a. |
+| A. Status quo (option C of ADR-0031) | Cheap and accepted for now, but no isolation between people and no certificate parity on the decision endpoints. Declined with OD-7a: the owners need both. |
 | B. A controller-hosted HTTP endpoint using `TokenReview` and `SubjectAccessReview` | `TokenReview` cannot authenticate a client certificate, so certificate principals are refused; also a new endpoint to secure. |
 | C. A webhook or CEL authorizer that reads label selectors (KEP-4601) | Needs an authorization configuration on the API server, which managed services do not offer customers; moves policy out of RBAC. |
 | D. Impersonation by a proxy | Gives the proxy the power to act as anyone. Excluded by [ADR-0032](0032-hosted-studio-identity.md) until constrained impersonation is stable. |
-| E. A per-instance Role and RoleBinding granting the creator `get` on that instance only | Needs no new server and keeps native RBAC and audit, but creates two RBAC objects per conversation (etcd load, a cache refreshed on every change), the caller cannot read the result until the controller has created them, cleanup must never leak a grant, and it does not touch certificate parity on the decision endpoints. A reasonable fallback; see OD-7a. |
+| E. A per-instance Role and RoleBinding granting the creator `get` on that instance only | Needs no new server and keeps native RBAC and audit, but creates two RBAC objects per conversation (etcd load, a cache refreshed on every change), the caller cannot read the result until the controller has created them, cleanup must never leak a grant, it gives the controller its first RBAC-writing permission (bounded by escalation prevention to what it already holds, but able to grant that power to any identity), the creator has to be stamped by admission because a client-set label is not trustworthy, a person can read only by name, and it does not touch certificate parity on the decision endpoints. Declined with OD-7a: the owners need both isolation and parity. |
+| H. A decision-request resource: a runtime-approval decision becomes an admission-validated `create` of a CRD, as a workflow-gate `ApprovalDecision` already is | Would give certificate parity with no new server. Not chosen because it solves only parity, and it changes the runtime-approval writer authority (a dedicated account records the human actor evidence, `docs/security.md`), a design that has been security reviewed and would need its own review. Not evaluated further because OD-7a was decided for the aggregated API. |
 | F. Put the action resources in the `kognition.dev` group | Overlaps the CRDs. A separate group is how KubeVirt avoids it. |
 | G. Aggregate through a generic service mesh or API gateway | Moves authentication outside Kubernetes' own flow and loses `SubjectAccessReview` for the caller. |
 
