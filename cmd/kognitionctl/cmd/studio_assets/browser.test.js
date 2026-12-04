@@ -20,11 +20,11 @@ async function openResource(page, plural, name) {
 async function authoringAPI(page, { mode = "standalone", namespace = "default", records = [], tutorial = null, access = null, failWrites = null, hosted = null } = {}) {
   const mutations = [];
   const csrfSeen = [];
-  const hostedCalls = { signOuts: [] };
+  const hostedCalls = { signOuts: [], reads: [] };
   if (hosted) {
     await page.route("**/auth/**", route => {
       const url = new URL(route.request().url());
-      if (url.pathname === "/auth/session") return route.fulfill({ json: { username: hosted.person, csrfToken: "csrf-1" } });
+      if (url.pathname === "/auth/session") return route.fulfill({ json: { username: hosted.person, csrfToken: hosted.nextCsrf ? hosted.nextCsrf() : "csrf-1" } });
       if (url.pathname === "/auth/logout") {
         hostedCalls.signOuts.push({ method: route.request().method(), csrf: route.request().headers()["x-kognition-csrf"] || "" });
         return route.fulfill({ status: 204 });
@@ -59,8 +59,9 @@ async function authoringAPI(page, { mode = "standalone", namespace = "default", 
     if (!match) return route.fulfill({ status: 404, json: { error: "not found" } });
     if (hosted && ["POST", "PUT"].includes(request.method())) {
       csrfSeen.push(request.headers()["x-kognition-csrf"] || "");
-      if (hosted.sessionEnded) return route.fulfill({ status: 401, json: { error: "sign in required", login: "/auth/login" } });
+      if (hosted.sessionEnded) return route.fulfill({ status: 401, json: hosted.bare401 ? { error: "list agents: Unauthorized" } : { error: "sign in required", login: "/auth/login" } });
     }
+    if (hosted && request.method() === "GET") hostedCalls.reads.push({ path: url.pathname, background: request.headers()["x-kognition-background"] === "1" });
     if (["POST", "PUT"].includes(request.method())) {
       const body = request.postDataJSON();
       mutations.push({ method: request.method(), plural: match[1], namespace: url.searchParams.get("namespace"), body });
@@ -217,6 +218,47 @@ test.describe("hosted Studio", () => {
     expect(calls.csrfSeen).toEqual(["csrf-1", "csrf-1"]);
   });
 
+  test("the CSRF proof is read for each change, so a sign-in in another tab does not strand this one", async ({ page }) => {
+    let issued = 0;
+    const calls = await authoringAPI(page, { mode: "kubernetes", hosted: { person: "alice@example.com", nextCsrf: () => `csrf-${++issued}` } });
+    await newAgent(page, "first");
+    await page.locator("#btn-deploy").click();
+    await expect.poll(() => calls.length).toBe(1);
+    // Another tab signed in: the session cookie, and so the proof, changed.
+    await builderField(page, "Name").fill("second");
+    await page.locator("#btn-deploy").click();
+    await expect.poll(() => calls.length).toBe(2);
+    expect(calls.csrfSeen).toEqual(["csrf-1", "csrf-2"]);
+  });
+
+  test("any 401 from a hosted Studio is a session end, even without the sign-in hint", async ({ page }) => {
+    const calls = await authoringAPI(page, { mode: "kubernetes", hosted: { person: "alice@example.com", sessionEnded: true, bare401: true } });
+    await newAgent(page, "kept-by-the-banner");
+    await page.locator("#btn-deploy").click();
+    await expect(page.locator("#session-ended")).toBeVisible();
+    expect(calls.length).toBe(0);
+    await expect(builderField(page, "Name")).toHaveValue("kept-by-the-banner");
+  });
+
+  test("a viewer left open polls as background, so it cannot keep the session from going idle", async ({ page }) => {
+    const run = { apiVersion: "kognition.dev/v1alpha1", kind: "WorkflowRun", metadata: { name: "run-1", namespace: "default" }, spec: {}, status: { phase: "Running" } };
+    const calls = await authoringAPI(page, { mode: "kubernetes", hosted: { person: "alice@example.com" }, records: [run] });
+    await openResource(page, "workflowruns", "run-1");
+    await expect.poll(() => calls.hostedCalls.reads.filter(read => read.path === "/api/resources/workflowruns/run-1").length, { timeout: 10000 }).toBeGreaterThanOrEqual(3);
+    const reads = calls.hostedCalls.reads.filter(read => read.path === "/api/resources/workflowruns/run-1");
+    expect(reads[0].background, "opening the run is the person's own action").toBe(false);
+    expect(reads.slice(1).every(read => read.background), "every poll after that is on a timer").toBe(true);
+  });
+
+  test("a local Studio never sends the background marker", async ({ page }) => {
+    const run = { apiVersion: "kognition.dev/v1alpha1", kind: "WorkflowRun", metadata: { name: "run-1", namespace: "default" }, spec: {}, status: { phase: "Running" } };
+    let marked = 0;
+    page.on("request", request => { if (request.headers()["x-kognition-background"]) marked++; });
+    await authoringAPI(page, { mode: "kubernetes", records: [run] });
+    await openResource(page, "workflowruns", "run-1");
+    await page.waitForTimeout(3500);
+    expect(marked).toBe(0);
+  });
   test("Sign out ends the session with the CSRF token", async ({ page }) => {
     const calls = await authoringAPI(page, { mode: "kubernetes", hosted: { person: "alice@example.com" } });
     await page.locator("#btn-signout").click();
