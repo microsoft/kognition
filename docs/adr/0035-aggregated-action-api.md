@@ -1,8 +1,7 @@
 # ADR-0035: An aggregated action API for end-user invocation and approval
 
-- Status: Proposed. The owners decided OD-7a (2026-12-03) and confirmed OD-7b to OD-7i
-  (2026-12-04). A third review (2026-12-04) added OD-7j to OD-7n, which are proposed and
-  not yet confirmed. The security review and the platform gate (decision 11) are pending;
+- Status: Proposed. The owners decided OD-7a (2026-12-03) and confirmed OD-7b to OD-7n
+  (2026-12-04). The security review and the platform gate (decision 11) are pending;
   the ADR is not accepted until they are done.
 - Date: 2026-12-02. Revised 2026-12-03 and 2026-12-04 (see "Owner decisions and review
   history").
@@ -548,11 +547,11 @@ compromised action server.
 | OD-7g | Retire the `TokenReview` runtime-approval endpoints once the action API ships? | **Confirmed 2026-12-04, as amended:** retire by criteria, not by release count: the certificate-parity test passes on a real cluster, the CLI and Studio use the action API, and a usage counter by credential type (added in T-0462; nothing in the repository calls the endpoints today and they have no metrics) has stayed at zero for a period the owners set. | T-0462 |
 | OD-7h | How does automation create instances once `kognition-chat` loses `create`? | **Confirmed 2026-12-04:** an opt-in `kognition-invoker` role, distinct from chat (decision 7). | T-0462 |
 | OD-7i | How does admission treat the action server's account? | **Confirmed 2026-12-04:** a narrow rule, not the controller's exemption (decision 5). | T-0462 |
-| OD-7j | Is cancelling an invocation in v1? | **Proposed:** no. `AgentInstance` has no cancellation contract; add the verb and resource when the controller defines one (decision 1). | T-0462 |
-| OD-7k | Does the action server write approval decisions itself, or delegate to the webhook? | **Proposed:** delegate. The webhook stays the only writer and the only holder of the binding keys; the server holds neither (decision 5). | T-0462 |
-| OD-7l | Who writes the platform audit entry? | **Proposed:** the existing webhook admission path, so the server needs no ConfigMap write and the audit-batch policy does not change (decision 8). | T-0462 |
-| OD-7m | Are conversation ids scoped to the owner? | **Proposed:** yes, derived from owner and id, for invocations made through the action API (decision 4). | T-0462 |
-| OD-7n | Idempotency and existence disclosure. | **Proposed:** an owner-scoped `clientToken` makes create idempotent, and a non-owner's read is `404` (decision 12). | T-0462 |
+| OD-7j | Is cancelling an invocation in v1? | **Confirmed 2026-12-04:** no. `AgentInstance` has no cancellation contract; add the verb and resource when the controller defines one (decision 1). | T-0462 |
+| OD-7k | Does the action server write approval decisions itself, or delegate to the webhook? | **Confirmed 2026-12-04:** delegate. The webhook stays the only writer and the only holder of the binding keys; the server holds neither (decision 5). | T-0462 |
+| OD-7l | Who writes the platform audit entry? | **Confirmed 2026-12-04:** the existing webhook admission path, so the server needs no ConfigMap write and the audit-batch policy does not change (decision 8). | T-0462 |
+| OD-7m | Are conversation ids scoped to the owner? | **Confirmed 2026-12-04:** yes, derived from owner and id, for invocations made through the action API (decision 4). | T-0462 |
+| OD-7n | Idempotency and existence disclosure. | **Confirmed 2026-12-04:** an owner-scoped `clientToken` makes create idempotent, and a non-owner's read is `404` (decision 12). | T-0462 |
 
 ## Owner decisions and review history
 
@@ -592,7 +591,7 @@ RBAC scoped to namespaces, `APIService` priority and the kube-apiserver's networ
 authentication method (decision 2); passing UID and extra to every review (decision 2);
 and the platform's control-plane connectivity in the platform gate (decision 11).
 
-OD-7j to OD-7n await the owners. The ADR stays Proposed.
+**2026-12-04: OD-7j to OD-7n.** The workspace user confirmed all five as recommended. The ADR stays Proposed until the security review and the platform gate (decision 11) are done.
 
 ## Consequences
 
