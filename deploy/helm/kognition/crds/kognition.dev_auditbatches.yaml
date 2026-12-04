@@ -1,0 +1,194 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.21.0
+  name: auditbatches.kognition.dev
+spec:
+  group: kognition.dev
+  names:
+    kind: AuditBatch
+    listKind: AuditBatchList
+    plural: auditbatches
+    singular: auditbatch
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.sequence
+      name: Sequence
+      type: integer
+    - jsonPath: .spec.from
+      name: From
+      type: date
+    - jsonPath: .spec.to
+      name: To
+      type: date
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          AuditBatch is a sealed, immutable segment of the audit ledger, projected for one
+          namespace by the controller. It is a read model: the ConfigMap ledger stays the
+          system of record, so deleting a segment loses nothing the reconcile cannot
+          rebuild while the ledger batches remain. Segments of a namespace form a hash
+          chain by sequence, so a deleted, reordered or altered segment is detectable.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              AuditBatchSpec holds one segment. digest is SHA-256 over a header line and the
+              canonical JSON of each entry (see internal/k8s/audit.SegmentDigest), so a reader
+              can verify a segment, and the chain, without trusting the controller.
+            properties:
+              digest:
+                pattern: ^sha256:[0-9a-f]{64}$
+                type: string
+              entries:
+                description: Entries are the ledger entries of the sources, in timestamp
+                  order.
+                items:
+                  description: |-
+                    AuditBatchEntry is one audit entry. Every value is a string or an integer, so
+                    the entry reads back exactly as written and the digest stays reproducible.
+                    Details is the entry's JSON text, never an object: the API server would
+                    reorder keys and rewrite numbers in an object and break the digest. It holds
+                    identifiers and bounded justification text, never prompts, results or record
+                    content (ADR-0033, decision 8).
+                  properties:
+                    agentIdentity:
+                      maxLength: 512
+                      type: string
+                    details:
+                      maxLength: 65536
+                      type: string
+                    eventType:
+                      maxLength: 64
+                      minLength: 1
+                      type: string
+                    id:
+                      maxLength: 128
+                      minLength: 1
+                      type: string
+                    sessionId:
+                      maxLength: 256
+                      type: string
+                    solution:
+                      maxLength: 253
+                      type: string
+                    solutionRevision:
+                      format: int64
+                      type: integer
+                    spanId:
+                      maxLength: 32
+                      type: string
+                    subjectKind:
+                      maxLength: 128
+                      type: string
+                    subjectRef:
+                      maxLength: 512
+                      type: string
+                    timestamp:
+                      description: Timestamp is RFC 3339 with nanoseconds, in UTC.
+                      maxLength: 40
+                      type: string
+                    traceId:
+                      maxLength: 64
+                      type: string
+                    verb:
+                      maxLength: 64
+                      type: string
+                    workspace:
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                  required:
+                  - eventType
+                  - id
+                  - timestamp
+                  - workspace
+                  type: object
+                maxItems: 4096
+                minItems: 1
+                type: array
+              from:
+                description: From and To are the earliest and latest entry time, to
+                  the second.
+                format: date-time
+                type: string
+              previousDigest:
+                pattern: ^sha256:[0-9a-f]{64}$
+                type: string
+              sequence:
+                format: int64
+                minimum: 1
+                type: integer
+              sources:
+                description: Sources are the ledger batches this segment covers, each
+                  wholly.
+                items:
+                  description: |-
+                    AuditBatchSource names one ledger batch (a ConfigMap in the controller
+                    namespace) and how many entries it held, so coverage can be checked exactly.
+                  properties:
+                    entries:
+                      format: int32
+                      minimum: 1
+                      type: integer
+                    name:
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                  required:
+                  - entries
+                  - name
+                  type: object
+                maxItems: 4096
+                minItems: 1
+                type: array
+              to:
+                format: date-time
+                type: string
+            required:
+            - digest
+            - entries
+            - from
+            - sequence
+            - sources
+            - to
+            type: object
+            x-kubernetes-validations:
+            - message: AuditBatch spec is immutable
+              rule: self == oldSelf
+            - message: a segment after the first must name the digest it follows
+              rule: self.sequence == 1 || has(self.previousDigest)
+            - message: to must not precede from
+              rule: self.to >= self.from
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}

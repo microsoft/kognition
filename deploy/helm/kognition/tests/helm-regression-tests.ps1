@@ -369,6 +369,16 @@ Assert-RegexMatch $output '(?s)kind: ClusterRole\s+metadata:\s+name: test-releas
 Assert-RegexMatch $output '(?s)kind: ClusterRole\s+metadata:\s+name: test-release-kognition-memory-policy-gateway(?:(?!\r?\n---)[\s\S])*?resources: \["runtimeapprovalquotatickets"\]\s+verbs: \["get", "list", "create", "update"\]' "Memory Policy Gateway can reserve and bind RuntimeApproval quota tickets"
 Assert-Contains $output "name: audit.kognition.dev" "Kubernetes audit admission webhook records every Kognition resource mutation"
 Assert-Contains $output "path: /audit" "Kubernetes audit webhook routes to the write-ahead audit endpoint"
+Assert-Contains $output "name: not-audit-evidence" "The audit webhook is told not to audit the AuditBatch projection of its own ledger"
+Assert-Contains $output "request.resource.resource != 'auditbatches'" "The audit webhook exclusion names the auditbatches resource"
+Assert-RegexMatch $output '(?s)resources: \["auditbatches"\]\s+verbs: \["get", "list", "watch", "create", "delete"\]' "Kubernetes controller can project, read and expire AuditBatch segments but never update them"
+Assert-RegexMatch $output '(?s)kind: ValidatingAdmissionPolicy\s+metadata:\s+name: test-release-kognition-default-audit-evidence(?:(?!\r?\n---)[\s\S])*?operations: \["CREATE"\]\s+resources: \["auditbatches"\]' "AuditBatch creation is restricted by an admission policy and deletion is not"
+Assert-RegexMatch $output '(?s)name: KOGNITION_AUDIT_PROJECTION_ENABLED\s+value: "true"' "The audit projection is on when the human roles are installed"
+Assert-RegexMatch $output '(?s)name: KOGNITION_AUDIT_PLATFORM_RETENTION\s+value: "8760h"' "Evidence no Workspace governs is not kept forever by default"
+$noRolesAudit = Invoke-HelmTemplate -SetValues @("mode=kubernetes", "rbac.humanRoles.enabled=false")
+Assert-RegexMatch $noRolesAudit '(?s)name: KOGNITION_AUDIT_PROJECTION_ENABLED\s+value: "false"' "The audit projection is off when the auditor role has no reader to serve"
+$keepForever = Invoke-HelmTemplate -SetValues @("mode=kubernetes", "auditEvidence.platformRetention=0")
+Assert-RegexMatch $keepForever '(?s)name: KOGNITION_AUDIT_PLATFORM_RETENTION\s+value: "0"' "Keeping ungoverned evidence forever is an explicit choice"
 Assert-RegexMatch $output '(?s)resources:\s*\n\s*- configmaps\s*\n\s*verbs: \["get", "list", "watch", "create", "delete"\]' "Kubernetes controller can delete expired audit ConfigMaps"
 Assert-RegexMatch $output '(?s)kind: Role\s+metadata:\s+name: test-release-kognition-controller\s+namespace: "default"(?:(?!\r?\n---)[\s\S])*?resources: \["configmaps"\]\s+verbs: \["update"\]' "Kubernetes controller can update receipt ledgers in the release namespace"
 Assert-Contains $output "name: KOGNITION_RUNTIME_AUTH_TOKEN" "Kubernetes controller receives runtime control token"
@@ -1213,6 +1223,37 @@ if ($LASTEXITCODE -ne 0) {
     Assert-NotContains $productionOutput "app.kubernetes.io/component: memory-service" "Prod: process-local memory service disabled"
     Assert-NotContains $productionOutput "KOGNITION_PLUGIN_HOST_ENABLED" "Prod: experimental plugin host remains disabled"
 }
+
+# ============================================================
+# Hosted Studio (ADR-0032, TC-0412): opt-in, acts as each person, holds no authority
+# ============================================================
+Write-Host "[Group 15] Hosted Studio" -ForegroundColor Yellow
+$hostedBase = @("mode=kubernetes", "hostedStudio.enabled=true", "hostedStudio.externalURL=https://studio.example.com", "hostedStudio.oidc.issuer=https://idp.example.com", "hostedStudio.oidc.clientID=studio", "hostedStudio.oidc.clientSecret.secretName=studio-oidc", "networkPolicy.kubernetesApiEgressCIDRs[0]=10.0.0.1/32")
+Assert-NotContains $workflowDefault "app.kubernetes.io/component: hosted-studio" "Hosted Studio: off by default"
+$hostedOutput = Invoke-HelmTemplate -SetValues $hostedBase
+Assert-Contains $hostedOutput "app.kubernetes.io/component: hosted-studio" "Hosted Studio: renders when enabled"
+Assert-Contains $hostedOutput "automountServiceAccountToken: false" "Hosted Studio: mounts no service account token"
+Assert-Contains $hostedOutput "- --hosted" "Hosted Studio: starts in hosted mode"
+Assert-Contains $hostedOutput "- --session-max=8h" "Hosted Studio: session maximum defaults to the ADR ceiling"
+Assert-Contains $hostedOutput "- --session-idle=30m" "Hosted Studio: idle timeout defaults to the ADR ceiling"
+Assert-Contains $hostedOutput "secretKeyRef" "Hosted Studio: the client secret comes from a Secret"
+Assert-Contains $hostedOutput "path: /auth/healthz" "Hosted Studio: probes use the sessionless health endpoint"
+Assert-NotContains $hostedOutput "--kubeconfig" "Hosted Studio: is never given a kubeconfig"
+$hostedIngress = Invoke-HelmTemplate -SetValues ($hostedBase + @("hostedStudio.ingress.enabled=true", "hostedStudio.ingress.tlsSecretName=studio-tls"))
+Assert-Contains $hostedIngress 'secretName: "studio-tls"' "Hosted Studio: Ingress terminates TLS"
+$hostedLowered = Invoke-HelmTemplate -SetValues ($hostedBase + @("hostedStudio.session.maxHours=4", "hostedStudio.session.idleMinutes=10"))
+Assert-Contains $hostedLowered "- --session-max=4h" "Hosted Studio: the session maximum can be lowered"
+Assert-HelmTemplateFails -SetValues ($hostedBase + @("hostedStudio.session.maxHours=9")) -Pattern @("maxHours") -TestName "Hosted Studio: a session above 8 hours is refused"
+Assert-HelmTemplateFails -SetValues ($hostedBase + @("hostedStudio.session.idleMinutes=31")) -Pattern @("idleMinutes") -TestName "Hosted Studio: an idle timeout above 30 minutes is refused"
+Assert-HelmTemplateFails -SetValues ($hostedBase + @("hostedStudio.externalURL=http://studio.example.com")) -Pattern @("externalURL") -TestName "Hosted Studio: a plain-http address is refused"
+Assert-HelmTemplateFails -SetValues ($hostedBase + @("hostedStudio.replicaCount=2")) -Pattern @("acknowledgeStickySessions") -TestName "Hosted Studio: several replicas need acknowledged sticky routing"
+Assert-HelmTemplateFails -SetValues ($hostedBase + @("hostedStudio.ingress.enabled=true")) -Pattern @("tlsSecretName") -TestName "Hosted Studio: an Ingress without TLS is refused"
+Assert-HelmTemplateFails -SetValues ($hostedBase + @("hostedStudio.serviceAccount.name=kognition-controller")) -Pattern @("serviceAccount", "additional properties") -TestName "Hosted Studio: its account cannot be pointed at a privileged one"
+Assert-HelmTemplateFails -SetValues ($hostedBase + @("hostedStudio.rbac.create=true")) -Pattern @("rbac", "additional properties") -TestName "Hosted Studio: no RBAC can be requested for it"
+Assert-HelmTemplateFails -SetValues (@("apiserver.auth.allowUnauthenticated=true", "networkPolicy.kubeletProbeIngressCIDRs[0]=172.16.0.0/12") + ($hostedBase | Where-Object { $_ -notlike "networkPolicy.kubernetesApiEgressCIDRs*" })) -Pattern @("kubernetesApiEgressCIDRs") -TestName "Hosted Studio: its NetworkPolicy needs reviewed API addresses"
+$hostedCilium = Invoke-HelmTemplate -SetValues ($hostedBase + @("networkPolicy.enabled=true", "networkPolicy.ciliumHostProbeIngress=true", "networkPolicy.ciliumApiServerEgress=true", "admissionGuard.stdioIsolationProfile=cilium"))
+Assert-Contains $hostedCilium "-studio-probes" "Hosted Studio: Cilium probe policy selects Studio"
+Assert-Contains $hostedCilium "-studio-kubernetes-api" "Hosted Studio: Cilium API policy selects Studio"
 
 # ============================================================
 # RESULTS

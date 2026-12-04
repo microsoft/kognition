@@ -40,6 +40,10 @@ type TrustDecisionQueryResult struct {
 	APIVersion string            `json:"apiVersion"`
 	Items      []TrustDecisionV1 `json:"items"`
 	Truncated  bool              `json:"truncated"`
+	// EvidenceCompleteThrough and EvidenceLagging are set only when the evidence is
+	// projected asynchronously: entries after the time may not be visible yet.
+	EvidenceCompleteThrough *time.Time `json:"evidenceCompleteThrough,omitempty"`
+	EvidenceLagging         bool       `json:"evidenceLagging,omitempty"`
 }
 
 // ParseTrustDecisionQuery parses the public API filters. Defaults and
@@ -122,7 +126,21 @@ func QueryTrustDecisions(ctx context.Context, auditStore AuditQueryStore, query 
 	if truncated {
 		decisions = decisions[:normalized.Limit]
 	}
-	return &TrustDecisionQueryResult{APIVersion: TrustDecisionAPIVersion, Items: decisions, Truncated: truncated}, nil
+	return TrustDecisionQueryResult{APIVersion: TrustDecisionAPIVersion, Items: decisions, Truncated: truncated}.withCoverage(ctx, auditStore, normalized.Namespace), nil
+}
+
+// EvidenceCoverage is implemented by an audit store whose data is projected
+// asynchronously from where it is written. It lets a reader say up to when the
+// evidence is complete instead of presenting a partial result as the whole.
+type EvidenceCoverage interface {
+	Coverage(ctx context.Context, workspace string) (completeThrough *time.Time, lagging bool)
+}
+
+func (result TrustDecisionQueryResult) withCoverage(ctx context.Context, store AuditQueryStore, workspace string) *TrustDecisionQueryResult {
+	if coverage, ok := store.(EvidenceCoverage); ok {
+		result.EvidenceCompleteThrough, result.EvidenceLagging = coverage.Coverage(ctx, workspace)
+	}
+	return &result
 }
 
 func isTrustDecisionEventType(eventType AuditEventType) bool {

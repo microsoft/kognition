@@ -4,6 +4,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -14,29 +15,37 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	k8s "github.com/kognition-ai/kognition/api/k8s/v1alpha1"
 	k8saudit "github.com/kognition-ai/kognition/internal/k8s/audit"
 	"github.com/kognition-ai/kognition/internal/observability"
 )
 
-var dashboardAuditStoreFactory = func() (observability.AuditQueryStore, error) {
-	if k8sRESTConfig == nil {
+var dashboardAuditStoreFactory = func(ctx context.Context) (observability.AuditQueryStore, error) {
+	restConfig := kubeREST(ctx)
+	if restConfig == nil {
 		return nil, errors.New("kube client not initialized")
 	}
 	scheme := k8sruntime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
 		return nil, fmt.Errorf("register Kubernetes audit scheme: %w", err)
 	}
-	kubernetesClient, err := ctrlclient.New(k8sRESTConfig, ctrlclient.Options{Scheme: scheme})
+	if err := k8s.AddToScheme(scheme); err != nil {
+		return nil, fmt.Errorf("register Kognition audit scheme: %w", err)
+	}
+	kubernetesClient, err := ctrlclient.New(restConfig, ctrlclient.Options{Scheme: scheme})
 	if err != nil {
 		return nil, fmt.Errorf("create Kubernetes audit client: %w", err)
 	}
-	return k8saudit.NewConfigMapStore(kubernetesClient, effectiveDashboardAuditNamespace())
+	// Evidence is read as AuditBatch with the caller's own credentials. The ledger
+	// ConfigMaps are never read: no shipped role may (ADR-0033, decision 7).
+	return k8saudit.NewSegmentQueryStore(kubernetesClient, effectiveDashboardAuditNamespace())
 }
 
-var dashboardTrustNamespaceLister = k8sListNamespaces
+var dashboardTrustNamespaceLister = k8sListNamespacesCtx
 
 func effectiveDashboardAuditNamespace() string {
 	if auditNamespace := strings.TrimSpace(dashboardAuditNamespace); auditNamespace != "" {
@@ -59,7 +68,7 @@ func handleDashTrustDecisions(w http.ResponseWriter, r *http.Request) {
 		forwardStandaloneTrustDecisions(w, r, query.Namespace)
 		return
 	}
-	auditStore, err := dashboardAuditStoreFactory()
+	auditStore, err := dashboardAuditStoreFactory(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": fmt.Sprintf("initialize Kubernetes trust decision store: %v", err)})
 		return
@@ -67,8 +76,11 @@ func handleDashTrustDecisions(w http.ResponseWriter, r *http.Request) {
 	result, err := queryDashboardTrustDecisions(r, auditStore, query, time.Now())
 	if err != nil {
 		status := http.StatusInternalServerError
-		if errors.Is(err, observability.ErrInvalidTrustDecisionQuery) {
+		switch {
+		case errors.Is(err, observability.ErrInvalidTrustDecisionQuery):
 			status = http.StatusBadRequest
+		case apierrors.IsForbidden(err):
+			status = http.StatusForbidden
 		}
 		writeJSON(w, status, map[string]string{"error": err.Error()})
 		return
@@ -80,13 +92,15 @@ func queryDashboardTrustDecisions(r *http.Request, auditStore observability.Audi
 	if query.Namespace != "" {
 		return observability.QueryTrustDecisions(r.Context(), auditStore, query, now)
 	}
-	namespaces, err := dashboardTrustNamespaceLister()
+	namespaces, err := dashboardTrustNamespaceLister(r.Context())
 	if err != nil {
 		return nil, fmt.Errorf("list namespaces for trust decision query: %w", err)
 	}
 	sort.Strings(namespaces)
 	items := make([]observability.TrustDecisionV1, 0)
 	truncated := false
+	var completeThrough *time.Time
+	lagging := false
 	for _, namespace := range namespaces {
 		namespacedQuery := query
 		namespacedQuery.Namespace = namespace
@@ -95,11 +109,20 @@ func queryDashboardTrustDecisions(r *http.Request, auditStore observability.Audi
 			truncated = true
 			continue
 		}
+		// Evidence is read per namespace under the caller's own RBAC, so a namespace
+		// the caller holds no evidence role in is simply not part of their view.
+		if apierrors.IsForbidden(queryErr) {
+			continue
+		}
 		if queryErr != nil {
 			return nil, fmt.Errorf("query trust decisions in namespace %q: %w", namespace, queryErr)
 		}
 		items = append(items, result.Items...)
 		truncated = truncated || result.Truncated
+		if result.EvidenceCompleteThrough != nil && (completeThrough == nil || result.EvidenceCompleteThrough.Before(*completeThrough)) {
+			completeThrough = result.EvidenceCompleteThrough
+		}
+		lagging = lagging || result.EvidenceLagging
 	}
 	sort.Slice(items, func(left, right int) bool {
 		if items[left].Timestamp.Equal(items[right].Timestamp) {
@@ -115,7 +138,8 @@ func queryDashboardTrustDecisions(r *http.Request, auditStore observability.Audi
 		items = items[:limit]
 		truncated = true
 	}
-	return &observability.TrustDecisionQueryResult{APIVersion: observability.TrustDecisionAPIVersion, Items: items, Truncated: truncated}, nil
+	return &observability.TrustDecisionQueryResult{APIVersion: observability.TrustDecisionAPIVersion, Items: items, Truncated: truncated,
+		EvidenceCompleteThrough: completeThrough, EvidenceLagging: lagging}, nil
 }
 
 func forwardStandaloneTrustDecisions(w http.ResponseWriter, r *http.Request, targetNamespace string) {

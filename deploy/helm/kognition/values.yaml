@@ -23,6 +23,32 @@ canaryOperationRetention: "720h"
 # Uses Go duration syntax and must be at least 2160h (90 days).
 runtimeApprovalTombstoneRetention: "2160h"
 
+# Audit evidence in Kubernetes mode (ADR-0033). The ConfigMap ledger stays the
+# system of record. A leader-elected projector copies it into sealed, hash-chained
+# AuditBatch segments in each namespace, which is what kognition-auditor reads, so
+# no role needs access to ConfigMaps.
+auditEvidence:
+  projection:
+    # -- Project the ledger into AuditBatch segments. Applies when
+    # rbac.humanRoles.enabled is true, because the auditor role has no other reader.
+    # Stopping it never fails an audit append or denies an admission; readers see
+    # the lag instead.
+    enabled: true
+    # -- Time window one segment covers. A window is sealed after it closes, so
+    # evidence is visible within about two windows. From 1m to 1h.
+    window: "5m"
+    # -- Lag past which a namespace is reported as lagging (Workspace
+    # status.auditEvidence.lagging and the kognition_audit_projection_lag_seconds
+    # metric). At least twice the window.
+    lagThreshold: "30m"
+  # -- How long audit evidence is kept when no live Workspace governs it: a
+  # Workspace with no retention.auditLogTTL, a deleted Workspace, and entries
+  # recorded as "cluster". Entries carry user names, which an identity provider may
+  # make email addresses, so the default is not "forever". Go duration syntax, at
+  # least 24h. "0" keeps such evidence until you remove it; choose that only with
+  # your data-protection reviewers. A Workspace's own auditLogTTL always wins.
+  platformRetention: "8760h"
+
 global:
   imageRegistry: ""
   # -- Optional registry containing verified mirrors of chart-owned third-party
@@ -91,6 +117,90 @@ rbac:
       allowedGroups: []
       allowedUsers: []
 
+# -- Hosted Studio (ADR-0032): one Studio served to many people, each acting as
+# themselves. Off by default. Studio signs people in with OIDC (authorization
+# code with PKCE), keeps their token in memory, and makes every Kubernetes request
+# with that person's own token, so the cluster authorizes and audits the person.
+# The API server must be configured to trust the same issuer (AKS, EKS, GKE and
+# kubeadm each have a documented way). Studio's ServiceAccount holds no authority:
+# the chart binds nothing to it and mounts no token, and Studio refuses to start
+# if it is given a kubeconfig or a service account token.
+hostedStudio:
+  enabled: false
+  # -- Sessions live in memory (a restart signs everyone out). More than one replica
+  # needs sticky routing at your ingress; acknowledge it explicitly.
+  replicaCount: 1
+  acknowledgeStickySessions: false
+  image:
+    repository: kognition-ctl
+    tag: ""  # defaults to appVersion
+    digest: ""
+    pullPolicy: IfNotPresent
+  # -- The https address people use to reach Studio, e.g. https://studio.example.com.
+  # Register <externalURL>/auth/callback as the redirect URI of the OIDC client.
+  externalURL: ""
+  oidc:
+    # -- OIDC issuer the Kubernetes API server also trusts (https).
+    issuer: ""
+    clientID: ""
+    # -- Secret holding the client secret. Leave secretName empty for a public client.
+    clientSecret:
+      secretName: ""
+      secretKey: client-secret
+    # -- Secret holding a CA bundle for an issuer that is not publicly trusted.
+    caSecret:
+      name: ""
+      key: ca.crt
+    # -- Defaults to openid, email, profile and offline_access.
+    scopes: []
+    # -- Claim shown as the person's name. Display only: the API server decides who
+    # the person is from its own OIDC configuration.
+    usernameClaim: ""
+  # -- Token sent to the API server: id_token (the default, what a Kubernetes OIDC
+  # authenticator expects), access_token, or exchange (RFC 8693 token exchange for
+  # a token issued for the cluster).
+  tokenSource: id_token
+  exchange:
+    audience: ""
+    subjectToken: ""   # access_token (default) or id_token
+    endpoint: ""       # when not the issuer's token endpoint
+  # -- Session limits. They can only be lowered from 8 hours and 30 minutes.
+  session:
+    maxHours: 8
+    idleMinutes: 30
+    maxSessions: 1000
+  # -- API server address. Defaults to the in-cluster Service address.
+  kubeApiServer: ""
+  service:
+    type: ClusterIP
+    port: 8080
+  # -- TLS is required; Studio carries sign-in cookies.
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    tlsSecretName: ""
+  # -- Inbound traffic only from ingressFrom (the same namespace when empty); outbound
+  # only to DNS, HTTPS and the API server addresses in networkPolicy.kubernetesApiEgressCIDRs.
+  # The chart refuses to render it unless networkPolicy.kubeletProbeIngressCIDRs (or
+  # ciliumHostProbeIngress) and networkPolicy.kubernetesApiEgressCIDRs (or
+  # ciliumApiServerEgress) say how probes and the API server are reached.
+  networkPolicy:
+    enabled: true
+    ingressFrom: []
+      # - namespaceSelector:
+      #     matchLabels:
+      #       kubernetes.io/metadata.name: ingress-nginx
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
 # -- Security hardening for control-plane workloads (apiserver,
 # controller-manager, k8s-controller, memory-service). Their images are
 # distroless static (nonroot), so the strict profile below — including

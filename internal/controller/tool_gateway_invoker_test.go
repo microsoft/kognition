@@ -147,6 +147,9 @@ func (s *auditedToolGatewayStore) CompleteToolInvocation(_ context.Context, rece
 }
 
 func (s *auditedToolGatewayStore) Append(_ context.Context, entry observability.AuditEntry) error {
+	if err := observability.CheckAuditEntryContent(entry); err != nil {
+		return err
+	}
 	s.audits = append(s.audits, entry)
 	return nil
 }

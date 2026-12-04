@@ -130,9 +130,23 @@ go test .\internal\traceability -run 'HumanRole|RenderedHuman|AccessAdminBinds|C
 # The same roles against a real kube-apiserver with RBAC enabled (envtest). The
 # suite renders the chart with helm, installs the roles, binds one authenticated
 # principal per role and checks the outcome of real requests. It needs helm and
-# the envtest binaries; it takes under a minute.
+# the envtest binaries; it takes under a minute. It also proves the audit evidence
+# claims of ADR-0033 on a real API server (TC-0413): the real projector seals a
+# ledger into AuditBatch segments the CRD accepts, a certificate and a token
+# auditor read exactly their namespace's entries with only GET requests, no role
+# writes a segment or reads a ledger ConfigMap, the CRD rejects any change to a
+# segment, and the chart's creation policy admits only the controller.
 $env:KUBEBUILDER_ASSETS = (setup-envtest use 1.30.x -p path)
 go test -tags integration -count=1 .\internal\k8s\accesscontrol
+
+# Hosted Studio (ADR-0032) against a real kube-apiserver that trusts a fake OIDC
+# provider: people are allowed and denied by RBAC, the audit log names them, an
+# expired token ends the session, and the Studio account holds no authority with
+# the whole chart installed. Needs helm and the envtest binaries.
+go test -tags integration -count=1 .\cmd\kognitionctl\cmd -run HostedStudio
+go test -race .\internal\studiohosted\... 
+go test .\cmd\kognitionctl\cmd -run 'Hosted'
+go test .\internal\traceability -run HostedStudio
 
 # The same roles on a disposable kind cluster with two credential types (a client
 # certificate from the CSR API and a ServiceAccount token), through install, a
@@ -157,8 +171,13 @@ go test -tags integration -count=1 .\internal\k8s\accesscontrol
 # credential types, that the webhook refuses a forged ApprovalDecision approver or
 # AutonomyReview decider, authorizes runs, jobs, chat, grants, Solution targets
 # and recreated services, that only the controller's identity may write a review's
-# expiry and TTL denial, and that a
-# helm upgrade of the whole chart keeps operator bindings. Add -SkipImageBuild to
+# expiry and TTL denial, that a helm upgrade of the whole chart keeps operator
+# bindings, and, for the audit evidence of ADR-0033, that the deployed audit
+# webhook writes the ledger and never audits an AuditBatch, the projector (run in
+# process as the controller's identity, because the controller is scaled to zero
+# in this tier) seals it, both credential types read exactly what the ledger
+# holds, a namespace with segments terminates, the ledger keeps its evidence, and
+# a deleted segment is rebuilt. Add -SkipImageBuild to
 # reuse an image you already built. It takes about fifteen minutes. The chart's
 # webhook is not ready while the node's kernel clock is unsynchronized, and a
 # Docker Desktop or WSL2 VM can toggle that, so a local run can wait several

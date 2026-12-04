@@ -68,6 +68,7 @@ type principal struct {
 	cred    credential
 	kube    kubernetes.Interface
 	dyn     dynamic.Interface
+	cfg     *rest.Config
 	subject rbacv1.Subject
 }
 
@@ -270,6 +271,7 @@ func (st *suite) newPrincipalAs(ctx context.Context, name string, cred credentia
 	}
 
 	var err error
+	p.cfg = cfg
 	if p.kube, err = kubernetes.NewForConfig(cfg); err != nil {
 		return nil, err
 	}

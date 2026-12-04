@@ -14,7 +14,7 @@ import (
 // declaration order, from authored definitions to internal state.
 var classOrder = []Class{
 	ClassConfig, ClassKnowledge, ClassSubmit, ClassRuntime, ClassData, ClassGrant,
-	ClassCredential, ClassGovernance, ClassDecision, ClassPlatform, ClassClass, ClassSystem,
+	ClassCredential, ClassGovernance, ClassDecision, ClassPlatform, ClassClass, ClassSystem, ClassEvidence,
 }
 
 // classSummaries explains what granting access to each class means. A class that
@@ -32,6 +32,7 @@ var classSummaries = map[Class]string{
 	ClassPlatform:   "Platform-owned resources in a namespace, such as workspaces and external agents.",
 	ClassClass:      "Cluster-scoped classes that definitions refer to.",
 	ClassSystem:     "Internal controller state. No role grants humans write access to it.",
+	ClassEvidence:   "Sealed audit evidence the controller projects from the audit ledger. It holds user names and reviewer justifications, so only the auditor and platform administrator read it, and no human role writes it.",
 }
 
 // RenderReferenceMarkdown renders the role and class reference for the

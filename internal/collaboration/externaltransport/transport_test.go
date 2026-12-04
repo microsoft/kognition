@@ -106,6 +106,9 @@ func (a *auditSpy) Append(_ context.Context, e observability.AuditEntry) error {
 	if a.fail != nil {
 		return a.fail
 	}
+	if err := observability.CheckAuditEntryContent(e); err != nil {
+		return err
+	}
 	a.entries = append(a.entries, e)
 	return nil
 }

@@ -51,6 +51,9 @@ func (s *auditStore) Append(_ context.Context, entry observability.AuditEntry) e
 	if s.err != nil {
 		return s.err
 	}
+	if err := observability.CheckAuditEntryContent(entry); err != nil {
+		return err
+	}
 	s.entries = append(s.entries, entry)
 	return nil
 }
@@ -978,6 +981,26 @@ func TestHandle_PersistsAuditEntryToKubernetesConfigMap(t *testing.T) {
 	}
 	if len(entries) != 1 || entries[0].SubjectRef != "team-a/planner" {
 		t.Fatalf("audit entries = %#v", entries)
+	}
+}
+
+// ADR-0033: segments are a projection of the ledger, so the audit webhook must not
+// write a ledger entry for one, or every projection would feed itself.
+func TestAuditHandler_DoesNotAuditAuditBatches(t *testing.T) {
+	store := &auditStore{err: errors.New("the ledger must not be written")}
+	handler := NewAuditHandler(observability.NewCognitiveAuditLog(store), testLogger())
+	for _, operation := range []admissionv1.Operation{admissionv1.Create, admissionv1.Update, admissionv1.Delete} {
+		response := handler.Handle(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+			UID: "audit-batch", Operation: operation, Namespace: "team-a", Name: "kognition-audit-segment-000000000001",
+			Kind:     metav1.GroupVersionKind{Group: "kognition.dev", Version: "v1alpha1", Kind: "AuditBatch"},
+			Resource: metav1.GroupVersionResource{Group: "kognition.dev", Version: "v1alpha1", Resource: "auditbatches"},
+		}})
+		if !response.Allowed {
+			t.Fatalf("%s of an AuditBatch was denied: %#v", operation, response.Result)
+		}
+	}
+	if len(store.entries) != 0 {
+		t.Fatalf("audit entries = %#v", store.entries)
 	}
 }
 

@@ -37,6 +37,7 @@ func controllerAdmissionTypecheckPolicyInventory() map[string]bool {
 		"security-test-kognition-control-model-dispatch":    false,
 		"security-test-kognition-control-runtime-recovery":  false,
 		"security-test-kognition-control-model-call-health": false,
+		"security-test-kognition-control-audit-evidence":    false,
 	}
 }
 

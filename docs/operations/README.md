@@ -19,6 +19,8 @@ state and execution results for that installation.
 | Existing-installation activation and recovery | [Activation transaction](../features/knowledge-provider-execution/activation-transaction-contract.md). |
 | Settling producers | [Drain verification](../features/knowledge-provider-execution/drain-verification-contract.md). |
 | Authentication, identity and network boundaries | [Security guide](../security.md). |
+| Hosted Studio acting as each signed-in person | [Hosted Studio](hosted-studio.md). |
+| Reading, verifying, retaining and exporting audit evidence in Kubernetes mode | [Audit evidence](audit-evidence.md). |
 | Metrics, logs and opt-in traces | [Observability](../observability.md). |
 | Sample profile and evidence | [Sample matrix](../sample-matrix.md). |
 | Vulnerability reporting | [Security reporting policy](../../SECURITY.md). |
@@ -39,7 +41,6 @@ state and execution results for that installation.
    and exact-target evidence.
 
 | Symptom | First action |
-| --- | --- |
 | Compose startup fails | Inspect `docker compose ps -a` and the failing service's logs; require a successful migration. |
 | A CLI request reaches an unexpected installation | Select `--mode`, endpoint or reviewed kubeconfig explicitly. |
 | An Agent cannot invoke a model | Inspect the binding, ModelGrant, namespace, events and provider configuration. |
@@ -59,7 +60,6 @@ kubectl --kubeconfig ./reviewed/target.kubeconfig --context reviewed-context get
 ```
 
 | Column | Meaning |
-| --- | --- |
 | `READY` | Ready runtime Pods divided by the Agent's desired replicas, for example `0/2`, `1/2` or `2/2`. |
 | `UP-TO-DATE` | Replicas of the current runtime Deployment template. Reports zero until the Deployment controller observes a new generation. |
 | `AVAILABLE` | Deployment replicas satisfying availability, including any configured minimum-ready interval. |

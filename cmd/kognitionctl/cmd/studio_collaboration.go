@@ -130,7 +130,7 @@ type collabRunStep struct {
 func handleStudioRunCollaboration(w http.ResponseWriter, r *http.Request) {
 	trace := collabTrace{Steps: []collabStep{}}
 	// Collaboration steps run only in Kubernetes mode, so other modes have no trace.
-	if !k8sMode || k8sCoreClient == nil {
+	if !k8sMode || kubeCore(r.Context()) == nil {
 		writeJSON(w, http.StatusOK, trace)
 		return
 	}
@@ -140,7 +140,7 @@ func handleStudioRunCollaboration(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "namespace and run name are required"})
 		return
 	}
-	raw, err := dashGet(ns, "workflowruns", name)
+	raw, err := dashGet(r.Context(), ns, "workflowruns", name)
 	if err != nil {
 		status := http.StatusBadGateway
 		if apierrors.IsNotFound(err) {
@@ -202,7 +202,7 @@ func collabRunSteps(raw []byte) (string, []collabRunStep, error) {
 
 func loadCollabStep(ctx context.Context, ns, runName, runUID string, step collabRunStep) collabStep {
 	out := collabStep{Step: step.name, Attempt: step.attempt}
-	cm, err := k8sCoreClient.CoreV1().ConfigMaps(ns).Get(ctx, collaboration.LedgerName(ns, runUID, runName, step.name, step.attempt), metav1.GetOptions{})
+	cm, err := kubeCore(ctx).CoreV1().ConfigMaps(ns).Get(ctx, collaboration.LedgerName(ns, runUID, runName, step.name, step.attempt), metav1.GetOptions{})
 	switch {
 	case apierrors.IsNotFound(err):
 		out.Message = "No collaboration record exists for this step attempt yet."
@@ -218,15 +218,15 @@ func loadCollabStep(ctx context.Context, ns, runName, runUID string, step collab
 	}
 	jobs := map[string]*collabJob{}
 	for _, d := range st.Dispatches {
-		if job := loadCollabJob(ns, collaboration.JobName(ns, runUID, step.name, step.attempt, d.ID)); job != nil {
+		if job := loadCollabJob(ctx, ns, collaboration.JobName(ns, runUID, step.name, step.attempt, d.ID)); job != nil {
 			jobs[d.ID] = job
 		}
 	}
 	return buildCollabStep(step, st, jobs)
 }
 
-func loadCollabJob(ns, name string) *collabJob {
-	raw, err := k8sGet(ns, "agentjobs", name)
+func loadCollabJob(ctx context.Context, ns, name string) *collabJob {
+	raw, err := k8sGetCtx(ctx, ns, "agentjobs", name)
 	if err != nil {
 		return nil
 	}

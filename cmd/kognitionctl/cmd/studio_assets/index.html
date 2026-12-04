@@ -24,6 +24,7 @@
       </label>
     </div>
     <div class="topbar-actions">
+      <button id="btn-signout" class="action" type="button" hidden>Sign out</button>
       <a id="btn-learn" class="action" href="/tutorial/start" target="_blank" rel="noopener noreferrer" hidden>Learn <span class="sr-only">(opens isolated practice in a new tab)</span></a>
       <button id="btn-explorer" class="action explorer-toggle" type="button" aria-controls="resource-explorer" aria-expanded="false">Explorer</button>
       <button id="btn-gallery" class="action" type="button">Gallery</button>
@@ -69,6 +70,9 @@
       <span id="status" class="status"></span>
     </div>
   </header>
+  <div id="session-ended" class="session-ended" role="alert" hidden>
+    Your session ended. <a id="session-signin" href="/auth/login" target="_blank" rel="noopener noreferrer">Sign in again</a> in a new tab, then retry. Your changes here are kept.
+  </div>
 
   <main class="layout">
     <div id="explorer-backdrop" class="explorer-backdrop" hidden></div>

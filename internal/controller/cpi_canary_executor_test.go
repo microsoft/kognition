@@ -200,6 +200,9 @@ func (s *canaryExecutorStore) ApplyUsageEvent(_ context.Context, event observabi
 }
 
 func (s *canaryExecutorStore) Append(_ context.Context, entry observability.AuditEntry) error {
+	if err := observability.CheckAuditEntryContent(entry); err != nil {
+		return err
+	}
 	for _, existing := range s.auditEntries {
 		if existing.ID == entry.ID {
 			return nil

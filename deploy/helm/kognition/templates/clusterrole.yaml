@@ -140,6 +140,11 @@ rules:
   - apiGroups: ["kognition.dev"]
     resources: ["runtimeapprovaltombstones"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # Sealed audit segments (ADR-0033). The projector creates them and retention
+  # deletes them; there is no update, and the CRD and admission keep them immutable.
+  - apiGroups: ["kognition.dev"]
+    resources: ["auditbatches"]
+    verbs: ["get", "list", "watch", "create", "delete"]
   {{- if $.Values.knowledgeGateway.enabled }}
   # Uncached reads used to bind provider ingestion to immutable launch state.
   - apiGroups: ["knowledge.kognition.dev"]

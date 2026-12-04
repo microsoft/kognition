@@ -127,7 +127,7 @@ func (p *studioPractice) metadata(w http.ResponseWriter, r *http.Request) {
 		TutorialAvailable bool   `json:"tutorialAvailable"`
 		TutorialDismissed bool   `json:"tutorialDismissed"`
 		TutorialWarning   string `json:"tutorialWarning,omitempty"`
-	}{dashboardMetadata(), localTutorialRequest(r), progress.Dismissed, warning})
+	}{dashboardMetadata(r.Context()), localTutorialRequest(r), progress.Dismissed, warning})
 }
 
 func (p *studioPractice) dismiss(w http.ResponseWriter, r *http.Request) {
