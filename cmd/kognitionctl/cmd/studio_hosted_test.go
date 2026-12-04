@@ -275,7 +275,13 @@ func (h *hostedHarness) signedInBrowser(user fakeidp.User) *hostedBrowser {
 	return b
 }
 
-func (b *hostedBrowser) do(method, target, body string, mutate func(*http.Request)) (*http.Response, string) {
+// hostedResponse is what a test needs from a response whose body has already been read and closed.
+type hostedResponse struct {
+	StatusCode int
+	Header     http.Header
+}
+
+func (b *hostedBrowser) do(method, target, body string, mutate func(*http.Request)) (hostedResponse, string) {
 	b.h.t.Helper()
 	var reader io.Reader
 	if body != "" {
@@ -301,7 +307,7 @@ func (b *hostedBrowser) do(method, target, body string, mutate func(*http.Reques
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(resp.Body)
-	return resp, string(raw)
+	return hostedResponse{StatusCode: resp.StatusCode, Header: resp.Header}, string(raw)
 }
 
 // hostedRoute is one Studio route, with a request that exercises it.
