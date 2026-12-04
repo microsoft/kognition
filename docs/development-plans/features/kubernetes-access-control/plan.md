@@ -304,7 +304,7 @@ by that path; closing this is the purpose of the later aggregated action API.
 | --- | --- | --- |
 | G1 | Chat creates an `AgentInstance` and polls it. `get` exposes every caller's prompts, outputs and tool-call details in the namespace because RBAC cannot scope a reader to the creator. | **Closed for authority, accepted for visibility (T-0468, OD-1 option C).** Admission requires `invoke` on the Agent for the requesting person on `AgentInstance` creation, and the separate opt-in `kognition-chat` role holds `create` and `get`. Per-person isolation needs namespace separation until option D (the action API, FR-0416) or E exists, which need separate approval. |
 | G2 | Approval decisions accept bearer tokens only. | Documented. Action API stack. |
-| G3 | Audit and trust evidence in ConfigMaps or an HTTP query API is not governed by CRD RBAC. | `kognition-auditor` covers CRD evidence only. **Proposed fix:** [ADR-0033](../../../adr/0033-auditor-access-to-evidence.md) (an `AuditBatch` read model projected from the ledger as sealed, hash-chained segments, in an `evidence` class). |
+| G3 | Audit and trust evidence in ConfigMaps or an HTTP query API is not governed by CRD RBAC. | **Closed (T-0466, ADR-0033 accepted 2026-12-02).** `kognition-auditor` reads the evidence as `AuditBatch` segments (an `evidence` class), a read model the controller projects from the ledger as sealed, hash-chained segments. No role reads ConfigMaps. See the [operator guide](../../../operations/audit-evidence.md). |
 | G4 | No deny and no field-level RBAC. | Mitigated by classes, subresource actions and admission. |
 | G5 | Hosted Studio has no per-user identity design. | **Accepted 2026-12-02:** [ADR-0032](../../../adr/0032-hosted-studio-identity.md) (the person's own token, forwarded by a backend-for-frontend; no impersonation); implementation is US-0122. |
 | G6 | No command showed a person what they may do. | **Closed (T-0456).** `kognitionctl auth can-i` and `kognitionctl auth list` use `SelfSubjectAccessReview` and `SelfSubjectRulesReview` (FR-0415). Advisory only; the list cannot describe cluster-scoped kinds or authorizers that cannot enumerate. |
@@ -341,7 +341,7 @@ must also show that no work started.
 | 2 | Aggregated action API for invoke, approvals and cancellation | Separate approval and security review required |
 | 3 | Hosted Studio per-user identity | Design proposed in ADR-0032; implementation separately approved |
 | 4 | Standalone-mode alignment | Accepted in [ADR-0034](../../../adr/0034-standalone-client-identity-authorization.md) (2026-12-02); implementation is US-0124 |
-| 5 | Auditor access to non-CRD evidence | Design proposed in ADR-0033; implementation after acceptance |
+| 5 | Auditor access to non-CRD evidence | Accepted in [ADR-0033](../../../adr/0033-auditor-access-to-evidence.md) (2026-12-02); implemented by T-0466 |
 
 Out of scope everywhere in this plan: identity-provider configuration, directory
 synchronization, provider-specific authorization models, and any change to Agent

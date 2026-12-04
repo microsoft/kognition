@@ -49,6 +49,8 @@ var expectedClasses = map[string]Class{
 	"AgentIdentity": ClassSystem, "KnowledgeBindingRecord": ClassSystem,
 	"RuntimeApprovalQuotaTicket": ClassSystem, "RuntimeApprovalTombstone": ClassSystem,
 	"TrustProfileIndex": ClassSystem,
+
+	"AuditBatch": ClassEvidence,
 }
 
 func loadShippedCRDs(t *testing.T) []ShippedCRD {
@@ -96,6 +98,7 @@ func TestClassTotalsMatchPlan(t *testing.T) {
 	want := map[Class]int{
 		ClassConfig: 15, ClassKnowledge: 3, ClassSubmit: 3, ClassRuntime: 4, ClassData: 1,
 		ClassGrant: 7, ClassCredential: 1, ClassGovernance: 6, ClassDecision: 3, ClassPlatform: 2, ClassClass: 5, ClassSystem: 5,
+		ClassEvidence: 1,
 	}
 	got := map[Class]int{}
 	for _, kind := range Default().Kinds {
@@ -108,8 +111,8 @@ func TestClassTotalsMatchPlan(t *testing.T) {
 		}
 		total += got[class]
 	}
-	if total != 55 {
-		t.Errorf("classified %d kinds, plan says 55", total)
+	if total != 56 {
+		t.Errorf("classified %d kinds, plan says 56", total)
 	}
 }
 

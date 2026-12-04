@@ -52,6 +52,10 @@ const (
 	ClassClass Class = "class"
 	// ClassSystem is internal controller state with no human write access.
 	ClassSystem Class = "system"
+	// ClassEvidence is sealed audit evidence the controller projects from the ledger.
+	// It holds user names and justification text, so it is auditor-only and no
+	// human role writes it.
+	ClassEvidence Class = "evidence"
 )
 
 // Scope is whether a kind is namespaced or cluster-scoped.
@@ -214,6 +218,8 @@ func shippedKinds() []Kind {
 		namespaced("RuntimeApprovalQuotaTicket", "runtimeapprovalquotatickets", ClassSystem),
 		namespaced("RuntimeApprovalTombstone", "runtimeapprovaltombstones", ClassSystem),
 		namespaced("TrustProfileIndex", "trustprofileindices", ClassSystem),
+
+		namespaced("AuditBatch", "auditbatches", ClassEvidence),
 	}
 }
 
@@ -325,9 +331,9 @@ func shippedRoles() []Role {
 		},
 		{
 			Name: "kognition-auditor", Binding: BindingNamespace,
-			Summary: "Read all namespaced resources except stored memory content.",
+			Summary: "Read all namespaced resources except stored memory content, including sealed audit evidence.",
 			Grants: []Grant{{
-				Classes: []Class{ClassConfig, ClassKnowledge, ClassSubmit, ClassRuntime, ClassGrant, ClassGovernance, ClassDecision, ClassPlatform, ClassSystem},
+				Classes: []Class{ClassConfig, ClassKnowledge, ClassSubmit, ClassRuntime, ClassGrant, ClassGovernance, ClassDecision, ClassPlatform, ClassSystem, ClassEvidence},
 				Verbs:   verbsRead,
 			}},
 		},
@@ -338,10 +344,10 @@ func shippedRoles() []Role {
 		},
 		{
 			Name: "kognition-platform-admin", Binding: BindingCluster,
-			Summary: "Manage cluster-scoped classes and platform resources, and read internal controller state.",
+			Summary: "Manage cluster-scoped classes and platform resources, and read internal controller state and audit evidence.",
 			Grants: []Grant{
 				{Classes: []Class{ClassClass, ClassPlatform}, Verbs: verbsWrite},
-				{Classes: []Class{ClassSystem}, Verbs: verbsRead},
+				{Classes: []Class{ClassSystem, ClassEvidence}, Verbs: verbsRead},
 			},
 		},
 	}

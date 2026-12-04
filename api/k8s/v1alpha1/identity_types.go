@@ -61,6 +61,35 @@ type WorkspaceStatus struct {
 	// Phase is the current lifecycle phase.
 	// +optional
 	Phase string `json:"phase,omitempty"`
+
+	// AuditEvidence reports how far the namespace's audit evidence (AuditBatch)
+	// is complete, so a reader can say from when evidence may be missing.
+	// +optional
+	AuditEvidence *AuditEvidenceStatus `json:"auditEvidence,omitempty"`
+}
+
+// AuditEvidenceStatus is the projector's report for one namespace. Evidence is
+// projected from the audit ledger asynchronously, so recent entries may not be
+// visible as AuditBatch yet.
+type AuditEvidenceStatus struct {
+	// CompleteThrough is the time up to which every ledger entry is projected.
+	// +optional
+	CompleteThrough *metav1.Time `json:"completeThrough,omitempty"`
+	// PendingBatches counts ledger batches of this namespace not yet projected.
+	// +optional
+	PendingBatches int32 `json:"pendingBatches,omitempty"`
+	// Lagging is true when the projection is further behind than the alert threshold.
+	// +optional
+	Lagging bool `json:"lagging,omitempty"`
+	// ObservedAt is when the projector last reported.
+	// +optional
+	ObservedAt *metav1.Time `json:"observedAt,omitempty"`
+	// HeadSequence and HeadDigest are the newest segment the projector sealed. They
+	// let it notice a deleted newest segment, which no later segment would reveal.
+	// +optional
+	HeadSequence int64 `json:"headSequence,omitempty"`
+	// +optional
+	HeadDigest string `json:"headDigest,omitempty"`
 }
 
 type WorkloadIdentityStatus struct {

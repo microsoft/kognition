@@ -62,6 +62,7 @@ type principal struct {
 	name string
 	kube kubernetes.Interface
 	dyn  dynamic.Interface
+	cfg  *rest.Config
 }
 
 type harness struct {
@@ -227,7 +228,7 @@ func (h *harness) addUser(name string) error {
 	if err != nil {
 		return err
 	}
-	h.users[name] = &principal{name: name, kube: kube, dyn: dyn}
+	h.users[name] = &principal{name: name, kube: kube, dyn: dyn, cfg: cfg}
 	return nil
 }
 

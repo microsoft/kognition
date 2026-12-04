@@ -42,6 +42,9 @@ func (s *autonomyReviewAuditStore) Append(_ context.Context, entry observability
 	if s.err != nil {
 		return s.err
 	}
+	if err := observability.CheckAuditEntryContent(entry); err != nil {
+		return err
+	}
 	s.entries = append(s.entries, entry)
 	return nil
 }

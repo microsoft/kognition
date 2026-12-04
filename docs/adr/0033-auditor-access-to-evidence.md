@@ -376,6 +376,92 @@ by the load test before the projection is enabled by default ("Scale and cost", 
 Security review of the projector's permission and the creation policy happens on the
 T-0466 pull request.
 
+## Implementation notes (T-0466)
+
+Implemented in one change. The decisions above stand. These are the choices the
+implementation made where the ADR left room, and the one place it differs.
+
+**One difference from the text: the platform retention has a default.** Decision
+10 and OD-5i say the value is required when the auditor role is installed, so no
+install keeps user names forever by default. A required value with no default
+would fail the render of every existing Kubernetes-mode install and every test that
+renders the default chart, so `auditEvidence.platformRetention` defaults to
+`8760h` (the proposed 365 days) and `"0"` is the explicit way to keep evidence
+forever. The intent holds (no install keeps it forever by default), and the
+upgrade note says that evidence no Workspace governs, kept forever before, is now
+removed after a year. The owners can still require an explicit value.
+
+**Decisions the implementation made.**
+
+- **Rebuild of a missing segment is a replay checked against a recorded digest.**
+  The sealing algorithm is deterministic. For a gap, the projector replays it over
+  the ledger batches no segment covers and creates the result only if it
+  reproduces the digest the next segment recorded as `previousDigest`. If it does
+  not (for example a late batch fell in the same window, or the ledger batch has
+  been removed by retention), the gap stays reported and nothing is invented.
+- **A deleted newest segment is detected through the Workspace status.** No later
+  segment records its digest, so the projector keeps the head sequence and digest in
+  `status.auditEvidence` of the namespace's Workspace and in memory. A namespace
+  with no Workspace is protected only for the life of the process.
+- **Retention deletes only a contiguous prefix of a chain, and never the newest
+  segment.** Segments are not strictly time ordered (a late batch seals into a later
+  segment), so deleting by age alone would leave a false gap. Ledger batches are
+  deleted first, and the sweep and the projector share a lock so a sweep never runs
+  inside a pass. A Workspace with an invalid TTL is protected, not swept.
+- **A pass costs the ledger's names, not its payloads.** The projector lists
+  ledger metadata, reads a payload only for a batch no segment covers, and
+  reads segments through the manager's cache with `spec.entries` stripped, checking
+  links only. The digests are recomputed hourly from the uncached reader.
+- **Readers widen a day range only at its start.** The day label names a segment's
+  first entry and a segment holds nothing earlier, so a segment labeled after the
+  last day cannot matter. The load test showed widening both sides read an extra day.
+- **Reader results state coverage.** `QueryTrustDecisions` returns
+  `evidenceCompleteThrough` and `evidenceLagging` when the store reports them, and
+  the all-namespaces dashboard query skips namespaces the caller holds no evidence
+  role in.
+- **The content rule is a check, not a convention.** `CheckAuditEntryContent` refuses
+  details that carry a prompt, result, record or credential key at any depth, an
+  oversized string outside the two justification fields, or details over 64 KiB. The
+  projector applies it to every batch, and every audit store used by a writer's test
+  applies it to every entry that writer records, so a writer that starts recording
+  content fails its own test.
+- **The creation policy joins the activation inventory.** It is always rendered and
+  must exist before the controller can create a segment, so the activation
+  verifier now pins eleven policies and bindings, not ten.
+- **The audit webhook is excluded twice,** by a `matchConditions` expression in the
+  webhook configuration and by an early return in the handler.
+
+**Verification.** On a real API server (envtest, RBAC enabled): the CRD installs within
+the CEL cost budget; a certificate and a token auditor read exactly their namespace's
+entries, with only GET requests, and are `Forbidden` elsewhere; no shipped role writes
+a segment or reads a ConfigMap; the CRD rejects any change to a segment's `spec`; the
+rendered creation policy admits only the controller. On a kind cluster with the chart:
+the deployed webhook's ledger is projected and read back identically by both credential
+types, a namespace with segments terminates, the ledger keeps its evidence, a deleted
+segment is rebuilt, and the webhook records nothing for an `AuditBatch`.
+
+**Load test (the owners' condition for enabling the projection by default).** One
+namespace, 20,000 one-entry ledger batches over three days, 5-minute windows, on a single
+envtest API server on a shared laptop, so read as orders of magnitude, not production
+figures: 20,000 ledger objects (28.2 MiB as JSON) became 864 segments (14.5 MiB; the
+largest 18 KiB against the 256 KiB bound), 4.3% of the object count. The first pass over
+the whole ledger (a backfill, one payload read per batch) took one to two and a half
+minutes. Walking the 864 segments with every digest and the chain verified took about
+3 s, and a one-day read about 3 to 4 s; listing metadata and segments for an idle pass
+took 6.6 s uncached, which the controller's cache and hourly verification reduce. The
+ledger's one-object-per-event cost (about 1.4 KiB each) remains the dominant storage and
+listing cost; batching its writers is still the separate fix. The test is
+`TestAuditProjectionLoad` and is skipped unless `KOGNITION_AUDIT_LOAD` is set.
+
+**Owner confirmation, 2026-12-03.** After reading the load test, the owners confirmed that the projection stays on by default (OD-5d), that `auditEvidence.platformRetention` keeps its `8760h` default instead of being a required value (the one difference above), and that the activation inventory pins eleven policies and bindings.
+
+**Known limits.** Two projectors that are both active against a stale cache could seal
+the same batch twice; leader election prevents it and the compare-and-swap on the segment
+name still keeps one chain. Evidence for a namespace the controller does not manage is
+reported, not projected. The deployed webhook exclusion is covered by the kind test, but
+the run that removed the exclusion to prove that test fails was inconclusive because the
+webhook was unavailable at the time; the handler's exclusion is proven by a unit test.
+
 ## Consequences
 
 - The auditor role works the way every other role does: bind it in a namespace and
