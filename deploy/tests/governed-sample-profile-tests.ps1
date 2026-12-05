@@ -46,6 +46,10 @@ function global:kubectl {
         return '{"data":{"username":"ZmFrZQ==","password":"ZmFrZQ==","ca.crt":"ZmFrZQ=="}}'
     }
     if ($command -like 'get crd secretrefs.kognition.dev*') { return }
+    if ($command -like 'get crd pgvectorbackends.pgvector.knowledge.kognition.dev*') {
+        if ($global:SampleProfileTestFailure -eq 'nobackendcrd') { $global:LASTEXITCODE = 1 }
+        return
+    }
     if ($command -like 'get namespace *') { return 'namespace/test' }
     if ($command -like 'rollout status*') {
         if ($global:SampleProfileTestFailure -eq 'rollout') { $global:LASTEXITCODE = 1 }
@@ -272,6 +276,25 @@ spec:
 
     # Exercise the supported full-install entrypoint: it must honor the supplied
     # profile before its safety refusal and restore the caller's environment.
+    $deployment = { param($environment) [pscustomobject]@{ spec = [pscustomobject]@{ template = [pscustomobject]@{ spec = [pscustomobject]@{ containers = @([pscustomobject]@{ env = @($environment) }) } } } } }
+    $none = Get-AzureSampleCapabilities -ControllerDeployment (& $deployment @(@{ name = 'KOGNITION_MANAGED_NAMESPACES'; value = 'a' }))
+    Assert-True (-not $none.collaboration -and -not $none.externalAgents) 'Collaboration and external agents are off unless the controller advertises them.'
+    $collaborationOnly = Get-AzureSampleCapabilities -ControllerDeployment (& $deployment @(@{ name = 'KOGNITION_WORKFLOW_COLLABORATION_ENABLED'; value = 'true' }))
+    Assert-True ($collaborationOnly.collaboration -and -not $collaborationOnly.externalAgents) 'Collaboration is detected without implying external agents.'
+    $both = Get-AzureSampleCapabilities -ControllerDeployment (& $deployment @(@{ name = 'KOGNITION_WORKFLOW_COLLABORATION_ENABLED'; value = 'true' }, @{ name = 'KOGNITION_EXTERNAL_AGENTS_ENABLED'; value = 'true' }))
+    Assert-True ($both.collaboration -and $both.externalAgents) 'Both capabilities are detected from the controller environment.'
+    Assert-True (-not (Get-AzureSampleCapabilities -ControllerDeployment $null).collaboration) 'A missing controller means no optional capability.'
+    $collaborationManifest = Join-Path $repoRoot 'samples\workflows\collaboration.yaml'
+    $externalManifest = Join-Path $repoRoot 'samples\workflows\external-agent.yaml'
+    Assert-True ((Get-AzureSampleCapabilitySkipReason -Path $collaborationManifest -Capabilities $none) -like '*workflowExecutor.collaboration.enabled*') 'The collaboration sample is skipped, with the setting that enables it, when collaboration is off.'
+    Assert-True ((Get-AzureSampleCapabilitySkipReason -Path $externalManifest -Capabilities $collaborationOnly) -like '*externalAgents*') 'The external-agent sample needs external agents, not just collaboration.'
+    Assert-True (-not (Get-AzureSampleCapabilitySkipReason -Path $collaborationManifest -Capabilities $collaborationOnly) -and -not (Get-AzureSampleCapabilitySkipReason -Path $externalManifest -Capabilities $both)) 'Samples are applied once their capability is enabled.'
+    Assert-True (-not (Get-AzureSampleCapabilitySkipReason -Path (Join-Path $repoRoot 'samples\workflows\parallel-dispatch.yaml') -Capabilities $none)) 'Ordinary samples never depend on optional capabilities.'
+    $global:SampleProfileTestFailure = 'nobackendcrd'
+    Assert-Throws { Assert-AzureSampleBackendPrerequisites -Namespaces @('kognition-work') } '*kognition-knowledge-pgvector*'
+    $global:SampleProfileTestFailure = ''
+    Assert-AzureSampleBackendPrerequisites -Namespaces @('kognition-work')
+
     New-Item -ItemType Directory -Path (Join-Path $scratch 'samples') | Out-Null
     Copy-Item (Join-Path $repoRoot 'make.ps1') (Join-Path $scratch 'make.ps1')
     Copy-Item (Join-Path $repoRoot 'samples\azure-settings.ps1') (Join-Path $scratch 'samples\azure-settings.ps1')
@@ -289,6 +312,11 @@ AZURE_CLIENT_SECRET=fake-test-only
     Assert-Throws { & (Join-Path $scratch 'make.ps1') samples-full-install "SAMPLE_PROFILE=$profilePath" } '*kognition-samples-demo*'
     Assert-True (-not $env:KOGNITION_SAMPLE_PROFILE_PATH) 'Profile process environment is restored after failure.'
     Assert-True ($global:SampleProfileTestEvents.Count -eq 1 -and $global:SampleProfileTestEvents[0].command -like 'get deployment *') 'Enrollment refusal precedes every sample write.'
+    $global:SampleProfileTestEnrollment = 'kognition-demo,samples-governance,samples-multi-agent,samples-azure-blob,production,development'
+    $global:SampleProfileTestEvents.Clear()
+    Assert-Throws { & (Join-Path $scratch 'make.ps1') samples-full-install } '*governed sample profile*'
+    Assert-True ($global:SampleProfileTestEvents.Count -eq 1) 'The unenrollable default namespace is explained before any sample write.'
+    $global:SampleProfileTestEnrollment = 'kognition-work'
     $global:SampleProfileTestEvents.Clear()
     Assert-Throws { & (Join-Path $scratch 'make.ps1') samples-full-install "SAMPLE_PROFILE=$(Join-Path $scratch 'invalid.json')" } '*SAMPLE_PROFILE*'
     Assert-True ($global:SampleProfileTestEvents.Count -eq 0) 'Invalid profile fails before even accessing Kubernetes.'
