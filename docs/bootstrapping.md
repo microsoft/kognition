@@ -186,13 +186,19 @@ for an existing installation. Do not remove finalizers to bypass unfinished work
 ### Remove a disposable or fully owned installation
 
 The sequence below deletes every Kognition resource and all of its data. Use it
-only on a cluster you own outright, after the drain procedure, and never on a
-cluster that hosts another Kognition installation (CRDs are cluster-wide). The
-order matters: custom resources go first, while the controller is still running,
-so its finalizers can complete.
+only on a cluster you own outright, and never on a cluster that hosts another
+Kognition installation (CRDs are cluster-wide). Do the drain procedure's freeze and
+in-flight steps (its steps 1 and 2) first. Do **not** do its steps 3 and 4 (stop the
+controller, revoke its grants) before step 1 below: those steps exist to migrate to a
+new controller, and here they would leave nothing to complete finalizers. The order
+matters: every custom resource, namespaced and cluster-scoped, is deleted while the
+controller is still running, so its finalizers can complete. For example, the
+cluster-scoped `ModelClass` carries the controller's `kognition.dev/model-class-protection`
+finalizer, and a CRD cannot be removed while such an object remains.
 
-1. Delete the Kognition resources in every workload namespace. If a delete times
-   out, read the resource's events and fix the cause; do not patch finalizers.
+1. Delete the Kognition resources: first in every workload namespace, then the
+   cluster-scoped ones (the classes). If a delete times out, read the resource's
+   events and fix the cause; do not patch finalizers.
 
    ```powershell
    $WorkloadNamespaces = 'team-a'   # every namespace given to --workload-namespaces
@@ -204,6 +210,11 @@ so its finalizers can complete.
            }
        }
    }
+   foreach ($group in $groups) {
+       foreach ($kind in (kubectl api-resources --api-group=$group --namespaced=false -o name)) {
+           kubectl delete $kind --all --wait=true --timeout=300s
+       }
+   }
    ```
 
    ```bash
@@ -213,6 +224,11 @@ so its finalizers can complete.
        for namespace in $workload_namespaces; do
          kubectl delete "$kind" --all -n "$namespace" --wait=true --timeout=300s
        done
+     done
+   done
+   for group in kognition.dev pgvector.knowledge.kognition.dev; do
+     for kind in $(kubectl api-resources --api-group="$group" --namespaced=false -o name); do
+       kubectl delete "$kind" --all --wait=true --timeout=300s
      done
    done
    ```

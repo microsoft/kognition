@@ -115,6 +115,46 @@ def test_ensure_schema_composes_identifiers():
     assert isinstance(conn.cursor_instance.queries[2], sql.Composed)
 
 
+def test_pgvector_ingest_creates_the_extension_before_registering_the_vector_type(monkeypatch):
+    # A database installed without Helm hooks (the checked installer) has no
+    # `vector` extension yet, and register_vector fails when the type is missing.
+    events = []
+
+    class _Cursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, query, *args):
+            events.append("sql: " + (query if isinstance(query, str) else "composed"))
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def cursor(self):
+            return _Cursor()
+
+        def commit(self):
+            events.append("commit")
+
+    monkeypatch.setattr(ingest.psycopg, "connect", lambda *args, **kwargs: _Conn())
+    monkeypatch.setattr(ingest, "register_vector", lambda conn: events.append("register_vector"))
+    monkeypatch.setattr(ingest, "_build_embedder", lambda *args, **kwargs: object())
+    monkeypatch.setattr(ingest, "_ingest_sources", lambda *args, **kwargs: {"chunks": 0})
+
+    ingest.ingest_task(
+        {"kb": {"namespace": "team-a", "name": "docs"}, "vectorStore": {"dsn": "postgres://x", "dimension": 8}}
+    )
+
+    assert events.index("sql: CREATE EXTENSION IF NOT EXISTS vector") < events.index("register_vector")
+
+
 # --------------------------- _matches_filters --------------------------------
 # Shared include/exclude glob logic used by both the Azure and S3 blob
 # fetchers — this is the core of source prefix/pattern filtering.

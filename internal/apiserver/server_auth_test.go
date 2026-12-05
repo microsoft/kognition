@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -846,7 +847,6 @@ func TestRuntimeApprovalEndpointsAndPolicyUpdatesAcceptVersionsWithTrailingZeros
 	}{
 		{name: "decision", method: http.MethodPost, path: "/apis/kognition.dev/v1alpha1/namespaces/team-a/runtimeapprovals/" + name + "/decision", body: `{"invocationID":"invoke-versions","decision":"approve","expectedResourceVersion":7896560}`},
 		{name: "reconciliation", method: http.MethodPost, path: "/apis/kognition.dev/v1alpha1/namespaces/team-a/runtimeapprovals/" + name + "/reconcile", body: `{"invocationID":"invoke-versions","disposition":"ReconciledCompleted","evidenceRef":"audit://receipt/42","expectedResourceVersion":10}`},
-		{name: "policy update", method: http.MethodPut, path: "/apis/kognition.dev/v1alpha1/namespaces/control/controlplaneroles/versioned", body: `{"metadata":{"name":"versioned","resourceVersion":20},"spec":{"executionRules":[{"effect":"allow","operation":"Agent/invoke","workspace":"workers","resourceName":"analyst","resourceUID":"agent-uid"}]}}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			server := New(Config{}, newMemStore(), zap.NewNop())
@@ -857,6 +857,20 @@ func TestRuntimeApprovalEndpointsAndPolicyUpdatesAcceptVersionsWithTrailingZeros
 				t.Fatalf("valid request body rejected as malformed: %s", response.Body.String())
 			}
 		})
+	}
+}
+
+// The update handler authorizes before it decodes, so the decoder is called directly.
+func TestDecodeControlPlanePolicyKeepsResourceVersionsWithTrailingZeros(t *testing.T) {
+	for _, version := range []int64{10, 20, 7896560} {
+		body := fmt.Sprintf(`{"metadata":{"name":"versioned","resourceVersion":%d},"spec":{"rules":[]}}`, version)
+		request := httptest.NewRequest(http.MethodPut, "/apis/kognition.dev/v1alpha1/namespaces/control/controlplaneroles/versioned", bytes.NewBufferString(body))
+		request.SetPathValue("namespace", "control")
+		response := httptest.NewRecorder()
+		_, _, name, got, ok := decodeControlPlanePolicy(response, request, "versioned", 1)
+		if !ok || got != version || name != "versioned" {
+			t.Fatalf("version %d decoded as %d (ok=%t, status %d): %s", version, got, ok, response.Code, response.Body.String())
+		}
 	}
 }
 

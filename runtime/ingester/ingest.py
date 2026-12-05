@@ -848,6 +848,13 @@ def _validate_table_name(table: str) -> str:
     return table
 
 
+def _ensure_extension(conn: psycopg.Connection) -> None:
+    """Create the pgvector extension if it doesn't exist."""
+    with conn.cursor() as cur:
+        cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
+    conn.commit()
+
+
 def _ensure_schema(conn: psycopg.Connection, table: str, dimension: int) -> None:
     """Create the extension and the chunks table if they don't exist."""
     _validate_table_name(table)
@@ -1156,6 +1163,9 @@ def ingest_task(task: dict[str, Any], env: dict[str, str] | None = None) -> dict
 
     embedder = _build_embedder(task.get("embedding") or {}, dimension, env=env)
     with psycopg.connect(dsn, autocommit=False) as conn:
+        # register_vector needs the `vector` type, so the extension must exist first. A
+        # database installed without Helm hooks (the checked installer) does not have it.
+        _ensure_extension(conn)
         register_vector(conn)
         _ensure_schema(conn, table, dimension)
         summary = _ingest_sources(
