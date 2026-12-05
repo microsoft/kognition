@@ -1,12 +1,12 @@
 # ADR-0035: An aggregated action API for end-user invocation and approval
 
-- Status: Proposed. The owners decided OD-7a (2026-12-03) and confirmed OD-7b to OD-7n
-  (2026-12-04). A security review (2026-12-04) found no critical issue and its findings
-  are folded into this text, and OD-7o, which it added, was decided the same day. The
-  platform gate (decision 11) is a support matrix: a viability spike on AKS 1.35.9
-  (2026-12-04) showed the design works there, and EKS and GKE are listed as unverified
-  until a probe is run on them. Nothing now blocks acceptance except the owners' decision
-  to accept; the per-platform end-to-end tests block T-0462 being done.
+- Status: Accepted by the workspace user on 2026-12-04. The owners decided OD-7a
+  (2026-12-03) and confirmed OD-7b to OD-7n (2026-12-04). A security review (2026-12-04)
+  found no critical issue and its findings are folded into this text, and OD-7o, which it
+  added, was decided the same day. The platform gate (decision 11) is a support matrix: a
+  viability spike on AKS 1.35.9 (2026-12-04) showed the design works there, and EKS and
+  GKE are listed as unverified until a probe is run on them. The per-platform end-to-end
+  tests block T-0462 being done, not this acceptance.
 - Date: 2026-12-02. Revised 2026-12-03 and 2026-12-04 (see "Owner decisions and review
   history").
 - Scope: How a person with a least-privilege role invokes an Agent and decides a runtime
