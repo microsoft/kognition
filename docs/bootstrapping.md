@@ -221,7 +221,7 @@ so its finalizers can complete.
    (list them with `helm list -A`):
 
    ```bash
-   helm uninstall <sample-release> --namespace <sample-namespace>
+   helm uninstall sample-governance --namespace kognition-samples-governance   # each sample release
    helm uninstall kognition-knowledge --namespace kognition-system   # if installed
    helm uninstall kognition --namespace kognition-system
    ```

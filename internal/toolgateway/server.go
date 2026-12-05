@@ -290,7 +290,7 @@ func errorTypeChain(err error) []string {
 			seen[name] = true
 			types = append(types, name)
 		}
-		switch wrapped := current.(type) {
+		switch wrapped := current.(type) { //nolint:errorlint // walks the whole error tree itself, including joined errors
 		case interface{ Unwrap() error }:
 			walk(wrapped.Unwrap())
 		case interface{ Unwrap() []error }:
