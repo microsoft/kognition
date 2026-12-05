@@ -1,22 +1,55 @@
 # ADR-0035: An aggregated action API for end-user invocation and approval
 
-- Status: Proposed. OD-7a is decided (2026-12-03, below); the other open decisions
-  and the security review are still pending.
-- Date: 2026-12-02. Amended 2026-12-03 after the owners decided OD-7a.
-- Scope: How a person with a least-privilege role invokes an Agent and decides an
-  approval in Kubernetes mode without being able to read other people's results, and
-  with the same outcome whether they authenticate with a bearer token or a client
-  certificate. It covers the actions `invoke`, `approve`, `reject` and `cancel`. It
-  does not change what an Agent does, the approval rules themselves, standalone mode
-  or hosted Studio sign-in.
+- Status: Accepted by the workspace user on 2026-12-04. The owners decided OD-7a
+  (2026-12-03) and confirmed OD-7b to OD-7n (2026-12-04). A security review (2026-12-04)
+  found no critical issue and its findings are folded into this text, and OD-7o, which it
+  added, was decided the same day. The platform gate (decision 11) is a support matrix: a
+  viability spike on AKS 1.35.9 (2026-12-04) showed the design works there, and EKS and
+  GKE are listed as unverified until a probe is run on them. The per-platform end-to-end
+  tests block T-0462 being done, not this acceptance.
+- Date: 2026-12-02. Revised 2026-12-03 and 2026-12-04 (see "Owner decisions and review
+  history").
+- Scope: How a person with a least-privilege role invokes an Agent and decides a runtime
+  approval in Kubernetes mode without being able to read other people's results, and with
+  the same outcome whether they authenticate with a bearer token or a client certificate.
+  It covers the actions `invoke`, `approve`, `reject` and `reconcile`. It does not change
+  what an Agent does, the approval rules themselves, standalone mode or hosted Studio
+  sign-in. Cancelling an invocation is deferred (OD-7j).
 - Resolves: the long-term answer to OD-1 in [ADR-0031](0031-kubernetes-human-access-control.md)
   (option D) and task T-0461 of US-0121.
 - Requirements: FR-0416 and FR-0414 in [PROJECT.md](../../PROJECT.md). Story and tasks:
   US-0121, T-0461, T-0462 in [BACKLOG.md](../../BACKLOG.md).
 - Builds on: [ADR-0031](0031-kubernetes-human-access-control.md) (Kubernetes RBAC is
-  the source of truth; chat ships as option C with namespace-wide visibility accepted)
-  and [ADR-0033](0033-auditor-access-to-evidence.md) (whose fallback, an aggregated
-  evidence API, would share this server).
+  the source of truth; chat ships as option C with namespace-wide visibility accepted),
+  [ADR-0032](0032-hosted-studio-identity.md) (a hosted Studio would call this API with
+  the person's own token) and [ADR-0033](0033-auditor-access-to-evidence.md) (whose
+  fallback, an aggregated evidence API, would share this server).
+
+## Summary
+
+Kognition adds one aggregated API server, `actions.kognition.dev`, behind an `APIService`.
+A person creates an `AgentInvocation` to chat with an Agent, reads only their own result,
+and creates a decision or reconciliation resource to act on a runtime approval. The
+kube-apiserver authenticates the person (token or certificate alike) and proxies the
+request; the server authorizes it with a `SubjectAccessReview` for that person and applies
+the same rules admission applies to the CRD path.
+
+| # | Decision | One line |
+| --- | --- | --- |
+| 1 | The API | A separate group; `create` and `get` only; no `list`, `watch` or `delete`. |
+| 2 | Authentication | Only the aggregator's verified certificate; fail closed; the Kubernetes library does it. |
+| 3 | Authorization | A `SubjectAccessReview` for the caller; one shared rules package; catalog-generated roles. |
+| 4 | Ownership | Results belong to the exact username; conversation ids are scoped to the owner. |
+| 5 | What the server does and does not hold | Creates instances itself; approvals are delegated to the webhook that already holds the keys. |
+| 6 | Failure | Closed, visible, no fallback. |
+| 7 | Roles and rollout | `kognition-chat` is rebuilt; clients move with it; an opt-in role covers automation. |
+| 8 | Audit | The existing webhook writes the platform entry; the cluster records its own. |
+| 9 | Limits and retention | Per-caller limits; completed results expire. |
+| 10 | Shares nothing it does not need | No evidence API in this ADR. |
+| 11 | Cluster-wide availability | An `APIService` outage degrades the whole cluster; mitigated, measured, gated. |
+| 12 | The API contract | Names, idempotency, projection, errors, versioning. |
+| 13 | Deployment | Certificates, bindings, network, least-privilege RBAC, hardening. |
+| 14 | Observability | Metrics, alerts and logs that never carry content. |
 
 ## Context
 
@@ -43,6 +76,12 @@ identify the caller with `TokenReview` and then ask for a `SubjectAccessReview`.
    with a certificate, which the kind tier proves matters, is refused by the decision and
    reconciliation endpoints. A path that lets the kube-apiserver authenticate the caller
    and then asks for a `SubjectAccessReview` treats both credentials alike.
+3. *Conversation memory is keyed by a caller-chosen id.* The agent runtime keeps
+   conversation history in a process-wide table keyed only by the `conversation_id` the
+   caller supplies, and prepends it to the model's context. A caller who names another
+   person's conversation id receives that person's earlier messages in the model's
+   context and can ask the model to repeat them. Hiding the result object is not
+   isolation while this holds.
 
 **How Kubernetes lets an extension serve its own resources.** An extension API server
 registered through an `APIService` receives requests that the kube-apiserver has
@@ -66,49 +105,129 @@ already authenticated. The documented flow ([aggregation layer][k8s-agg]) is:
 KubeVirt is the closest precedent: its console and VNC streams are served by an
 aggregated API in a separate group, `subresources.kubevirt.io`, and are governed by
 ordinary RBAC on `virtualmachines/console` and `virtualmachines/vnc`, including
-`resourceNames` ([KubeVirt access control][kubevirt]).
+`resourceNames` ([KubeVirt access control][kubevirt]). metrics-server is the precedent
+for a server that stores nothing.
 
 ## Decision
 
 1. **Add an aggregated API server for actions, in its own API group,
    `actions.kognition.dev`.** A separate group avoids any overlap with the CRDs in
-   `kognition.dev`, as KubeVirt does. Each action is a create on a namespaced resource
-   of that group, so RBAC, `resourceNames` and `SubjectAccessReview` apply unchanged:
+   `kognition.dev`, as KubeVirt does. Each resource is namespaced and stores nothing of
+   its own, so RBAC, `resourceNames` and `SubjectAccessReview` apply unchanged:
 
-   | Action | Resource (verb `create`) | Also required |
-   | --- | --- | --- |
-   | invoke | `agentinvocations` | `invoke` on the named Agent in `kognition.dev` |
-   | approve, reject a runtime approval | `runtimeapprovaldecisions` | `approve` or `reject` on `runtimeapprovals/decision`, and the existing independence rules |
-   | reconcile a runtime approval | `runtimeapprovalreconciliations` | `reconcile` on `runtimeapprovals/reconcile` |
-   | cancel | `invocationcancellations` | the caller must own the invocation, or hold `cancel` on it |
+   | Resource | Verbs served | Use | Also required of the caller |
+   | --- | --- | --- | --- |
+   | `agentinvocations` | `create`, `get` | Invoke an Agent; read your own result | `create`: `invoke` on the named Agent in `kognition.dev`. `get`: ownership (decision 4) |
+   | `runtimeapprovaldecisions` | `create` | Approve or reject a runtime approval | `approve` or `reject` on `runtimeapprovals/decision` for the named approval, and the existing independence rules |
+   | `runtimeapprovalreconciliations` | `create` | Reconcile a runtime approval | `reconcile` on `runtimeapprovals/reconcile` |
 
-   Workflow-gate votes stay `ApprovalDecision` creates: they already work for both
-   credential types and need no new path. Reads of a result are `get` on
-   `agentinvocations/{name}`, and the server returns it only to the caller who created
-   it (decision 4). The catalog gains an access class `action` for these kinds, and the
-   roles are rebuilt on them (decision 7).
+   No resource serves `list`, `watch`, `update`, `patch`, `delete` or `deletecollection`.
+   A decision or reconciliation is a command: its outcome is read on the
+   `RuntimeApproval` by the roles that already read it. Workflow-gate votes stay
+   `ApprovalDecision` creates: they already work for both credential types and need no
+   new path. Cancelling an invocation is not in v1 (OD-7j): an `AgentInstance` has no
+   cancellation contract today, and a verb with no behavior behind it would promise
+   something the controller does not do. It returns when the controller defines one (for
+   example, a status the controller acts on, as Tekton does for a `PipelineRun`). The
+   catalog gains an access class `action` for these kinds, and the roles are rebuilt on
+   them (decision 7).
 
 2. **Authenticate only what the kube-apiserver proxied, and fail closed.** The server
    verifies the client certificate against the request-header CA from
    `extension-apiserver-authentication` and checks the common name against the
-   published allowed names before it reads any `X-Remote-*` header. It refuses to start
-   when the allowed-name list is empty unless an explicit setting says it is accepted,
-   and it ignores identity headers on any connection that did not present a verified
+   published allowed names before it reads any `X-Remote-*` header. It uses the
+   Kubernetes library for this (`k8s.io/apiserver` delegated authentication, already a
+   dependency of the module) and does not reimplement request-header authentication;
+   the code this ADR adds is only the refusals below. The library is configured for
+   request-header authentication alone: client-certificate authentication
+   (`client-ca-file`), bearer-token authentication and anonymous requests are disabled,
+   so a holder of any other valid credential cannot reach the server directly. It
+   refuses to start, and reports not-ready, in each of these cases, and says which:
+   - the ConfigMap has no `requestheader-client-ca-file`. This is the state of an API
+     server started without the `--requestheader-*` flags, which was verified on a
+     default API server: the aggregation layer is off, and a server that carried on
+     would have nothing to authenticate against;
+   - the allowed-name list is empty and neither of the two settings below applies;
+   - the request-header CA is the same certificate as the cluster's client CA and no
+     common name is configured. Then the name check is the only control, because anyone
+     who can obtain a client certificate from that CA (for example through a
+     certificate signing request) can choose the allowed name. This case has no opt-out.
+   It ignores identity headers on any connection that did not present a verified
    certificate. The operator may configure the expected common names (the chart value
    `actionAPI.aggregatorCommonNames`, for example `front-proxy-client`); when set, the
-   server requires the certificate's name to be in both lists. That is the way to run
-   on a platform that publishes an empty list without accepting any name. What each
-   target platform publishes is a verification gate for T-0462 (decision 11), not an
-   assumption. It never accepts a bearer token, a client certificate or a header from
-   a client in place of this, so there is exactly one way in.
+   server requires the certificate's name to be in both lists. **An empty list is the
+   real default on AKS** (verified on AKS 1.35.9, decision 11), and an operator cannot
+   read the managed proxy certificate to learn its name. So there is a second, explicit
+   setting, `actionAPI.acceptAnyAggregatorName`, which is allowed only when the
+   request-header CA differs from the client CA (the AKS case): the CA then signs only
+   the control plane's proxy certificate, and the name check is defence in depth, not
+   the control. When it is used, the server logs the common name of the first verified
+   aggregator connection (the name of a certificate, not an identity header), so the
+   operator can pin it in `aggregatorCommonNames` and turn the setting off; the guide
+   says to do that. **The server also keeps checking, not only at start.** The library's
+   dynamic request-header authenticator keeps the old CA and allowed names in memory if the
+   ConfigMap is deleted ([kubernetes/kubernetes#140130](https://github.com/kubernetes/kubernetes/issues/140130)).
+   This was **verified on `k8s.io/apiserver` v0.36.0**: after the ConfigMap was deleted
+   the authenticator still accepted a request signed by the old CA, with the old names.
+   Its controllers also ignore errors at start (`RunOnce` discards them and the informer
+   only starts in `Run`), so the library fails closed with an empty CA but never refuses
+   to start; the refusals above are the server's own and are not redundant. So the server
+   waits for the CA to load, polls the ConfigMap itself, reports not-ready and refuses
+   requests if it disappears or loses its request-header CA, and a test deletes it.
+   Verified on AKS by revoking the server's read access: within seconds the pod went
+   not-ready, requests were refused with `503`, and the `APIService` reported
+   `MissingEndpoints`; restoring the access recovered in about five seconds. What each
+   target platform publishes is recorded with its version and date (decision 11), not
+   assumed. It never accepts a bearer token, a client certificate or a header from
+   a client in place of this, so there is exactly one way in. The caller's identity is
+   the whole of what the aggregator forwards: username, UID, groups and extra, and all
+   four are passed to every `SubjectAccessReview`, because RBAC and webhook authorizers
+   may decide on any of them. **The UID needs care.** The standard library reads the UID
+   only from the header name the ConfigMap publishes (`requestheader-uid-headers`). **AKS
+   1.35.9 forwards the UID in `X-Remote-Uid` (verified: a service account's real UID
+   arrived) but does not publish the key**, so a server that relies on the library alone
+   never sees it. The chart therefore has an explicit setting, `actionAPI.uidHeader`
+   (default empty), that names `X-Remote-Uid` for a platform whose end-to-end test has
+   shown both that it forwards the UID and that it removes a client-supplied
+   `X-Remote-Uid` (on AKS a forged `X-Remote-Uid` or `X-Remote-Extra-*` never reached the
+   server, and a forged `X-Remote-Group` was refused with `401` at the front door). The
+   server never requires a UID, and ownership falls back to the username when there is
+   none; decision 4 states what that means.
+
+   **Probes and metrics use a separate listener.** With bearer, client-certificate and
+   anonymous authentication all off, a kubelet probe or a metrics scrape cannot
+   authenticate to the main listener. The server therefore serves `/readyz`, `/livez`
+   and `/metrics` on a second, plain-HTTP, cluster-internal port that serves nothing else
+   and that the NetworkPolicy opens to the kubelet and to the monitoring namespace only,
+   the pattern the hosted Studio chart uses. The authenticator is built from the
+   library's delegating-authentication configuration directly, not from the options
+   wrapper that re-enables the other methods. **Verified**: `DelegatingAuthenticatorConfig`
+   with no token-review client, no client-certificate CA and no anonymous setting is a
+   request-header-only authenticator (with nothing configured it returns an error, not an
+   open server), and a prototype built that way reached `Available` on AKS 1.35.9. The
+   aggregator's own availability, discovery and OpenAPI requests do carry a user there
+   (`system:kube-aggregator`, `system:aggregator`), so they authenticate and pass the
+   review. The delegated authorizer needs an explicit retry backoff: v0.36.0 refuses to
+   build without one.
 
 3. **Authorize every action by a `SubjectAccessReview` for the caller, with the same
    rules the CRD path enforces.** The server asks the kube-apiserver whether the caller
-   may do what the table lists. The rules that live in admission today (`invoke` on the
-   Agent, the approver bound to the caller, independent approval, expiry) are moved into
-   a package that both the webhook and this server call, because the kube-apiserver's
-   admission does not run for an aggregated request (step 5 above). A test runs the same
-   cases through both paths and requires the same answer.
+   may do what the table lists, through the library's delegated authorizer. Caching has a
+   cost: a revoked right keeps working until the entry expires, while admission and the
+   webhook endpoint review without a cache. So the cache applies only to reads (`get`
+   on `agentinvocations`), where polling would otherwise become a review per poll, with a
+   short, stated time to live for allow and for deny (the chart value, default 10
+   seconds); `invoke`, `approve`, `reject` and `reconcile` are reviewed on every call
+   with no cache, so the two paths give the same answer for the actions that matter. The
+   rules that live
+   in admission today (`invoke` on the Agent, the approver bound to the caller,
+   independent approval, expiry) are moved into a package that both the webhook and this
+   server call, because the kube-apiserver's admission does not run for an aggregated
+   request (step 5 above). A test runs the same cases through both paths and requires
+   the same answer. The access catalog today knows one group, `kognition.dev`, and
+   rejects CRDs from any other; T-0462 extends it to a second, non-CRD group with an
+   `action` class, and the roles stay generated from it and checked for drift, never
+   hand-written.
 
 4. **A result belongs to the person who asked for it.** The server records the caller's
    exact authenticated username on the invocation and returns the result only to that
@@ -116,23 +235,139 @@ ordinary RBAC on `virtualmachines/console` and `virtualmachines/vnc`, including
    `agentinvocations` is a virtual resource backed by the `AgentInstance` it creates.
    The owner is an annotation on that instance, and a read of `agentinvocations/{name}`
    reads the instance with the server's account, compares the annotation with the
-   caller, and returns a projection of the result. Admission refuses the owner
-   annotation from anyone but the action server's account, as it already does for the
-   execution-routing annotation, so no other holder can set or change it. The label
-   `kognition.dev/created-by` is set by the client and is never used for ownership. Group membership does not confer
-   ownership. A holder of `kognition-run-viewer` or `kognition-auditor` keeps reading
-   instances as before, which is their purpose; `kognition-chat` no longer holds `get`
-   on `agentinstances`. Because ownership is a string, the cluster's usernames must be
-   unique across issuers. The server cannot see the kube-apiserver's authentication
-   configuration and so cannot check this; identity-provider integration is the
-   operator's responsibility (ADR-0031), and the guide states the requirement: set a
-   username prefix, as Kubernetes' own OIDC configuration expects.
+   caller, and returns a projection of the result (decision 12). Admission refuses the
+   owner annotation from anyone but the action server's account, as it already does for
+   the execution-routing annotation, so no other holder can set or change it. The label
+   `kognition.dev/created-by` is set by the client and is never used for ownership.
+   Group membership does not confer ownership. A holder of `kognition-run-viewer` or
+   `kognition-auditor` keeps reading instances as before, which is their purpose;
+   `kognition-chat` no longer holds `get` on `agentinstances`.
 
-5. **The server acts for the caller and never more.** It creates the `AgentInstance` as
-   its own service account, which holds only that permission, after decisions 2 and 3
-   passed, and it never forwards the caller's credential or widens what the caller may
-   do. It holds no `impersonate`, `bind` or `escalate` and no access to Secrets, and
-   the chart asserts that.
+   **Conversation ids are scoped to the owner (OD-7m).** The id the caller supplies never
+   reaches the runtime. The server derives the effective id as a SHA-256 over a fixed
+   label, the namespace, the Agent, the owner's username and the caller's id, each encoded
+   with a length prefix (the repository's `writeLengthDelimited` in
+   `internal/runtimeapproval/binding.go` is the precedent). Without that framing, a
+   concatenation is ambiguous: the owner `...:ab` with id `c` and the owner `...:a` with id
+   `bc` would collide, and a person who can choose a username could read another owner's
+   history. The caller's id is limited to `[A-Za-z0-9._-]`, at most 128 characters. The
+   hash is not secret, so any account that can create an instance through the CRD path
+   could set a computed digest as its `conversation_id`; the derived ids therefore carry a
+   reserved prefix (`own1:`), and admission refuses a client-set `conversation_id` with
+   that prefix from every account except the action server's. Two owners who send the
+   same id get different conversations, and no caller can produce another owner's
+   effective id. The response echoes the caller's own id. This closes gap 3 of the context for invocations
+   made through the action API. It does not change what Agent memory (`MemoryClaim`)
+   shares by design, and an instance created directly through the CRD path keeps the
+   caller-chosen id, which is part of the visibility ADR-0031 accepted for that path.
+
+   Because ownership is a string, the cluster's usernames must be unique across issuers
+   and must not be reassigned to another person. Where the server has no UID to compare
+   (the platform does not forward one, or `actionAPI.uidHeader` is not set, which is the
+   default on AKS 1.35.9), a deleted and recreated service account that reuses a name also
+   reads its predecessor's results until retention removes them (decision 9), and the
+   guide says to retire a service account's name rather than reuse it. The server cannot see the
+   kube-apiserver's authentication configuration and so cannot check this;
+   identity-provider integration is the operator's responsibility (ADR-0031), and the
+   guide states two requirements: set a username prefix, as Kubernetes' own OIDC
+   configuration expects, and take the username from a claim that is not reused: `sub`,
+   or `oid` on Microsoft Entra ID (whose `sub` is specific to the app registration), and
+   not one a provider may reassign, such as `email`. These requirements are on the
+   operator's cluster authentication configuration, which decides the username the
+   kube-apiserver forwards. They do not depend on the default claim of Kognition's own
+   standalone server (OD-6e in
+   [ADR-0034](0034-standalone-client-identity-authorization.md)), which this ADR does not
+   use: in Kubernetes mode the person's own token goes to the cluster.
+
+5. **The server acts for the caller and never more.** It never forwards the caller's
+   credential or widens what the caller may do, it holds no `impersonate`, `bind` or
+   `escalate`, no access to Secrets, no ConfigMap write and no key material, and the
+   chart asserts that. How it acts differs by action:
+
+   **Invocation: the server creates the instance.** After decisions 2 and 3 passed, it
+   creates the `AgentInstance` as its own service account. Admission requires `invoke` on
+   the Agent for whoever creates an instance, so that account would be refused, and the
+   only existing way past the check, `exemptUsernames`, skips every rule, including the
+   routing-annotation rule. **The account is not added to the controller's exemption
+   list.** Instead, admission gets one rule for it, which constrains the whole spec and
+   not only the annotation. The server's account may create an instance only when:
+   - the owner annotation is set to a non-empty username other than `system:anonymous` and
+     `system:unauthenticated`;
+   - `sessionContext` holds only `input` and `conversation_id`, no revision is pinned and
+     the routing annotation is absent (the controller overwrites identity-related
+     `sessionContext` keys only for an Agent that has an identity, so a free map would
+     let a caller inject them otherwise);
+   - the annotations under the protected prefix (below) are the only ones it adds.
+   No other account may set or change any annotation under that prefix, which is distinct
+   from the existing `kognition.dev/owner-agent*` routing annotations. The server records
+   the echoed `conversationID` and `clientToken`, and the caller's UID when the
+   aggregator supplied one, under the same prefix. Ownership compares the username and,
+   when a UID was recorded, the UID too, so a deleted and recreated service account that
+   reuses a name does not inherit its predecessor's results. The server's own
+   integrity is still the boundary, because it chooses the owner it records: an attacker
+   who controls it can start any Agent in a managed namespace as any owner.
+
+   **Approval and reconciliation: the server delegates, and holds no keys (OD-7k).**
+   Recording a human decision validates the retained RuntimeApproval binding key, which
+   lives in a Secret, and admission accepts human decisions from exactly one designated
+   account, the resource webhook (`docs/security.md`, "RuntimeApproval Writer
+   Authority"). That design was security reviewed. This ADR does not add a second key
+   holder or a second writer. The action server instead calls a new internal endpoint on
+   the resource webhook's server, over the webhook's existing TLS. How the two trust each
+   other is part of the design, not a detail:
+   - **The server gets the webhook's CA, never its key.** The webhook's certificate is a
+     cert-manager self-signed leaf, and its Secret holds the private key. The chart
+     publishes the CA alone, in a ConfigMap (or a CA issuer), and the server mounts only
+     that. The server verifies the webhook with it and sets no `insecureSkipVerify`.
+   - **The server authenticates with a projected service-account token that has its own
+     audience.** The endpoint accepts a call only when `TokenReview`, asked for that
+     audience, attests the action server's service account (and the pod binding the token
+     carries), matched to one configured identity. A default-audience token for the same
+     account, which anyone who can mint tokens in that namespace could obtain, is refused.
+     The control namespace is part of the trust boundary and the guide says so, because
+     the existing controller policy leaves the webhook's port open to every source and the
+     token is the only gate.
+   - **The call carries the attested identity** (username, UID, groups and extra) and
+     the target (approval name, invocation id, decision, expected resource version). The
+     webhook re-runs the `SubjectAccessReview` for that identity exactly as its existing
+     endpoint does, applies the forbidden-subject list (which gains the action server's
+     service account, so the server can never be the decider), the independence rule and
+     the expected-version check, and writes the decision with its own authority.
+   - **The issuer does not change; the channel is a separate field.** The independence
+     rule compares the pair (issuer, subject) of the decider with the initiator recorded
+     on the approval, and initiators are recorded with the issuer
+     `kubernetes.io/tokenreview`. If this channel recorded a distinct issuer, that pair
+     would never match and an initiator who holds `approve` could approve their own run
+     through the action API. The decision therefore keeps `kubernetes.io/tokenreview` and
+     the person's username, and a new `channel` value in the decision's evidence says how
+     it arrived. A test refuses self-approval through both channels.
+   Both endpoints call one decision function. The existing bearer-token endpoint is
+   unchanged.
+
+   **An approval raised by an agent has no initiator to compare with** (`IsSelfDecision`
+   records none for approvals raised by an agent runtime), so a person who holds both
+   `kognition-chat` and `kognition-approver` can invoke an Agent and approve the action it
+   raises. The headline flow of this ADR makes that reachable, and it is the
+   human-in-the-loop case that agent frameworks (LangGraph, the OpenAI Agents SDK, Claude
+   Code) treat as normal: the person who runs the agent is the one who approves its
+   actions. So the default is to allow it (OD-7o). Four-eyes control is an opt-in
+   per policy, as in GitHub's "Prevent self-review" and Azure Pipelines' setting for
+   approvers approving their own runs:
+   - A runtime approval policy gains an optional `requireIndependentApprover` (default
+     false; the field's exact home on the Agent or tool policy is decided in T-0462). When
+     it is set, the webhook resolves the owner annotation of the approval's `AgentInstance`
+     and refuses a decision by that owner, as `IsSelfDecision` does for an initiator.
+     Workflow-executor approvals keep their unconditional initiator check.
+   - Every decision records whether the decider was the instance's owner (`selfApproved`)
+     in its evidence, so an auditor can find them whatever the policy said.
+   - The guide says plainly that the flag is not separation of duties by itself: the
+     owner can ask a colleague, and real four-eyes also needs the two roles not to be bound
+     to the same person.
+
+   The residual is stated in the threat model: whoever controls the action server can
+   present any identity to the webhook, and so can decide an approval as any person who
+   holds the `approve` right for that approval and is not its submitter. The webhook's
+   own `SubjectAccessReview` bounds that to people who could already decide it.
 
 6. **Failure is closed and visible.** If the server is down, an action fails with the
    aggregator's `503`; there is no fallback to the unscoped CRD path. The CRD path
@@ -140,27 +375,74 @@ ordinary RBAC on `virtualmachines/console` and `virtualmachines/vnc`, including
    replicas, a disruption budget, readiness tied to its ability to reach the
    kube-apiserver and the ConfigMap, and the chart reports the `APIService`
    `Available` condition. `insecureSkipTLSVerify` is not used; the chart sets the
-   `caBundle`.
+   `caBundle` (decision 13).
 
-7. **Roles.** `kognition-chat` is rebuilt to hold `create` on `agentinvocations` and
+7. **Roles and rollout.** `kognition-chat` is rebuilt to hold `create` on `agentinvocations` and
    `get` on its own results, `invoke` on Agents, and nothing on `agentinstances`.
    `kognition-approver` gains `create` on `runtimeapprovaldecisions` beside its existing
    `approve` and `reject` verbs, and `kognition-operator` gains `create` on
-   `runtimeapprovalreconciliations` beside `reconcile`. The existing endpoints and the
-   CRD path stay, so nothing that works today stops working, and the CRD path remains
-   the supported route for automation. Retiring the `TokenReview` endpoints is a later
-   decision (OD-7g).
+   `runtimeapprovalreconciliations` beside `reconcile`. The existing endpoints stay, so
+   approvals that work today keep working. Chat does change: today the CLI and Studio
+   chat create an `AgentInstance` and poll it with `get agentinstances`, which
+   `kognition-chat` is about to lose. So:
+   - The CLI and Studio move to the action API in the same change that removes the rights.
+     A client chooses its path by discovering the `APIService`: when the group is not
+     installed it uses the CRD path, with the namespace-wide visibility ADR-0031 accepted;
+     when the group is installed but unavailable it fails, and never falls back
+     (decision 6). The two cases are told apart by the `APIService`'s existence, not by
+     whether a call succeeded. They always send a `clientToken` (decision 12).
+   - **Automation.** Before this ADR, `kognition-chat` was the only shipped role that could
+     create an instance, and the ADR said the CRD path stayed the route for automation.
+     Both cannot hold once chat loses `create`. The chart therefore ships an opt-in role
+     for automation (`kognition-invoker`) that holds `create` on `agentinstances` and
+     `get` on `agentinstances` in the namespaces it is bound in, with admission still
+     requiring `invoke` on the Agent. It is a distinct role so that granting a person chat
+     never grants them read of everyone's results; it reads everyone's results in its
+     namespace, as `kognition-run-viewer` does, and is for trusted automation. Its name
+     and scope go through the catalog like any other role.
+   - The release notes say that `kognition-chat` holders lose direct read and creation of
+     instances and gain the action resources.
+   Retiring the `TokenReview` endpoints is OD-7g.
 
-8. **Every action is audited twice, by the platform and by the cluster.** The server
-   writes an audit entry before it acts, with the caller's username and the action,
-   through the existing write-ahead audit path (ADR-0033's ledger). The kube-apiserver
-   records the request as received in its own audit log where one exists. T-0462
-   confirms on a real cluster that the second record names the caller, instead of
-   assuming it.
+8. **Every action is audited twice, by the platform and by the cluster (OD-7l).** The
+   kube-apiserver records the request as received in its own audit log where one exists.
+   The platform's entry is written by the resource webhook, which already creates the audit
+   batches under the native state policy (`docs/security.md`, "Resource Webhook Audit
+   Creation"), so the action server needs no write on audit ConfigMaps and the policy
+   that admits audit batches only from the webhook's account does not change. **What the
+   webhook records today is not enough, and closing that is new work in T-0462, not a
+   property to assume.** The webhook's audit path (`recordResourceAudit`) records the
+   authenticated requester as the actor and never reads the owner annotation, so for an
+   instance the action server created it would name the server's service account, with
+   only an `attempt` outcome. And the decision and reconciliation handlers write no audit
+   entry of their own: a decision's evidence comes from the status outbox
+   (`DecisionAudit`), and reconciliation records only who reconciled it in status, with no
+   outbox. T-0462 therefore:
+   - extends the webhook's audit path so that an instance created by the action server
+     records the owner from the annotation as the person, with the creating account as
+     the actor;
+   - gives a delegated decision the same outbox evidence as the existing endpoint, naming
+     the attested person and the channel;
+   - gives reconciliation an equivalent record, because it has none today;
+   - checks that the audit webhook's `resources: ["*"]` rule, which does not match
+     subresources such as `runtimeapprovals/status`, does not leave a path unaudited.
+   OD-7l holds only with these changes. If any of them proves impossible within the
+   webhook's scope, the fallback is to widen the webhook's scope, never the server's
+   permissions. T-0462 also confirms on a real cluster that the kube-apiserver's record
+   names the caller.
 
-9. **Limits.** The server enforces a request size, a per-caller rate and concurrency
-   limit, and a timeout, and v1 is request and response with polling: no streaming. A
-   result is retained for a configured window and deleted after it. `AgentInstance`
+9. **Limits and retention.** The server enforces a request size, a per-caller rate, a
+   per-caller limit on invocations in flight (each one runs a model and costs money), and
+   a timeout, and v1 is request and response with polling: no streaming. The in-flight
+   limit needs a count the server does not hold, since it has `create` and `get` only
+   and runs more than one replica. It is enforced from the cluster: the server labels
+   each instance it creates with a hash of the owner (a username is not a valid label
+   value), counts a caller's running instances with `list` on `agentinstances` selected by
+   that label, and admits a create only below the limit. That adds `list`, and nothing
+   else, to its namespaced Role (decision 13). The check races between replicas by a
+   small margin, so the limit is a cost bound and not an exact quota; the namespace
+   quota is the hard cap. A result is
+   retained for a window the chart configures and deleted after it. `AgentInstance`
    has no retention today (completed instances are never removed), so this is new work
    in T-0462: the controller deletes a completed instance that carries the owner
    annotation once the window has passed. Instances created through the CRD path are
@@ -172,20 +454,29 @@ ordinary RBAC on `virtualmachines/console` and `virtualmachines/vnc`, including
 
 11. **An unavailable `APIService` affects the whole cluster, so availability is a
     requirement and not an optimization.** The namespace controller lists every
-    namespaced API before it finishes deleting a namespace. While this server is
-    unavailable, namespace deletion stalls with `NamespaceDeletionDiscoveryFailure`
-    anywhere in the cluster, and API discovery (`kubectl api-resources`, and clients
-    that discover groups) reports errors for every user, not only Kognition's. The
+    namespaced API before it finishes deleting a namespace. **Measured on AKS 1.35.9**
+    with the prototype stopped: a namespace being deleted stayed `Terminating` with
+    `NamespaceDeletionDiscoveryFailure=True (DiscoveryFailed)` for as long as the server
+    was down, although its content was already gone, and finished 35 seconds after the
+    server returned. The group stayed listed in `/apis` while a direct request to it
+    returned `503`, so clients that read per-group discovery see an error; but
+    `kubectl api-resources` (kubectl 1.35.0, which uses aggregated discovery) printed no
+    error and listing namespaces and pods was unaffected. So the effect is narrower than
+    "every user sees errors": it is namespace deletion cluster-wide plus any client that
+    needs that group's discovery. The
     mitigations are these.
-    - The group exposes `create` and `get` only: no `list`, `delete` or
-      `deletecollection`, and it stores nothing (decision 4), so the server never has
-      content to remove. This does not avoid the discovery failure while the server is
-      down; it keeps the server out of every delete.
+    - The group exposes `create` and `get` only (decision 1), and it stores nothing
+      (decision 4), so the server never has content to remove. This does not avoid the
+      discovery failure while the server is down; it keeps the server out of every
+      delete.
     - At least two replicas spread across nodes or zones, a disruption budget, a
       priority class, and a rollout strategy that never drops below one ready replica.
     - Readiness fails on loss of the kube-apiserver or the ConfigMap, so the aggregator
       stops routing to a replica that cannot answer, and a rolling update never leaves
       the group without one.
+    - A serving certificate that expires, or a `caBundle` that no longer matches it, makes
+      the `APIService` unavailable with the same cluster-wide effect, so certificate
+      renewal and CA injection are automated (decision 13), not manual.
     - `helm uninstall` removes the `APIService` with the server, and the install guide
       says to remove the `APIService` first if the server is being retired separately.
     - The operations guide carries the symptom, the one-line diagnosis
@@ -193,41 +484,290 @@ ordinary RBAC on `virtualmachines/console` and `virtualmachines/vnc`, including
     - A test stops the server on a real cluster and records what discovery and a
       namespace deletion do, so the consequence is measured and documented, not assumed.
 
-    **Platform gate.** Before T-0462 is considered done, the guide records for AKS, EKS
-    and GKE: that an `APIService` for a customer extension is supported; what
-    `extension-apiserver-authentication` publishes for `requestheader-allowed-names`;
-    and whether the platform's own audit log records requests proxied to an extension
-    server. Where a platform publishes an empty list, the guide requires the
-    configured common name from decision 2.
+    **Platform gate: a support matrix, a preflight and a real-cluster test.** Whether a
+    platform works is not one question to answer once; each item below has a defined
+    outcome in this design (works, works with a stated setting, or refuses), so the gate
+    records evidence per platform with its Kubernetes version and date, and the product
+    checks it on every install.
+    - *Evidence so far.* Two runs on AKS 1.35.9 (Free tier, Azure CNI with Cilium),
+      2026-12-04, with cluster-admin credentials. The first was read-only, using
+      server-side dry-run; the second deployed a throwaway prototype (not part of the
+      repository, since removed) built on `k8s.io/apiserver` v0.36.0 with request-header
+      authentication only, and everything it created was deleted afterwards:
+
+      | Item | AKS 1.35.9 |
+      | --- | --- |
+      | Customer `APIService` | **Works.** The prototype's `APIService` reached `Available` (`Passed`); `metrics-server` is also an `APIService` there |
+      | Proxy certificate common name | **`kube-aggregator`** (observed by the prototype) |
+      | `requestheader-allowed-names` | Empty (`[]`): any name signed by the request-header CA is accepted |
+      | Request-header CA vs client CA | Different certificates |
+      | `extension-apiserver-authentication-reader` and `system:auth-delegator` | `metrics-server` holds both; the prototype ran with both bindings created, and dry-runs of the `kube-system` RoleBinding and the ClusterRoleBinding were admitted |
+      | UID | **Forwarded in `X-Remote-Uid`** (a service account's real UID, and an impersonated one) **but `requestheader-uid-headers` is not published**, so the library ignores it |
+      | Identity forwarding | Username, groups and extra (including `authentication.kubernetes.io/credential-id`) arrived; the kube-apiserver also applied RBAC to the aggregated resource first |
+      | Forged headers | A client-supplied `X-Remote-Uid` or `X-Remote-Extra-*` never reached the server; a forged `X-Remote-Group` was refused with `401` at the kube-apiserver |
+      | Direct access to the server | `401` for: no certificate with forged `X-Remote-User`/`X-Remote-Group`; the pod's own service-account bearer token; a client certificate from another CA with forged headers |
+      | Start-up refusal and opt-out | Refused with an empty published list; started with `acceptAnyAggregatorName`; pinning `kube-aggregator` worked; pinning a wrong name made the `APIService` `False/FailedDiscoveryCheck` (`401`) and requests `503` |
+      | Fail closed on ConfigMap loss | Revoking read access: not-ready, `503` and `MissingEndpoints` within seconds, recovered in about five seconds |
+      | Outage | Namespace deletion stalled (decision 11 above); other calls unaffected |
+      | AKS Deployment Safeguards (warn mode on this cluster) | Warned about missing resource limits, an image outside `*.azurecr.io`, and a `ServiceAccount` in the `default` namespace; the chart sets limits and its own namespace |
+      | Not verified | AKS Automatic; enforce-mode policy; an installer limited by ordinary RBAC; the server on a node pool other than the one used; two replicas |
+
+      EKS and GKE are **unverified**: no probe has been run on either, and neither platform
+      documents the values. `metrics-server` is served as an `APIService` on all three, and
+      KEDA and KubeVirt install the same bindings on managed clusters, which makes support
+      likely but is not evidence. They are listed as "expected to work, unverified" until
+      someone with an account runs the preflight and the test below and the output is added
+      with its version and date.
+    - *Blocks acceptance.* A viability spike on a platform with the `--requestheader-*`
+      flags, to show that the library design works before anything is built. **It is done
+      on AKS 1.35.9 (the evidence above), so nothing in this part still blocks
+      acceptance.** The earlier wording required "the end-to-end test of the server", which
+      could not exist before acceptance, because the server is T-0462. It does not wait for
+      EKS or GKE, because the design refuses rather than runs unsafe where a platform
+      differs (decision 2), and the support matrix says which platforms are verified.
+    - *A preflight, read-only.* A command in `kognitionctl`, or a chart pre-install check
+      (T-0462 chooses), reports the ConfigMap and request-header CA presence, the allowed
+      names, whether the request-header CA equals the client CA (by comparing the
+      certificates), whether a UID header is published, and the installer's ability to
+      create the three cluster objects by server-side dry-run. It changes nothing, and its
+      output is what goes in the matrix.
+    - *Blocks T-0462 done, per platform.* The end-to-end test on each platform the guide
+      lists as verified, including whether the platform's own audit log records requests
+      proxied to an extension server; what the platform needs so that its control plane
+      can reach the server's port (security-group, firewall or routing rules; for example,
+      EKS lists aggregated API server requests among the control-plane traffic that leaves
+      through the cluster's network interfaces and is subject to its security groups);
+      and whether the cert-manager CA injector is available and supports `APIService`
+      objects. A private GKE cluster's firewall and the managed-platform modes with extra
+      policy (AKS Automatic, GKE Autopilot) are part of that evidence, not assumed.
+
+12. **The API contract.** The group is `actions.kognition.dev`, version `v1alpha1`, with
+    kinds `AgentInvocation`, `RuntimeApprovalDecision` and
+    `RuntimeApprovalReconciliation`. The version is alpha: it may change incompatibly
+    while the server and the chart ship together, and the server reports not-ready when
+    a CRD version it needs is missing.
+    - **Strict requests.** A body is decoded strictly: an unknown field, a duplicate key
+      or a body over the size limit is refused with `400`, as the existing decision
+      endpoint does. The client never chooses an object name: `metadata.name` and
+      `generateName` must be empty.
+    - **`AgentInvocation`.** `spec.agentRef.name`, `spec.message` (size-limited), an
+      optional `spec.conversationID` (at most 128 characters) and an optional
+      `spec.clientToken` (at most 64 characters from `[A-Za-z0-9._-]`).
+    - **Names are unguessable and idempotency is owner-scoped (OD-7n).** Without a
+      `clientToken`, the server names the invocation with 128 random bits. With one, the
+      name is derived from the owner and the token, so the same owner repeating a create
+      after a timeout gets the existing invocation back, a repeat whose spec differs is
+      refused with `409 Conflict`, and two owners using the same token never collide or
+      learn of each other. This is the purpose of the IETF Idempotency-Key header
+      ([draft][idem]); a body field is used because the Kubernetes API does not pass
+      arbitrary headers through to the object. Without it a retry would start a second
+      invocation and pay for a second model run, so the CLI and Studio always send one.
+    - **A non-owner's read looks like a missing object (OD-7n).** A caller who is
+      allowed to `get` invocations but did not create the named one receives the same
+      `404 Not Found` as for a name that does not exist, so a name does not reveal that
+      someone else's invocation exists. A caller who lacks the `get` right receives
+      `403`, as RBAC says. An idempotent repeat create (same owner and token) first checks
+      that the existing object carries the same owner annotation and an equal spec; an
+      object that exists under the derived name for any other reason, such as one a
+      CRD-path creator pre-created, is `409` and is never returned as the caller's own.
+    - **`dryRun` is rejected.** A request with `dryRun` set is refused with `400` on all
+      three kinds. A handler that ignored it would make `kubectl create --dry-run=server`
+      commit a decision or a reconciliation.
+    - **A projection, not the object.** A read returns an allow-list of fields: phase,
+      conditions (the `type`, `status` and `reason` only, never the free-text `message`,
+      which controllers fill with internal names and endpoints), output, token usage,
+      tool-call counts and detail, and the caller's own
+      `conversationID` and `clientToken`. It never returns annotations, routing or
+      capability values, the derived conversation id, or any field the allow-list does
+      not name, so a field added to `AgentInstance` later is not exposed by default.
+    - **Decisions and reconciliations** carry what the existing endpoint requires: the
+      approval's canonical name and invocation id, the decision (`approve` or `reject`)
+      for a decision, and a required, positive `expectedResourceVersion`, so a person
+      decides the exact version they reviewed. A stale version is `409`. So is an approval
+      that is **already decided**: the store returns the existing approval without an
+      error when the state is no longer pending, which a handler would report as `200`
+      with the first decider's outcome, telling a second person that their decision
+      succeeded. The server compares the decision state and decider of the result with the
+      request, and answers `409` with a neutral body whenever they differ.
+    - **Errors.** `400` invalid, `403` the review denied it, `404` absent or not yours,
+      `409` conflict (stale version, replay with a different spec, already decided), `429`
+      with `Retry-After` over a limit, `503` a dependency is unavailable. Authentication
+      failures never reach a handler: a request without the aggregator's certificate is
+      refused at the connection (decision 2).
+    - **Discovery and OpenAPI.** The server serves discovery and OpenAPI v3 for the group,
+      so `kubectl` can find, validate and explain the resources. T-0462 tests
+      `kubectl create -f` of an invocation.
+
+13. **Deployment.**
+    - **Serving certificate and `caBundle` are automated, under a stable CA.** The chart
+      uses the same cert-manager integration the webhooks use: a `Certificate` for the
+      Service's DNS names (`<service>.<namespace>.svc`), with `duration` and `renewBefore`.
+      It differs from the webhook's pattern in one way that matters: the webhook's
+      certificate is a self-signed leaf that is its own CA, so every renewal changes the
+      trust anchor, and the server could present a new certificate before the
+      CA injector (which is eventually consistent) updates the `APIService`'s `caBundle`.
+      That window is a cluster-wide discovery error (decision 11). The server's
+      certificate is therefore issued by a long-lived CA issuer, so the leaf rotates under
+      a `caBundle` that does not change, and the injector copies that CA into the
+      `APIService`. The wording is "a renewal does not change the trust anchor", not "the
+      two can never differ": a CA rotation still needs a staged overlap, which the guide
+      documents. The server reloads its certificate without a restart. An operator without
+      cert-manager supplies a Secret and a `caBundle`. `insecureSkipTLSVerify` is never set.
+    - **Bindings the library needs, and no others.** A `RoleBinding` in `kube-system` to
+      `extension-apiserver-authentication-reader` (to read the ConfigMap) and a
+      `ClusterRoleBinding` to `system:auth-delegator` (to ask for reviews), as the
+      Kubernetes extension-server guide describes. The second grants the server a
+      cluster-wide `create` on `tokenreviews` and `subjectaccessreviews`, which the
+      threat model lists as a side effect.
+    - **Least-privilege RBAC for the server's own account.** `Role`s in the namespaces the
+      chart already declares for the controller, never a `ClusterRole`: `create` and `get`
+      on `agentinstances`, and `list` for the in-flight count (decision 9). No `watch`,
+      `update`, `patch` or `delete` (retention
+      deletes through the controller), nothing on Secrets or ConfigMaps, nothing on
+      `RuntimeApproval`. The chart asserts the absence of `impersonate`, `bind`,
+      `escalate` and the rest, as the hosted Studio chart does.
+    - **Supply chain.** `k8s.io/apiserver` is only an indirect dependency today and no
+      code under `cmd/`, `internal/` or `pkg/` imports it. The packages this server needs
+      (delegated authentication and authorization, secure serving, the generic API
+      server) bring a much larger import surface and more transitive modules. T-0462
+      reviews the new modules and their licenses before the dependency is promoted to a
+      direct one, and the distribution notices are regenerated.
+    - **`APIService` priority is set explicitly.** `groupPriorityMinimum` and
+      `versionPriority` get documented values in the range Kubernetes recommends for
+      platform groups; there is no name collision with another group, but an implicit
+      priority is a surprise for the next group added.
+    - **Network.** When `networkPolicy.enabled` is set, the server's policy must admit the
+      kube-apiserver on the serving port. The kube-apiserver's address is not stable and,
+      on managed clusters, is not a pod, so the chart refuses to render the policy unless
+      it is given reviewed ingress CIDRs or, on Cilium, selects the `kube-apiserver` and
+      `host` entities. This is the failure the hosted Studio review found, where a policy
+      that blocked the caller read as an outage. Egress is limited to DNS, the
+      kube-apiserver and the resource webhook. The probe and metrics port (decision 2) is
+      open to the kubelet and the monitoring namespace only. The existing controller policy
+      leaves the webhook's port open to every source, so the delegated endpoint's gate is
+      its token check (decision 5), and the chart does not rely on the network for it. The
+      serving port is configurable, defaults
+      to a non-privileged one (the chart's containers drop all capabilities), and whatever
+      the platform needs for its control plane to reach it is part of the platform gate
+      (decision 11).
+    - **Hardening.** The same profile as the other control-plane workloads: non-root,
+      read-only root filesystem, all capabilities dropped, `RuntimeDefault` seccomp, a
+      digest-pinned image built from the same pipeline, and its own service account.
+
+14. **Observability and logging.** The server exports metrics for requests by resource,
+    verb and result; authorization latency and cache hits; ownership refusals;
+    aggregator-certificate refusals; rate-limit refusals; delegation failures to the
+    webhook; and readiness. The chart ships the monitoring objects its other components
+    ship (a `ServiceMonitor`, a `PrometheusRule` and a dashboard), with alerts for the
+    `APIService` not `Available`, a rising `5xx` ratio and delegation failures; the first
+    matters most because of decision 11. Logs carry the resource, verb, result and a
+    request id. They never carry a prompt, a result, a credential, an identity header or
+    the derived conversation id: the caller appears only in the audit entry, as in the
+    hosted Studio, where a test asserts that no token reaches a log. The runtime is a
+    second source: it logs the effective conversation id and uses it as a span attribute
+    (`runtime/agent/main.py`), so T-0462 stops it emitting the id, or emits only a hash,
+    for owner-scoped ids. The kube-apiserver's own audit policy at the `Request` or
+    `RequestResponse` level stores prompts and results for these kinds; the guide says to
+    audit `actions.kognition.dev` at `Metadata`. Traces use the chart's existing
+    OpenTelemetry settings.
 
 **Acceptance (extends TC-0409 and TC-0410).** On a real cluster, for a client-certificate
 principal and a ServiceAccount-token principal alike:
 
+*Authorization and parity*
 - an action is allowed or refused exactly as the table says, including with
   `resourceNames` scoping, and the two credential types never differ;
 - a person invokes an Agent they hold `invoke` on and reads their own result; another
-  holder of `kognition-chat` in the same namespace cannot read it, by name or by list;
-  a wrong Agent or a wrong namespace is refused;
-- a request that reaches the server directly, without the aggregator's certificate, with
-  a certificate from another CA, or with a common name that is not allowed, is refused
-  even when it carries valid-looking identity headers;
-- the server refuses to start with an empty allowed-name list unless explicitly told
-  otherwise;
+  holder of `kognition-chat` in the same namespace cannot read it, by name or by list, and
+  gets the same `404` as for a name that does not exist; a wrong Agent or a wrong
+  namespace is refused;
 - the same cases give the same answer through the webhook and through the server, and a
   runtime approval decided through the old endpoint and through the action API is
-  recorded identically;
-- with the server stopped, actions fail closed and the CRD path is unaffected;
-- an approval cannot be made by its submitter where independence is required;
-- the audit entry names the caller, and the kube-apiserver audit record is checked;
-- the server's service account holds no `impersonate`, `bind`, `escalate` or Secrets
-  access;
+  recorded identically except for the channel value in its evidence (the issuer stays
+  `kubernetes.io/tokenreview` in both);
+- an approval cannot be made by its submitter where independence is required, through
+  either channel; where the approval was raised by an agent for an invocation and its
+  policy sets `requireIndependentApprover`, it cannot be made by that invocation's owner
+  (OD-7o), and every decision records `selfApproved`; a
+  decision with a stale `expectedResourceVersion` is refused with `409`; and a second
+  person deciding an already-decided approval differently gets `409`, not `200`;
+- a request with `dryRun` set is refused on every kind and commits nothing;
+- a reconciliation and a delegated decision each leave an audit record naming the person;
+  today reconciliation has none;
+
+*Authentication*
+- a request that reaches the server directly, without the aggregator's certificate, with
+  a certificate from another CA, with a valid client certificate or bearer token of the
+  cluster, or with a common name that is not allowed, is refused even when it carries
+  valid-looking identity headers;
+- the server refuses to start with an empty allowed-name list unless a common name is
+  configured or `acceptAnyAggregatorName` is set; refuses to start when the request-header
+  CA equals the client CA and no common name is configured, even with
+  `acceptAnyAggregatorName`; logs the verified common name once when it is used; and
+  reports not-ready and refuses to serve when the request-header CA is absent from the
+  ConfigMap, or when the ConfigMap is deleted while running, tested on an API server
+  started without the `--requestheader-*` flags and again with them;
+- the preflight reports the ConfigMap, allowed names, CA equality, UID header and the
+  installer's rights, changes nothing, and its output for each verified platform is in
+  the guide with the version and date;
+- with every other authenticator disabled, the `APIService` reaches `Available`, discovery
+  works, and the probe and metrics port answers the kubelet and nothing else (shown by
+  the AKS prototype for the first part);
+- with `actionAPI.uidHeader` set on a platform that forwards a UID, the UID is recorded
+  and compared, and a client-supplied `X-Remote-Uid` never reaches the server; with it
+  unset, ownership falls back to the username;
+
+*Ownership and isolation*
 - no holder other than the server's account can set or change the owner annotation on an
   instance, and a read of an invocation whose annotation was removed or changed by
   anyone else is refused;
-- with the server stopped on a real cluster, the effect on API discovery and on
-  namespace deletion is recorded, and the recovery in the guide restores both;
+- two owners who send the same `conversationID` do not see each other's history, and an
+  owner who sends another owner's effective id still gets their own; owners whose
+  username and id strings concatenate to the same text still get different effective ids;
+  and an account that sets a client-side `conversation_id` with the reserved prefix is
+  refused by admission;
+- a repeated create with the same `clientToken` returns the same invocation, a repeat with
+  a different spec is `409`, two owners with the same token do not collide, and an object
+  pre-created by another account under the derived name is `409` and not returned;
+- the server's account cannot create an instance whose `sessionContext` holds a key other
+  than `input` and `conversation_id`, that pins a revision or that carries the routing
+  annotation, or whose owner is anonymous; and a recreated service account with a reused
+  name does not read its predecessor's results when a UID was recorded;
+
+*What the server holds*
+- the server's service account holds no `impersonate`, `bind`, `escalate`, Secrets,
+  ConfigMap write, key material or `RuntimeApproval` write, and holds only the namespaced
+  permissions decision 13 lists;
+- the server's account can create an instance only with the owner annotation and cannot
+  set the routing annotation;
+- the delegated webhook endpoint refuses any caller but the action server's account, with
+  a token of its own audience only (a default-audience token for the same account is
+  refused), and re-runs the review: an attested identity without the `approve` right is
+  refused; the action server's account is in the forbidden-subject list; and the server
+  holds the webhook's CA and not its key;
+- admission of an instance with the owner annotation, and a delegated decision, each
+  produce a platform audit entry naming the person (with the creating account as actor
+  for an instance), and the kube-apiserver audit record is checked;
+
+*Availability and operations*
+- with the server stopped, actions fail closed and the CRD path is unaffected; the effect
+  on API discovery and on namespace deletion is recorded, and the recovery in the guide
+  restores both;
+- a certificate renewal leaves the `APIService` `Available` and does not change the
+  `caBundle`; a CA rotation follows the documented overlap without an outage;
+- a client with the `APIService` installed and unavailable fails and does not fall back to
+  the CRD path, and a client with no `APIService` uses the CRD path;
+- with `networkPolicy.enabled`, the chart refuses to render the server's policy without a
+  way for the kube-apiserver to reach it, and the aggregator reaches the server when it
+  is given one;
 - a completed instance is deleted once the retention window has passed, and an instance
-  created through the CRD path is not.
+  created through the CRD path is not;
+- no prompt, result, credential or identity header appears in any log or metric label
+  during a run that exercises every action, including refusals;
+- `kognition-chat` holds nothing on `agentinstances` and `kognition-invoker` holds what
+  decision 7 says, both generated from the catalog with the drift check passing; and the
+  usage counter for the `TokenReview` endpoints exists and is labelled by credential
+  type.
 
 ## Threat model
 
@@ -237,79 +777,157 @@ authority that an invocation runs with.
 Actors: a legitimate holder of `kognition-chat`; another such holder trying to read
 someone else's result; a user with no role; a workload in the cluster that can reach
 the server's Service; an operator or tool that holds the kube-apiserver's proxy client
-certificate and key; a compromised extension API server in the same cluster.
+certificate and key; a compromised extension API server in the same cluster; a
+compromised action server.
 
 | Threat | Mitigation | Residual |
 | --- | --- | --- |
-| A client forges `X-Remote-User` to act as someone else (spoofing) | The server reads identity headers only from a connection with a verified aggregator certificate (decision 2); no other credential is accepted | None for a client without the aggregator's key |
-| A workload in the cluster calls the Service directly | Same: no verified certificate, no identity. A NetworkPolicy narrows who can connect, but the kube-apiserver's address is not stable on managed clusters, so the certificate is the control | Reachability alone gives nothing |
-| The empty allowed-name setting accepts any common name | The server refuses to start with it unless explicitly accepted (decision 2) | An operator who accepts it widens trust knowingly |
-| **The aggregator uses one client certificate for every extension server** (a holder of its key, or another extension server that obtained it, can present any identity to us) | Authorization is still a `SubjectAccessReview` for the claimed user, so a forged caller can do only what that user could already do; the key is the kube-apiserver's own and has the same standing as the kube-apiserver | Accepted and stated: an attacker with that key can act as any user toward every extension server. This is a property of the Kubernetes aggregation layer, not of this design |
-| One holder reads another's result (information disclosure) | Ownership by exact username, checked on every read (decision 4); `kognition-chat` has no `get` on instances | Platform roles that read instances by design (`run-viewer`, `auditor`, administrators) still can |
-| Two issuers present the same username and share results | The guide requires a username prefix; the server cannot see the cluster's authentication configuration, so it cannot check | If the operator does not set one, those two people are the same person to us. This is the operator's integration responsibility |
+| A client forges `X-Remote-User` to act as someone else (spoofing) | The server reads identity headers only from a connection with a verified aggregator certificate, and every other authentication method is disabled (decision 2) | None for a client without the aggregator's key |
+| A workload in the cluster calls the Service directly | Same: no verified certificate, no identity. A NetworkPolicy narrows who can connect, but the kube-apiserver's address is not stable on managed clusters, so the certificate is the control (decision 13) | Reachability alone gives nothing |
+| The empty allowed-name setting accepts any common name, the CA is absent, or the request-header CA is also the client CA | The server refuses to start with an absent CA, with an empty list unless a name is configured or the explicit setting is used, and with equal CAs unless a name is configured; it re-checks the ConfigMap while running (decision 2) | An operator who accepts any name on a platform whose request-header CA is separate (AKS) relies on that CA signing only the control plane's proxy certificate; the guide says to pin the logged name |
+| **The aggregator uses one client certificate for every extension server** (a holder of its key can present any identity to us and to every other extension server) | Authorization is still a `SubjectAccessReview` for the claimed user, so a forged caller can do only what that user could already do; the key is the kube-apiserver's own and has the same standing as the kube-apiserver. Other extension servers receive forwarded headers, not the key | Accepted and stated: an attacker with that key can act as any user toward every extension server. This is a property of the Kubernetes aggregation layer, not of this design. If a platform's request-header CA is also its client CA, the risk widens (decision 11) |
+| One holder reads another's result (information disclosure) | Ownership by exact username (and UID when recorded), checked on every read (decision 4); `kognition-chat` has no `get` on instances | Platform roles that read instances by design (`run-viewer`, `auditor`, `kognition-operator`, administrators, `kognition-invoker`) and the platform gateways' own accounts still can |
+| One holder reads another's conversation through the model's memory | The caller's conversation id never reaches the runtime; the effective id is derived from the owner with length-prefixed framing and a reserved prefix admission protects (decision 4) | An instance created through the CRD path keeps the caller-chosen id; Agent memory (`MemoryClaim`) is shared by the Agent's design |
+| Names reveal that someone else's invocation exists (enumeration) | Names are unguessable or owner-derived, and a non-owner's read is the same `404` as a missing name (decision 12) | None identified |
+| A retry after a timeout starts a second, paid invocation | An owner-scoped `clientToken` makes create idempotent; the clients always send one (decision 12) | A caller who omits the token can duplicate their own invocation |
+| Two issuers present the same username and share results | The guide requires a username prefix and a non-reused claim; the server cannot see the cluster's authentication configuration, so it cannot check | If the operator does not set them, those two people are the same person to us. This is the operator's integration responsibility |
 | An action bypasses the checks that admission applies to the CRD path (elevation) | The rules are one shared package, and a parity test runs both paths (decision 3) | A new rule added to only one path is caught by the parity test, not by the compiler |
 | The server is used as a confused deputy to run something the caller may not | The `invoke` check by `SubjectAccessReview` happens before the instance is created; the server never forwards the caller's credential or widens it (decision 5) | None identified |
-| The server's own account is stolen | It holds one permission, no `impersonate`, `bind`, `escalate` or Secrets (decision 5), and the chart asserts it | Bounded to creating instances |
-| The server is unavailable (denial of service) | Closed failure, replicas and a disruption budget, `APIService` condition reported (decision 6); the CRD path is unaffected | Actions through this path are down for the duration. **Namespace deletion and API discovery degrade cluster-wide until it is back** (decision 11); mitigated by availability requirements, measured by a test and documented, not removed |
-| A caller floods the server | Size, rate, concurrency and time limits per caller (decision 9) | Limits are per replica unless a shared limiter is added |
-| A forged or replayed approval | Approval needs `approve` or `reject`, the independence rule and expiry, all by the shared package; the action is a single create the API server has already authenticated and authorized | A bearer token stolen from its owner is the owner |
-| An action leaves no trace | Write-ahead audit entry (decision 8) plus the kube-apiserver's record, verified by a test | Where a managed platform does not export reads or the audit policy omits the request, only the platform's entry exists; the guide says so |
+| **The action server is compromised: invocations** | It holds only `create`, `get` and `list` on `agentinstances` in declared namespaces, no `impersonate`, `bind`, `escalate`, Secrets or key material (decisions 5 and 13). Admission lets its account create an instance only with an owner annotation and never with the routing annotation, and lets no one else set the owner | **Not merely "creating instances":** whoever controls the server can start any Agent in a managed namespace as any owner, because the server chooses the owner it records and the `invoke` check is made by the server, not by admission. The server's integrity is the boundary; its account, image and deployment are in scope of the security review |
+| **The action server is compromised: approvals** | It holds no binding key and no `RuntimeApproval` write. The webhook accepts the delegated call only from its account, re-runs the `SubjectAccessReview` for the attested identity, and applies the independence and version rules (decision 5) | Whoever controls the server can decide an approval as any person who holds the `approve` right for it and is not its submitter. The decision's channel value names the path, so reviewers can see it; the person is not authenticated a second time. In scope of the security review |
+| A person approves the action their own invocation raised | The default allows it (the human-in-the-loop case); a policy that sets `requireIndependentApprover` has the webhook refuse the invocation's owner, resolved from the owner annotation; every decision records `selfApproved` (decision 5, OD-7o) | Where the flag is not set, a person holding both `kognition-chat` and `kognition-approver` can approve what their own invocation raised. Where it is set, the owner can still ask a colleague, so real four-eyes also needs the two roles on different people |
+| `kubectl create --dry-run=server` commits a decision | `dryRun` is refused on every kind (decision 12) | None identified |
+| `system:auth-delegator` widens the server's account | It is the Kubernetes-documented binding for an extension server. It grants cluster-wide `create` on `tokenreviews` and `subjectaccessreviews`, and nothing else | A compromised server can ask the kube-apiserver whether any token is valid and what any identity may do. It learns validity and permissions, not content |
+| Prompts and results land in the kube-apiserver's audit log | The guide says to audit `actions.kognition.dev` at `Metadata`; the server logs no content (decision 14) | An operator who audits at `Request` or `RequestResponse` stores the content in a log the operator owns |
+| The server is unavailable (denial of service) | Closed failure, replicas and a disruption budget, `APIService` condition reported and alerted (decisions 6, 11 and 14); the CRD path is unaffected | Actions through this path are down for the duration. **Namespace deletion and API discovery degrade cluster-wide until it is back** (decision 11); mitigated by availability requirements, measured by a test and documented, not removed |
+| The serving certificate expires or the `caBundle` goes stale | A long-lived CA issuer so a leaf renewal does not change the trust anchor, automated injection, an alert, and a test of a renewal (decisions 11 and 13) | An operator who supplies their own certificate owns its renewal; a CA rotation needs the documented overlap |
+| A NetworkPolicy blocks the kube-apiserver and the group goes unavailable | The chart refuses to render the policy without a way for the kube-apiserver to reach the server (decision 13) | A platform whose control plane cannot reach the port needs its own rule; the platform gate records it |
+| A caller floods the server | Size, rate, in-flight and time limits per caller (decision 9) | The in-flight count is read from the cluster and races between replicas by a small margin; the namespace quota is the hard cap |
+| A forged or replayed approval | Approval needs `approve` or `reject`, the independence rule, a current `expectedResourceVersion` and expiry, all by the shared package; the action is a single create the API server has already authenticated and authorized; the delegated call uses a token of its own audience, so a default-audience token for the server's account is refused (decision 5) | A bearer token stolen from its owner is the owner. Anyone who can mint tokens for the action server's account in the control namespace could present a token of that audience, so the control namespace is part of the trust boundary |
+| An action leaves no trace | The webhook writes the platform entry before the change persists, and the kube-apiserver records its own (decision 8). The webhook's attribution and the reconciliation record are new work, each verified by a test | Where a managed platform does not export reads or the audit policy omits the request, only the platform's entry exists; the guide says so |
+| Content leaks through logs or metrics | Logs and labels never carry a prompt, result, credential or identity header (decision 14), and a test asserts it | A future change that logs a field is caught by the test, not by the compiler |
 | The aggregated API conflicts with a CRD | Separate group (decision 1) | None |
-| Version skew between the server, the CRDs and the chart | The server and the chart ship together; the server checks the CRD version it needs at start and reports not-ready | A mixed rollout can briefly refuse actions |
+| Version skew between the server, the CRDs and the chart | The server and the chart ship together; the server checks the CRD version it needs at start and reports not-ready (decision 12) | A mixed rollout can briefly refuse actions |
 
 ## Open decisions
 
-| ID | Question | Proposed default | Blocks |
+| ID | Question | Status | Blocks |
 | --- | --- | --- | --- |
-| OD-7a | Build the aggregated API (this ADR), or grant each caller access to their own instance with a per-instance Role and RoleBinding created by the controller (alternative E)? | **Decided 2026-12-03: build the aggregated API.** See "Owner decision on OD-7a" below. | T-0462 |
-| OD-7b | The API group name. | `actions.kognition.dev`, separate from `kognition.dev`. | T-0462 |
-| OD-7c | Refuse to start with an empty allowed-name list? | Yes, with an explicit opt-out. | T-0462 |
-| OD-7d | Owner semantics: exact username only, or username or any group the owner shares? | Exact username only; a team result is a shared namespace. | T-0462 |
-| OD-7e | Streaming in v1? | No: request, response and polling. Revisit with a measured need. | T-0462 |
-| OD-7f | Remove `get agentinstances` from `kognition-chat` when this ships? | Yes. Holding it defeats the isolation. | T-0462 |
-| OD-7g | Retire the `TokenReview` runtime-approval endpoints once the action API ships? | Keep them for one release, document that certificates use the action API, then decide with usage evidence. | T-0462 |
+| OD-7a | Build the aggregated API, or grant each caller access to their own instance with a per-instance Role and RoleBinding (alternative E)? | **Decided 2026-12-03:** build the aggregated API. | T-0462 |
+| OD-7b | The API group name. | **Confirmed 2026-12-04:** `actions.kognition.dev`. | T-0462 |
+| OD-7c | Refuse to start with an empty allowed-name list? | **Confirmed 2026-12-04:** yes, with an explicit opt-out; extended to an absent request-header CA (decision 2). **Refined 2026-12-04 after the AKS probe** (the list is empty there): the opt-out is allowed only when the request-header CA differs from the client CA, with the verified name logged for pinning; equal CAs always need a configured name; the ConfigMap is re-checked while running. | T-0462 |
+| OD-7d | Owner semantics: exact username only, or username or any group the owner shares? | **Confirmed 2026-12-04:** exact username only; a team result is a shared namespace. The guide requires a username prefix and a non-reused claim (`sub`, or `oid` on Entra) in the operator's cluster authentication configuration; ADR-0034's OD-6e, which concerns Kognition's own standalone server, does not affect this ADR. | T-0462 |
+| OD-7e | Streaming in v1? | **Confirmed 2026-12-04:** no: request, response and polling, with cached authorization and limits (decisions 3 and 9). | T-0462 |
+| OD-7f | Remove `get agentinstances` from `kognition-chat` when this ships? | **Confirmed 2026-12-04:** yes, and `create` with it, in the same change that moves the CLI and Studio to the action API, chosen by discovery of the `APIService` (decision 7). | T-0462 |
+| OD-7g | Retire the `TokenReview` runtime-approval endpoints once the action API ships? | **Confirmed 2026-12-04, as amended:** retire by criteria, not by release count: the certificate-parity test passes on a real cluster, the CLI and Studio use the action API, and a usage counter by credential type (added in T-0462; nothing in the repository calls the endpoints today and they have no metrics) has stayed at zero for a period the owners set. | T-0462 |
+| OD-7h | How does automation create instances once `kognition-chat` loses `create`? | **Confirmed 2026-12-04:** an opt-in `kognition-invoker` role, distinct from chat (decision 7). | T-0462 |
+| OD-7i | How does admission treat the action server's account? | **Confirmed 2026-12-04:** a narrow rule, not the controller's exemption (decision 5). | T-0462 |
+| OD-7j | Is cancelling an invocation in v1? | **Confirmed 2026-12-04:** no. `AgentInstance` has no cancellation contract; add the verb and resource when the controller defines one (decision 1). | T-0462 |
+| OD-7k | Does the action server write approval decisions itself, or delegate to the webhook? | **Confirmed 2026-12-04:** delegate. The webhook stays the only writer and the only holder of the binding keys; the server holds neither (decision 5). | T-0462 |
+| OD-7l | Who writes the platform audit entry? | **Confirmed 2026-12-04:** the existing webhook admission path, so the server needs no ConfigMap write and the audit-batch policy does not change (decision 8). | T-0462 |
+| OD-7m | Are conversation ids scoped to the owner? | **Confirmed 2026-12-04:** yes, derived from owner and id, for invocations made through the action API (decision 4). | T-0462 |
+| OD-7n | Idempotency and existence disclosure. | **Confirmed 2026-12-04:** an owner-scoped `clientToken` makes create idempotent, and a non-owner's read is `404` (decision 12). | T-0462 |
+| OD-7o | Can a person approve an action raised by their own invocation? | **Decided 2026-12-04:** yes by default, as in agent frameworks and GitHub; an opt-in `requireIndependentApprover` policy flag makes the webhook refuse the invocation's owner (GitHub's "Prevent self-review", Azure Pipelines' setting); every decision records `selfApproved` (decision 5). | T-0462 |
 
-## Owner decision on OD-7a
+## Owner decisions and review history
 
-**Decided by the workspace user on 2026-12-03: build the aggregated API.** The question
-was whether the platform needs both per-person isolation inside a namespace and
-certificate parity on runtime-approval decisions, and whether the owners will run
-another always-on component. The owners answered yes to all three, which is the
-condition under which this design is the right one. With only one of those goals,
-alternative E (isolation) or alternative H (parity) would have been lighter; neither
-solves both, and the owners need both.
+**2026-12-03: OD-7a.** The workspace user decided to build the aggregated API. The
+question was whether the platform needs both per-person isolation inside a namespace and
+certificate parity on runtime-approval decisions, and whether the owners will run another
+always-on component. They answered yes to all three, which is the condition under which
+this design is the right one; alternative E (isolation) or H (parity) would have been
+lighter for one goal, but neither solves both. Review of OD-7a added decision 11 (an
+unavailable `APIService` affects the whole cluster), where state lives (decision 4),
+retention (decision 9), the configured common name (decision 2) and alternative H.
 
-This decision approves the direction and unblocks T-0462's design. It does not accept
-the ADR: OD-7b to OD-7g keep their proposed defaults until the owners confirm them, and
-the security review of the server, the shared rules package and the owner annotation
-is still required before the server merges. These amendments came from reviewing
-OD-7a, and each is a condition of implementation:
+**2026-12-04: OD-7b to OD-7i.** The workspace user confirmed OD-7b to OD-7g as
+recommended and accepted OD-7h and OD-7i, after a review that added: failing closed on an
+absent request-header CA (verified on a default API server, whose
+`extension-apiserver-authentication` ConfigMap then holds only `client-ca-file`); using
+the Kubernetes library; a narrow admission rule instead of the controller exemption; the
+single-group catalog; chat and automation migration; and `TokenReview` retirement by
+criteria.
 
-1. **Decision 11 is new.** An unavailable `APIService` stalls namespace deletion and
-   degrades API discovery cluster-wide. The first draft did not say so. The mitigations,
-   the measurement and the platform gate are in decision 11.
-2. **Where state lives is now stated** (decision 4): the server has no storage, an
-   invocation is the backing `AgentInstance`, and the owner is a protected annotation.
-3. **Retention is new work** (decision 9): instances have no retention today.
-4. **A configured common name** (decision 2) lets the server run on a platform that
-   publishes an empty allowed-name list without accepting any name.
-5. **Alternative H** was missing from the alternatives and is recorded below.
+**2026-12-04: full review of the ADR (this revision).** The review checked the text
+against the code and against Kubernetes and industry practice, and found gaps that the
+earlier reviews had not. Two contradicted the ADR's own decisions:
+- *Approvals.* Decision 5 said the server holds no Secrets, yet recording a human decision
+  validates the binding key, which is in a Secret, and admission accepts human decisions
+  from one designated account. The server now delegates to the webhook (OD-7k).
+- *Audit.* Decision 8 had the server write audit entries, yet audit ConfigMaps are
+  creatable only by the webhook's account, and decision 5 said the server held one
+  permission. The webhook now writes the entry (OD-7l).
+
+The others: conversation memory shared by id (gap 3 of the context, OD-7m); cancel had no
+mechanism (OD-7j); the API contract was unspecified, including names, idempotency,
+existence disclosure, projection, errors and OpenAPI (decision 12, OD-7n); serving
+certificate and `caBundle` automation, the bindings the library needs, least-privilege
+RBAC scoped to namespaces, `APIService` priority and the kube-apiserver's network path
+(decision 13); observability and log hygiene (decision 14); disabling every other
+authentication method (decision 2); passing UID and extra to every review (decision 2);
+and the platform's control-plane connectivity in the platform gate (decision 11).
+
+**2026-12-04: OD-7j to OD-7n.** The workspace user confirmed all five as recommended. The ADR stays Proposed until the security review and the platform gate (decision 11) are done.
+
+**2026-12-04: security review of this ADR.** The review read the design against the code
+and found no critical issue and a verdict of approve with conditions. It found three
+places where the ADR contradicted the code, all now corrected in the text:
+- *Self-approval and the issuer (high).* The independence rule compares the pair (issuer,
+  subject), and initiators are recorded with the issuer `kubernetes.io/tokenreview`. A
+  distinct issuer for the action channel would have made the pair never match. The issuer
+  now stays and the channel is a separate field (decision 5).
+- *Audit (medium).* The webhook's audit path names the creating account and never reads
+  the owner annotation, and the decision and reconciliation handlers write no audit entry
+  of their own. The ADR had said it already did. Decision 8 now states this is new work.
+- *Conversation id (medium).* The derivation had no framing, so owner and id strings could
+  collide across owners, and the hash is not secret. Decision 4 now specifies
+  length-prefixed encoding, a restricted charset and a reserved prefix.
+Also added: the delegated endpoint's trust (CA without the key, audience-bound token,
+forbidden subject), the full spec constraint on the narrow admission rule and UID
+comparison, `409` for an already-decided approval, refusing `dryRun`, a stable CA issuer
+so a renewal does not change the trust anchor, a separate probe and metrics listener,
+cache time to live by action, the in-flight limit mechanism, the supply-chain note, the
+agent-raised-approval case (OD-7o, decided the same day: allowed by default, with an opt-in
+`requireIndependentApprover` and a `selfApproved` record), more threat-model rows, and a platform gate split
+into the part that blocks acceptance and the part that blocks T-0462.
+
+**2026-12-04: platform gate evidence.** A read-only probe of AKS 1.35.9 (server-side
+dry-run, nothing persisted) showed an empty `requestheader-allowed-names`, a request-header
+CA separate from the client CA, and `metrics-server` holding the reader and
+auth-delegator bindings, with dry-runs of the chart's three cluster objects admitted.
+A second run deployed a throwaway prototype on `k8s.io/apiserver` v0.36.0 with
+request-header authentication only, and removed it afterwards. It showed that the design
+works on a managed cluster, and it corrected the ADR in four places: the proxy
+certificate's name is `kube-aggregator`; **AKS does forward the UID** in `X-Remote-Uid`
+though it does not publish the key (an earlier version of this ADR said it forwards none),
+so decision 2 gained `actionAPI.uidHeader`; the effect of an outage is narrower than the
+ADR had said (namespace deletion stalls and per-group discovery returns an error, but
+`kubectl api-resources` was unaffected); and the library never refuses to start and keeps
+trusting a deleted ConfigMap, which a unit test on v0.36.0 confirmed, so the server's own
+refusals and ConfigMap re-check are required. Decision 11 is a support matrix, and the
+acceptance condition "the end-to-end test of the server", which could not exist before
+acceptance, was replaced by this spike.
 
 ## Consequences
 
 - A person can chat and approve with the least privilege, with the same outcome for
-  certificates and tokens, and without reading anyone else's result.
+  certificates and tokens, and without reading anyone else's result or conversation.
 - The platform gains an always-on, security-sensitive component: an `APIService`, a
-  server with replicas and a disruption budget, a service account, a certificate
-  bundle, and its tests. Its availability is now part of how people use Kognition, and
-  while it is down, namespace deletion and API discovery degrade across the cluster,
-  not only for Kognition (decision 11).
+  server with replicas and a disruption budget, a service account, a serving
+  certificate, monitoring, and its tests. Its availability is now part of how people use
+  Kognition, and while it is down, namespace deletion and API discovery degrade across
+  the cluster, not only for Kognition (decision 11).
 - The approval and invocation rules must live in one package that two entry points use.
   That is a refactor of the admission code before the server can be written.
+- The webhook gains one internal endpoint, restricted to the action server, and one
+  decision function that both its endpoints call. The writer authority and the binding
+  keys stay where they were.
 - The shared proxy certificate stays a property of the cluster. The ADR says what it
   allows and does not pretend to remove it.
 - `kognition-chat` changes meaning. The release notes say that holders lose direct read
-  of instances and gain the action resources.
+  and creation of instances and gain the action resources, and `kognition-invoker` exists
+  for automation.
+- Cancelling an invocation, listing your own invocations and streaming are not in v1.
 
 ## Alternatives considered
 
@@ -320,25 +938,42 @@ OD-7a, and each is a condition of implementation:
 | C. A webhook or CEL authorizer that reads label selectors (KEP-4601) | Needs an authorization configuration on the API server, which managed services do not offer customers; moves policy out of RBAC. |
 | D. Impersonation by a proxy | Gives the proxy the power to act as anyone. Excluded by [ADR-0032](0032-hosted-studio-identity.md) until constrained impersonation is stable. |
 | E. A per-instance Role and RoleBinding granting the creator `get` on that instance only | Needs no new server and keeps native RBAC and audit, but creates two RBAC objects per conversation (etcd load, a cache refreshed on every change), the caller cannot read the result until the controller has created them, cleanup must never leak a grant, it gives the controller its first RBAC-writing permission (bounded by escalation prevention to what it already holds, but able to grant that power to any identity), the creator has to be stamped by admission because a client-set label is not trustworthy, a person can read only by name, and it does not touch certificate parity on the decision endpoints. Declined with OD-7a: the owners need both isolation and parity. |
-| H. A decision-request resource: a runtime-approval decision becomes an admission-validated `create` of a CRD, as a workflow-gate `ApprovalDecision` already is | Would give certificate parity with no new server. Not chosen because it solves only parity, and it changes the runtime-approval writer authority (a dedicated account records the human actor evidence, `docs/security.md`), a design that has been security reviewed and would need its own review. Not evaluated further because OD-7a was decided for the aggregated API. |
 | F. Put the action resources in the `kognition.dev` group | Overlaps the CRDs. A separate group is how KubeVirt avoids it. |
 | G. Aggregate through a generic service mesh or API gateway | Moves authentication outside Kubernetes' own flow and loses `SubjectAccessReview` for the caller. |
+| H. A decision-request resource: a runtime-approval decision becomes an admission-validated `create` of a CRD, as a workflow-gate `ApprovalDecision` already is | Would give certificate parity with no new server. Not chosen because it solves only parity, and it changes the runtime-approval writer authority (a dedicated account records the human actor evidence, `docs/security.md`), a design that has been security reviewed and would need its own review. Not evaluated further because OD-7a was decided for the aggregated API. |
+| I. The action server records approval decisions itself, with the binding keys, as a second designated writer | Puts the binding key in a second component and changes the single-writer design that was security reviewed. Delegating to the webhook keeps both where they are, at the cost of one internal hop and the residual in the threat model. |
+| J. The action server forwards the caller's bearer token to the webhook, which authenticates it with `TokenReview` | Reintroduces the certificate gap this ADR exists to close, and moves a credential between components. |
+| K. Scope conversation ids in the agent runtime instead of in the server | Closes the gap for the CRD path too, which is attractive, but changes the runtime's contract and every caller; a runtime change is a separate decision. This ADR scopes ids where it controls the caller (decision 4) and leaves the runtime alone. |
 
 ## Out of scope
 
-Streaming and long-lived sessions; a shared team result; changing the approval rules;
-standalone mode; the evidence API of ADR-0033; and hosted Studio sign-in
-([ADR-0032](0032-hosted-studio-identity.md)), which would call this API with the
-person's own token.
+Streaming and long-lived sessions; cancelling an invocation (OD-7j); listing a person's own
+invocations (a server that filters by owner could serve it later); a shared team result;
+changing the approval rules; standalone mode; the evidence API of ADR-0033; and hosted
+Studio sign-in ([ADR-0032](0032-hosted-studio-identity.md)), which would call this API with
+the person's own token.
 
 ## References
 
 - [Kubernetes: Configure the aggregation layer][k8s-agg]
-- [Kubernetes: Set up an extension API server](https://kubernetes.io/docs/tasks/extend-kubernetes/setup-extension-api-server/)
+- [Kubernetes: Set up an extension API server][k8s-ext]
+- [Kubernetes: APIService reference][k8s-apisvc]
 - [KubeVirt: API access control][kubevirt]
 - [KEP-4601: Authorize with selectors](https://www.kubernetes.dev/resources/keps/4601/)
+- [Amazon EKS: Configuring control plane egress routing][eks-egress]
+- [IETF draft: The Idempotency-Key HTTP header field][idem] (an Internet-Draft, cited as current practice, not as a standard)
+- Self-approval precedents (OD-7o): [GitHub: deployments and environments][gh-env] ("Prevent self-review", opt-in), [GitLab: merge request approval settings][gl-mr] (author cannot approve by default), [Azure Pipelines: approvals][az-appr] (configurable per check), [NIST SP 800-53 AC-5][nist-ac5] (separation of duties)
 - [ADR-0031](0031-kubernetes-human-access-control.md), [ADR-0032](0032-hosted-studio-identity.md),
   [ADR-0033](0033-auditor-access-to-evidence.md), [ADR-0034](0034-standalone-client-identity-authorization.md)
+- [Security guide](../security.md): RuntimeApproval Writer Authority; Resource Webhook Audit Creation
 
 [k8s-agg]: https://kubernetes.io/docs/tasks/extend-kubernetes/configure-aggregation-layer/
+[k8s-ext]: https://kubernetes.io/docs/tasks/extend-kubernetes/setup-extension-api-server/
+[k8s-apisvc]: https://kubernetes.io/docs/reference/kubernetes-api/apiregistration/api-service-v1/
 [kubevirt]: https://kubevirt.io/2018/KubeVirt-API-Access-Control.html
+[eks-egress]: https://docs.aws.amazon.com/eks/latest/userguide/control-plane-egress.html
+[idem]: https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/
+[gh-env]: https://docs.github.com/actions/reference/workflows-and-actions/deployments-and-environments
+[gl-mr]: https://docs.gitlab.com/user/project/merge_requests/approvals/settings/
+[az-appr]: https://learn.microsoft.com/en-us/azure/devops/pipelines/process/approvals?view=azure-devops
+[nist-ac5]: https://csrc.nist.gov/projects/cprt/catalog#/cprt/framework/version/SP_800_53_5_1_1/home?element=AC-05
