@@ -16,6 +16,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"go.uber.org/zap"
+	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
+	ctrlzap "sigs.k8s.io/controller-runtime/pkg/log/zap"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"github.com/kognition-ai/kognition/internal/controller"
@@ -37,6 +39,8 @@ func main() {
 		os.Exit(1)
 	}
 	defer func() { _ = logger.Sync() }()
+	// Route controller-runtime client logging through a configured logger instead of its unset-logger notice.
+	ctrllog.SetLogger(ctrlzap.New(ctrlzap.UseDevMode(false)))
 	if err := run(logger); err != nil {
 		logger.Error("Tool Gateway exited", zap.Error(err))
 		os.Exit(1)

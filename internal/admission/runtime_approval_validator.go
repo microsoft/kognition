@@ -80,14 +80,13 @@ func (v *RuntimeApprovalValidator) Validate(ctx context.Context, req *Request) *
 	if err := json.Unmarshal(req.Object, &current); err != nil {
 		return denyRuntimeApproval("invalid RuntimeApproval: " + err.Error())
 	}
-	canonical, err := runtimeapproval.CanonicalizeJSON(req.Object)
-	if err != nil {
+	if _, err := runtimeapproval.CanonicalizeJSON(req.Object); err != nil {
 		return denyRuntimeApproval("invalid RuntimeApproval JSON")
 	}
 	var raw struct {
 		Spec json.RawMessage `json:"spec"`
 	}
-	if err := json.Unmarshal(canonical, &raw); err != nil {
+	if err := json.Unmarshal(req.Object, &raw); err != nil {
 		return denyRuntimeApproval("invalid RuntimeApproval specification")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw.Spec))

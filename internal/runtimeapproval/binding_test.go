@@ -12,6 +12,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -614,6 +615,24 @@ func TestCanonicalJSONSharedLanguageVectors(t *testing.T) {
 				t.Fatalf("action tag = %s, want %s", tag, vector.Tag)
 			}
 		})
+	}
+}
+
+func TestDecodeStrictJSONKeepsTypedIntegersAndStaysStrict(t *testing.T) {
+	type target struct {
+		Version int64 `json:"version"`
+	}
+	for _, version := range []int64{1, 10, 7896560, 1000000000} {
+		var decoded target
+		if err := DecodeStrictJSON([]byte(`{"version":`+strconv.FormatInt(version, 10)+`}`), &decoded); err != nil || decoded.Version != version {
+			t.Fatalf("version %d decoded as %+v: %v", version, decoded, err)
+		}
+	}
+	for _, invalid := range []string{`{"version":1,"version":2}`, `{"version":1,"extra":true}`, `{"version":1} {}`, `{"version":1`, "{\"version\":1,\"x\":\"\xff\"}"} {
+		var decoded target
+		if err := DecodeStrictJSON([]byte(invalid), &decoded); err == nil {
+			t.Fatalf("accepted %q", invalid)
+		}
 	}
 }
 

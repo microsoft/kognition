@@ -233,14 +233,7 @@ func decodeControlPlanePolicy(response http.ResponseWriter, request *http.Reques
 		writeError(response, http.StatusBadRequest, "invalid request")
 		return "", nil, "", 0, false
 	}
-	canonical, err := runtimeapproval.CanonicalizeJSON(raw)
-	if err != nil {
-		writeError(response, http.StatusBadRequest, "invalid request")
-		return "", nil, "", 0, false
-	}
-	decoder := json.NewDecoder(strings.NewReader(string(canonical)))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(object); err != nil || decoder.Decode(&struct{}{}) != io.EOF {
+	if err := runtimeapproval.DecodeStrictJSON(raw, object); err != nil {
 		writeError(response, http.StatusBadRequest, "invalid request")
 		return "", nil, "", 0, false
 	}

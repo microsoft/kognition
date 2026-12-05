@@ -835,6 +835,31 @@ func TestRuntimeApprovalEndpointsRejectInvalidRequestsBeforeTransition(t *testin
 	}
 }
 
+func TestRuntimeApprovalEndpointsAndPolicyUpdatesAcceptVersionsWithTrailingZeros(t *testing.T) {
+	invocationID := "invoke-versions"
+	name := runtimeapproval.CanonicalName("team-a", invocationID)
+	for _, test := range []struct {
+		name   string
+		method string
+		path   string
+		body   string
+	}{
+		{name: "decision", method: http.MethodPost, path: "/apis/kognition.dev/v1alpha1/namespaces/team-a/runtimeapprovals/" + name + "/decision", body: `{"invocationID":"invoke-versions","decision":"approve","expectedResourceVersion":7896560}`},
+		{name: "reconciliation", method: http.MethodPost, path: "/apis/kognition.dev/v1alpha1/namespaces/team-a/runtimeapprovals/" + name + "/reconcile", body: `{"invocationID":"invoke-versions","disposition":"ReconciledCompleted","evidenceRef":"audit://receipt/42","expectedResourceVersion":10}`},
+		{name: "policy update", method: http.MethodPut, path: "/apis/kognition.dev/v1alpha1/namespaces/control/controlplaneroles/versioned", body: `{"metadata":{"name":"versioned","resourceVersion":20},"spec":{"executionRules":[{"effect":"allow","operation":"Agent/invoke","workspace":"workers","resourceName":"analyst","resourceUID":"agent-uid"}]}}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := New(Config{}, newMemStore(), zap.NewNop())
+			server.runtimeApprovals = &recordingRuntimeApprovalStore{}
+			response := httptest.NewRecorder()
+			server.ServeHTTP(response, httptest.NewRequest(test.method, test.path, bytes.NewBufferString(test.body)))
+			if response.Code == http.StatusBadRequest && strings.Contains(response.Body.String(), "invalid request") {
+				t.Fatalf("valid request body rejected as malformed: %s", response.Body.String())
+			}
+		})
+	}
+}
+
 func TestRuntimeApprovalDecisionMapsUnavailableAndStoreFailures(t *testing.T) {
 	invocationID := "invoke-failure"
 	name := runtimeapproval.CanonicalName("team-a", invocationID)

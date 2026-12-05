@@ -121,7 +121,8 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		ToolName: claims.ToolName, ToolResourceVersion: claims.ToolResourceVersion, CapabilityIssued: true, CapabilityID: claims.ID, InvocationID: claims.InvocationID, Input: body.Input,
 	})
 	if err != nil {
-		s.logger.Info("tool invocation failed", zap.String("namespace", claims.Namespace), zap.String("agent", claims.AgentName), zap.String("tool", claims.ToolName), zap.String("invocation", claims.InvocationID))
+		s.logger.Info("tool invocation failed", zap.String("namespace", claims.Namespace), zap.String("agent", claims.AgentName), zap.String("tool", claims.ToolName), zap.String("invocation", claims.InvocationID),
+			zap.String("runtime_approval_state", response.RuntimeApprovalState), zap.Strings("error_types", errorTypeChain(err)))
 		s.writeInvocationError(writer, response, err)
 		return
 	}
@@ -271,6 +272,35 @@ func (s *Server) writeGatewayError(writer http.ResponseWriter, err error) {
 		}
 		writeError(writer, http.StatusForbidden, "tool invocation is not authorized")
 	}
+}
+
+// errorTypeChain lists the distinct Go types in an error tree. Error text is
+// never logged because backends can place credentials in it; the types still
+// identify the failing layer.
+func errorTypeChain(err error) []string {
+	var types []string
+	seen := map[string]bool{}
+	var walk func(error)
+	walk = func(current error) {
+		if current == nil || len(types) >= 8 {
+			return
+		}
+		name := fmt.Sprintf("%T", current)
+		if !seen[name] {
+			seen[name] = true
+			types = append(types, name)
+		}
+		switch wrapped := current.(type) {
+		case interface{ Unwrap() error }:
+			walk(wrapped.Unwrap())
+		case interface{ Unwrap() []error }:
+			for _, child := range wrapped.Unwrap() {
+				walk(child)
+			}
+		}
+	}
+	walk(err)
+	return types
 }
 
 func (s *Server) writeInvocationError(writer http.ResponseWriter, response Response, err error) {

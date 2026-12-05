@@ -142,14 +142,15 @@ func TestServerVerifiesCapabilityAndExecutesBoundTool(t *testing.T) {
 func TestServerDoesNotLogSensitiveInvocationErrors(t *testing.T) {
 	const secret = "synthetic-backend-credential-do-not-log"
 	failures := []struct {
-		name string
-		err  error
-		code string
+		name      string
+		err       error
+		code      string
+		wantTypes []string
 	}{
-		{name: "plain", err: errors.New("backend response: " + secret), code: "ToolInvocationDenied"},
-		{name: "wrapped", err: fmt.Errorf("execute backend: %w", errors.New(secret)), code: "ToolInvocationDenied"},
-		{name: "joined", err: errors.Join(errors.New("backend response: "+secret), errors.New("another failure")), code: "ToolInvocationDenied"},
-		{name: "structured", err: &runtime.StructuredToolError{Code: "ToolTransportError", Message: secret}, code: "ToolTransportError"},
+		{name: "plain", err: errors.New("backend response: " + secret), code: "ToolInvocationDenied", wantTypes: []string{"*errors.errorString"}},
+		{name: "wrapped", err: fmt.Errorf("execute backend: %w", errors.New(secret)), code: "ToolInvocationDenied", wantTypes: []string{"*fmt.wrapError", "*errors.errorString"}},
+		{name: "joined", err: errors.Join(errors.New("backend response: "+secret), errors.New("another failure")), code: "ToolInvocationDenied", wantTypes: []string{"*errors.joinError", "*errors.errorString"}},
+		{name: "structured", err: &runtime.StructuredToolError{Code: "ToolTransportError", Message: secret}, code: "ToolTransportError", wantTypes: []string{"*runtime.StructuredToolError"}},
 	}
 	for _, test := range failures {
 		t.Run(test.name, func(t *testing.T) {
@@ -192,6 +193,16 @@ func TestServerDoesNotLogSensitiveInvocationErrors(t *testing.T) {
 			}
 			if _, exists := fields["error"]; exists {
 				t.Fatal("raw error field was logged")
+			}
+			// The cause stays diagnosable without logging backend-controlled text.
+			types, _ := fields["error_types"].([]interface{})
+			if len(types) != len(test.wantTypes) {
+				t.Fatalf("error_types = %v, want %v", types, test.wantTypes)
+			}
+			for index, want := range test.wantTypes {
+				if types[index] != want {
+					t.Fatalf("error_types = %v, want %v", types, test.wantTypes)
+				}
 			}
 		})
 	}
