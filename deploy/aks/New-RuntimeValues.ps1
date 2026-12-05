@@ -10,10 +10,12 @@ param(
     [ValidatePattern('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')][string]$DatabaseSecret = 'kognition-database',
     [ValidatePattern('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')][string]$RuntimeSecret = 'kognition-runtime-auth',
     [ValidatePattern('^$|^(\d{1,3}\.){3}\d{1,3}/\d{1,2}$')][string]$KubeletProbeIngressCidr = '',
-    [ValidatePattern('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')][string]$WorkloadNamespace = 'kognition-agents',
+    [ValidatePattern('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')][string[]]$WorkloadNamespace = @('kognition-agents'),
     [ValidatePattern('^$|^sha256:[a-f0-9]{64}$')][string]$ControllerImageDigest = '',
     [ValidatePattern('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')][string]$Namespace = 'kognition-system',
     [Nullable[guid]]$WorkflowBindingAdminGroupId = $null,
+    [hashtable[]]$ToolGatewayPrivateEgress = @(),
+    [switch]$EnableKnowledgePgvector,
     [switch]$EnableWorkflowCollaboration,
     [switch]$GenerateCredentials
 )
@@ -23,6 +25,11 @@ $ErrorActionPreference = 'Stop'
 if ($ImageTag -in @('latest', 'dev', 'main')) { throw 'Use a versioned build tag, not latest, dev or main.' }
 if ($DatabaseSecret -eq $RuntimeSecret) { throw 'Database and runtime Secrets must have distinct names.' }
 if ($EnableWorkflowCollaboration -and $null -eq $WorkflowBindingAdminGroupId) { throw 'Workflow collaboration requires the Workflow executor; supply a binding administrator group.' }
+foreach ($rule in $ToolGatewayPrivateEgress) {
+    foreach ($key in @('namespaceSelector', 'podSelector', 'ports')) {
+        if (-not $rule.ContainsKey($key) -or -not $rule[$key]) { throw "Each Tool Gateway private egress rule requires $key." }
+    }
+}
 
 $values = [ordered]@{
     mode = 'kubernetes'
@@ -78,6 +85,14 @@ if ($null -ne $WorkflowBindingAdminGroupId) {
     if ($EnableWorkflowCollaboration) { $values.k8sController.workflowExecutor.collaboration = @{ enabled = $true } }
 }
 if ($KubeletProbeIngressCidr) { $values.networkPolicy.kubeletProbeIngressCIDRs = @($KubeletProbeIngressCidr) }
+if ($EnableKnowledgePgvector) {
+    # The chart takes this password inline and embeds it in a connection URL, so use URL-safe characters
+    # and never the published default.
+    $alphabet = [char[]]'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
+    $password = -join (1..32 | ForEach-Object { $alphabet[[Security.Cryptography.RandomNumberGenerator]::GetInt32($alphabet.Length)] })
+    $values.kbPgvector = @{ enabled = $true; auth = @{ password = $password } }
+}
+if ($ToolGatewayPrivateEgress.Count -gt 0) { $values.toolGateway.privateEgress = @($ToolGatewayPrivateEgress) }
 if ($GenerateCredentials) {
     $values.runtimeAuth = @{ create = $true; existingSecret = '' }
     $values.postgres.auth.existingSecret = ''

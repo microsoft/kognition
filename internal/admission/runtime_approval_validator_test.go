@@ -756,6 +756,27 @@ func (admissionClaimantReader) VerifyRuntimeApprovalClaimant(context.Context, st
 	return nil
 }
 
+// Canonical JSON writes integers with trailing zeros as coefficient/exponent
+// (7896560 -> 789656e1); admission must still decode the original int64 fields.
+func TestRuntimeApprovalValidatorAdmitsReferenceVersionsWithTrailingZeros(t *testing.T) {
+	const controllerUsername = "system:serviceaccount:kognition-system:kognition-k8s-controller"
+	validator := NewRuntimeApprovalValidator(controllerUsername, "").WithDecisionAuthority(controllerUsername)
+	for _, version := range []int64{10, 7896560, 1000000} {
+		approval := admissionRuntimeApproval()
+		approval.Spec.AgentRef.ResourceVersion = version
+		approval.Spec.TargetRef.ResourceVersion = version
+		approval.Spec.Binding.Epoch = 10
+		object, err := json.Marshal(approval)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := validator.Validate(context.Background(), &Request{Operation: OperationCreate, Kind: "RuntimeApproval", Namespace: "team-a", Object: object, UserInfo: UserInfo{Username: controllerUsername}})
+		if !response.Allowed {
+			t.Fatalf("resourceVersion %d denied: %s", version, response.Reason)
+		}
+	}
+}
+
 func admissionRuntimeApproval() api.RuntimeApproval {
 	ref := func(kind, scope, namespace string) api.RuntimeApprovalReference {
 		return api.RuntimeApprovalReference{Kind: kind, Scope: scope, Namespace: namespace, Name: strings.ToLower(kind), UID: kind + "-uid", ResourceVersion: 1}

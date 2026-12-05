@@ -478,6 +478,27 @@ func CanonicalizeJSON(raw []byte) ([]byte, error) {
 	return bytes.TrimSuffix(output.Bytes(), []byte{'\n'}), nil
 }
 
+// DecodeStrictJSON applies the CanonicalizeJSON checks (valid UTF-8, paired
+// surrogates, no duplicate keys, no trailing value) and then decodes the
+// original bytes into target, rejecting unknown fields. Canonical output
+// spells integers with trailing zeros as coefficient/exponent (7896560 is
+// 789656e1), which typed integer fields cannot decode, so it must only be
+// hashed or signed, never decoded into structs.
+func DecodeStrictJSON(raw []byte, target any) error {
+	if _, err := CanonicalizeJSON(raw); err != nil {
+		return err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	if decoder.Decode(&struct{}{}) != io.EOF {
+		return fmt.Errorf("unexpected trailing JSON value")
+	}
+	return nil
+}
+
 func validateJSONSurrogateEscapes(raw []byte) error {
 	for index := 0; index < len(raw); index++ {
 		if raw[index] != '"' {

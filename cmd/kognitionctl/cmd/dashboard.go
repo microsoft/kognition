@@ -17,7 +17,6 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/kognition-ai/kognition/internal/studiohosted"
 	"github.com/spf13/cobra"
@@ -381,22 +380,12 @@ func handleDashEvents(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{"items": []any{}})
 			return
 		}
-		evs, err := k8sListEvents(r.Context(), ns, k8sKind, name)
+		evs, err := k8sEventItems(r.Context(), ns, k8sKind, name)
 		if err != nil {
 			writeErr(w, err)
 			return
 		}
-		items := make([]map[string]any, 0, len(evs))
-		for _, ev := range evs {
-			items = append(items, map[string]any{
-				"reason":    ev.Reason,
-				"type":      ev.Type,
-				"message":   ev.Message,
-				"timestamp": eventTime(ev).Format(time.RFC3339),
-				"count":     ev.Count,
-			})
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		writeJSON(w, http.StatusOK, map[string]any{"items": evs})
 		return
 	}
 	url := fmt.Sprintf("%s/events", apiURLName(ns, kind, name))

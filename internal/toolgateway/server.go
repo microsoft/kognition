@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"go.uber.org/zap"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/kognition-ai/kognition/api/v1alpha1"
 	"github.com/kognition-ai/kognition/internal/observability"
@@ -121,7 +122,8 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		ToolName: claims.ToolName, ToolResourceVersion: claims.ToolResourceVersion, CapabilityIssued: true, CapabilityID: claims.ID, InvocationID: claims.InvocationID, Input: body.Input,
 	})
 	if err != nil {
-		s.logger.Info("tool invocation failed", zap.String("namespace", claims.Namespace), zap.String("agent", claims.AgentName), zap.String("tool", claims.ToolName), zap.String("invocation", claims.InvocationID))
+		s.logger.Info("tool invocation failed", zap.String("namespace", claims.Namespace), zap.String("agent", claims.AgentName), zap.String("tool", claims.ToolName), zap.String("invocation", claims.InvocationID),
+			zap.String("runtime_approval_state", response.RuntimeApprovalState), zap.Strings("error_causes", errorCauses(err)))
 		s.writeInvocationError(writer, response, err)
 		return
 	}
@@ -271,6 +273,39 @@ func (s *Server) writeGatewayError(writer http.ResponseWriter, err error) {
 		}
 		writeError(writer, http.StatusForbidden, "tool invocation is not authorized")
 	}
+}
+
+// errorCauses classifies an error tree into fixed labels. Neither error text nor
+// type names are logged: backends can place credentials in either, and the
+// labels still identify the failing layer.
+func errorCauses(err error) []string {
+	var causes []string
+	add := func(matched bool, label string) {
+		if matched {
+			causes = append(causes, label)
+		}
+	}
+	var structured *runtime.StructuredToolError
+	add(errors.As(err, &structured), "structured-tool-error")
+	var status apierrors.APIStatus
+	if errors.As(err, &status) {
+		add(apierrors.IsForbidden(err), "kubernetes-forbidden")
+		add(apierrors.IsNotFound(err), "kubernetes-not-found")
+		add(apierrors.IsConflict(err), "kubernetes-conflict")
+		add(apierrors.IsInvalid(err) || apierrors.IsBadRequest(err), "kubernetes-invalid")
+		add(apierrors.IsServiceUnavailable(err) || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) || apierrors.IsTooManyRequests(err), "kubernetes-unavailable")
+		add(!apierrors.IsForbidden(err) && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) && !apierrors.IsInvalid(err) && !apierrors.IsBadRequest(err) &&
+			!apierrors.IsServiceUnavailable(err) && !apierrors.IsTimeout(err) && !apierrors.IsServerTimeout(err) && !apierrors.IsTooManyRequests(err), "kubernetes-error")
+	}
+	add(errors.Is(err, store.ErrConflict), "store-conflict")
+	add(errors.Is(err, store.ErrNotFound), "store-not-found")
+	add(errors.Is(err, ErrToolInvocationInProgress), "invocation-in-progress")
+	add(errors.Is(err, context.DeadlineExceeded), "deadline-exceeded")
+	add(errors.Is(err, context.Canceled), "canceled")
+	if len(causes) == 0 {
+		causes = append(causes, "unclassified")
+	}
+	return causes
 }
 
 func (s *Server) writeInvocationError(writer http.ResponseWriter, response Response, err error) {

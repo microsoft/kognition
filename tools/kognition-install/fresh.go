@@ -325,6 +325,9 @@ func prepareFresh(options freshOptions, stdout, stderr io.Writer) (string, error
 	if err != nil {
 		return "", err
 	}
+	if err := ensureSupportedHelm(ctx, helm, runHelmVersion); err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(filepath.Dir(options.state), 0700); err != nil {
 		return "", err
 	}

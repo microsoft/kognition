@@ -53,6 +53,28 @@ func TestRuntimeApprovalReconciliationHandlerAuthenticatesAuthorizesAndReconcile
 	}
 }
 
+func TestRuntimeApprovalReconciliationHandlerAcceptsResourceVersionsWithTrailingZeros(t *testing.T) {
+	invocationID := "invocation-a"
+	name := runtimeapproval.CanonicalName("team-a", invocationID)
+	for _, version := range []int64{10, 7896560} {
+		tokenReviews := &recordingTokenReviewer{response: authenticatedTokenReview()}
+		accessReviews := &recordingSubjectAccessReviewer{response: &authorizationv1.SubjectAccessReview{Status: authorizationv1.SubjectAccessReviewStatus{Allowed: true}}}
+		reconciliations := &recordingRuntimeApprovalReconciliationStore{result: api.RuntimeApproval{
+			ObjectMeta: api.ObjectMeta{Name: name, Namespace: "team-a", ResourceVersion: version + 1},
+			Spec:       api.RuntimeApprovalSpec{Workspace: "team-a", InvocationID: invocationID},
+			Status:     api.RuntimeApprovalStatus{ExecutionState: api.RuntimeApprovalExecutionCompleted},
+		}}
+		response := serveRuntimeApprovalReconciliation(t, NewRuntimeApprovalReconciliationHandler(tokenReviews, accessReviews, reconciliations), "token-a", map[string]any{
+			"namespace": "team-a", "name": name, "invocationID": invocationID,
+			"disposition": runtimeapproval.ExecutionDispositionReconciledCompleted,
+			"evidenceRef": "ticket://incident-42", "expectedResourceVersion": version,
+		})
+		if response.Code != http.StatusOK || reconciliations.expectedResourceVersion != version {
+			t.Fatalf("expectedResourceVersion %d: status %d, recorded %d: %s", version, response.Code, reconciliations.expectedResourceVersion, response.Body.String())
+		}
+	}
+}
+
 func TestRuntimeApprovalReconciliationHandlerFailsClosedBeforeMutation(t *testing.T) {
 	invocationID := "invocation-a"
 	name := runtimeapproval.CanonicalName("team-a", invocationID)

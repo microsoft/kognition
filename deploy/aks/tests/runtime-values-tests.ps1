@@ -76,4 +76,46 @@ Assert-True $rejected 'Collaboration without the Workflow executor must be rejec
 $rejected = $false
 try { & $generator -ImageRegistry demotest.azurecr.io -ImageTag build-123 -WorkflowBindingAdminGroupId ([guid]::Empty) | Out-Null } catch { $rejected = $true }
 Assert-True $rejected 'The empty GUID must not be accepted as an administrator group'
+
+$multi = & $generator -ImageRegistry demotest.azurecr.io -ImageTag build-123 -WorkloadNamespace team-a, team-b | ConvertFrom-Json -AsHashtable
+Assert-True (($multi.k8sController.managedNamespaces -join ',') -eq 'team-a,team-b') 'Several workload namespaces must all be enrolled'
+Assert-True (-not $multi.kbPgvector.ContainsKey('auth')) 'Knowledge pgvector stays off, and no password is emitted, unless requested'
+$rejected = $false
+try { & $generator -ImageRegistry demotest.azurecr.io -ImageTag build-123 -WorkloadNamespace team-a, 'Not_Valid' | Out-Null } catch { $rejected = $true }
+Assert-True $rejected 'Every workload namespace must be a valid DNS label'
+
+$kbFirst = & $generator -ImageRegistry demotest.azurecr.io -ImageTag build-123 -EnableKnowledgePgvector | ConvertFrom-Json -AsHashtable
+$kbSecond = & $generator -ImageRegistry demotest.azurecr.io -ImageTag build-123 -EnableKnowledgePgvector | ConvertFrom-Json -AsHashtable
+Assert-True ($kbFirst.kbPgvector.enabled -eq $true) 'The switch enables the knowledge pgvector database'
+$kbPassword = $kbFirst.kbPgvector.auth.password
+Assert-True ($kbPassword -match '^[A-Za-z0-9]{32}$') 'The generated password must be 32 URL-safe characters'
+Assert-True ($kbPassword -ne 'kognition_kb' -and $kbPassword -ne $kbSecond.kbPgvector.auth.password) 'The chart default must never be used and each run must generate a new password'
+$kbPath = [IO.Path]::GetTempFileName()
+try {
+    $kbFirst | ConvertTo-Json -Depth 10 | Set-Content $kbPath
+    $kbManifest = (& helm template kognition $chart --namespace kognition-system --kube-version 1.30.3 -f $kbPath) -join "`n"
+    if ($LASTEXITCODE -ne 0) { throw 'Knowledge pgvector Helm rendering failed.' }
+    Assert-True ($kbManifest.Contains($kbPassword)) 'The rendered knowledge Secret must carry the generated password'
+    Assert-True (-not $kbManifest.Contains('password: "kognition_kb"')) 'The published default password must not be rendered'
+} finally {
+    Remove-Item $kbPath -ErrorAction SilentlyContinue
+}
+
+$egress = @(@{ namespaceSelector = @{ 'kubernetes.io/metadata.name' = 'kognition-providers' }; podSelector = @{ app = 'tool-sandbox' }; ports = @(8080) })
+$egressValues = & $generator -ImageRegistry demotest.azurecr.io -ImageTag build-123 -ToolGatewayPrivateEgress $egress
+Assert-True (-not ($values.toolGateway.ContainsKey('privateEgress'))) 'Private Tool egress stays denied unless requested'
+$egressPath = [IO.Path]::GetTempFileName()
+try {
+    $egressValues | Set-Content $egressPath
+    $egressManifest = (& helm template kognition $chart --namespace kognition-system --kube-version 1.30.3 -f $egressPath) -join "`n"
+    if ($LASTEXITCODE -ne 0) { throw 'Tool Gateway private egress Helm rendering failed.' }
+    Assert-True ($egressManifest.Contains('app: tool-sandbox')) 'The approved Tool target must reach the Tool Gateway NetworkPolicy'
+} finally {
+    Remove-Item $egressPath -ErrorAction SilentlyContinue
+}
+foreach ($incomplete in @(@{ podSelector = @{ app = 'x' }; ports = @(8080) }, @{ namespaceSelector = @{ a = 'b' }; ports = @(8080) }, @{ namespaceSelector = @{ a = 'b' }; podSelector = @{ app = 'x' } })) {
+    $rejected = $false
+    try { & $generator -ImageRegistry demotest.azurecr.io -ImageTag build-123 -ToolGatewayPrivateEgress @($incomplete) | Out-Null } catch { $rejected = $true }
+    Assert-True $rejected 'A private egress rule needs a namespace selector, a pod selector and ports'
+}
 Write-Output 'PASS: Kubernetes runtime base, single persistent database, existing credentials, versioned registry images, gateways, ingestion and no GPU/public ingress'

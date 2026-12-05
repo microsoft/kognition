@@ -1267,8 +1267,20 @@ function Assert-SampleControllerNamespaces {
     $managed = @($enrollment | ForEach-Object { $_.value -split ',' })
     $missing = @($RequiredNamespaces | Where-Object { $managed -cnotcontains $_ })
     if ($missing.Count -gt 0) {
-        throw "Controller does not manage sample namespaces: $($missing -join ', '). Create these namespaces and enroll them in k8sController.managedNamespaces before installing samples."
+        $guidance = if (($missing -ccontains 'default') -and -not (Get-AzureSampleProfile)) {
+            " The fresh installer refuses to enroll the 'default' namespace, so the unprofiled bundle cannot run on it; supply a governed sample profile (SAMPLE_PROFILE=<file>) whose namespaceMap maps 'default' to a dedicated namespace (see docs/sample-matrix.md)."
+        } else { '' }
+        throw "Controller does not manage sample namespaces: $($missing -join ', '). Create these namespaces and enroll them in k8sController.managedNamespaces before installing samples.$guidance"
     }
+}
+
+function Get-SampleControllerCapabilities {
+    $deploymentJSON = (& kubectl get deployment -n $Namespace -l 'app.kubernetes.io/component=k8s-controller' -o json | Out-String)
+    if ($LASTEXITCODE -ne 0) { throw 'Unable to inspect controller capabilities before sample installation.' }
+    $deployment = @(($deploymentJSON | ConvertFrom-Json).items | Where-Object {
+        $_.spec.template.metadata.labels.'app.kubernetes.io/instance' -ceq $Release
+    }) | Select-Object -First 1
+    Get-AzureSampleCapabilities -ControllerDeployment $deployment
 }
 
 function Target-SamplesInstall {
@@ -1372,6 +1384,8 @@ function Target-SamplesInstallCore {
             ForEach-Object { Get-AzureSampleNamespace -Namespace $_ }
 
         Assert-SampleControllerNamespaces -RequiredNamespaces $sampleNamespaces
+        $capabilities = Get-SampleControllerCapabilities
+        $skippedForCapability = @()
 
         foreach ($sampleNamespace in $sampleNamespaces) {
             & kubectl get namespace $sampleNamespace 2>$null | Out-Null
@@ -1464,6 +1478,12 @@ function Target-SamplesInstallCore {
                     Where-Object { $_.FullName -ne $mf -and $_.Name -notlike '*.template.yaml' } |
                     Sort-Object Name |
                     ForEach-Object {
+                        $skipReason = Get-AzureSampleCapabilitySkipReason -Path $_.FullName -Capabilities $capabilities
+                        if ($skipReason) {
+                            Write-Host "  skip $($dir.Name)/$($_.Name): $skipReason"
+                            $skippedForCapability += "$($dir.Name)/$($_.Name)"
+                            return
+                        }
                         Write-Host "  kubectl apply -f $($_.FullName)"
                         Read-AzureSampleManifest -Path $_.FullName | & kubectl apply -f -
                         if ($LASTEXITCODE -ne 0) {
@@ -1480,6 +1500,12 @@ function Target-SamplesInstallCore {
                     Where-Object { $_.Name -notlike '*.template.yaml' -and (Select-String -Path $_.FullName -Pattern '^\s*kind\s*:' -Quiet) } |
                     Sort-Object @{ Expression = { if ($profile -and $_.Name -eq 'tool-sandbox.yaml') { 0 } else { 1 } } }, Name)
                 foreach ($manifest in $manifests) {
+                    $skipReason = Get-AzureSampleCapabilitySkipReason -Path $manifest.FullName -Capabilities $capabilities
+                    if ($skipReason) {
+                        Write-Host "  skip $($dir.Name)/$($manifest.Name): $skipReason"
+                        $skippedForCapability += "$($dir.Name)/$($manifest.Name)"
+                        continue
+                    }
                     Write-Host "  kubectl apply -f $($manifest.FullName)"
                     Read-AzureSampleManifest -Path $manifest.FullName | & kubectl apply -f -
                     if ($LASTEXITCODE -ne 0) {
@@ -1576,6 +1602,9 @@ function Target-SamplesInstallCore {
         } while ([DateTime]::UtcNow -lt $deadline)
         if ($notReady.Count -gt 0) { throw "Sample bundle resources did not become ready within ${readinessTimeoutSeconds}s: $($notReady -join ', ')" }
         Write-Host 'Full compatible sample bundle is installed and has no terminal failed resources.' -ForegroundColor Green
+        if ($skippedForCapability.Count -gt 0) {
+            Write-Warning "Skipped samples that need capabilities this installation has not enabled: $($skippedForCapability -join ', ')."
+        }
     }
 }
 

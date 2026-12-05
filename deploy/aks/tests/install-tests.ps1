@@ -5,7 +5,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $installer = Join-Path $PSScriptRoot '../Install-RuntimeBase.ps1'
-$global:aksFreshTest = @{ Calls = 0; Fail = $false; ValuesPath = '' }
+$global:aksFreshTest = @{ Calls = 0; Fail = $false; ValuesPath = ''; Workloads = 'team-a'; Values = $null }
 
 function Assert-True([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }
@@ -19,7 +19,7 @@ function go {
     foreach ($pair in @(
         @('--namespace', 'demo-system'),
         @('--release', 'demo'),
-        @('--workload-namespaces', 'team-a'),
+        @('--workload-namespaces', $global:aksFreshTest.Workloads),
         @('--context', 'disposable-demo')
     )) {
         Assert-True ($arguments[[Array]::IndexOf($arguments, $pair[0]) + 1] -eq $pair[1]) "Wrong target option $($pair[0])"
@@ -27,8 +27,9 @@ function go {
     $path = $arguments[[Array]::IndexOf($arguments, '--values') + 1]
     $global:aksFreshTest.ValuesPath = $path
     $values = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+    $global:aksFreshTest.Values = $values
     Assert-True ($values.k8sController.image.digest -eq ('sha256:' + ('a' * 64))) 'Controller image must be digest pinned'
-    Assert-True ($values.k8sController.managedNamespaces[0] -eq 'team-a') 'Only the selected workload namespace is enrolled'
+    Assert-True (($values.k8sController.managedNamespaces -join ',') -eq $global:aksFreshTest.Workloads) 'Only the selected workload namespaces are enrolled'
     Assert-True ($values.runtimeAuth.create -and -not $values.runtimeAuth.existingSecret) 'The fresh renderer must create runtime credentials once'
     Assert-True (-not $values.postgres.auth.existingSecret) 'The fresh installer must prepare its new database credentials'
     Assert-True ($values.admissionGuard.stdioIsolationProfile -eq 'cilium') 'Cilium isolation must remain enabled'
@@ -60,6 +61,16 @@ try {
     $failed = $false
     try { & $installer @parameters } catch { $failed = $true }
     Assert-True ($failed -and $global:aksFreshTest.Calls -eq $before) 'Missing exclusive-write confirmation must fail before invoking tools'
+    $parameters.Exclusive = $true
+    $global:aksFreshTest.Fail = $false
+    $global:aksFreshTest.Workloads = 'team-a,team-b'
+    $parameters.WorkloadNamespace = @('team-a', 'team-b')
+    $parameters.EnableKnowledgePgvector = $true
+    $parameters.ToolGatewayPrivateEgress = @(@{ namespaceSelector = @{ 'kubernetes.io/metadata.name' = 'tools' }; podSelector = @{ app = 'sandbox' }; ports = @(8080) })
+    & $installer @parameters
+    $installed = $global:aksFreshTest.Values
+    Assert-True ($installed.kbPgvector.enabled -eq $true -and $installed.kbPgvector.auth.password -match '^[A-Za-z0-9]{32}$') 'Knowledge pgvector is enabled with a generated password'
+    Assert-True ($installed.toolGateway.privateEgress[0].podSelector.app -eq 'sandbox') 'Approved Tool targets reach the installed values'
     Write-Output 'PASS: AKS fresh installation delegates target selection, credentials and controller startup to the checked installer.'
 } finally {
     Remove-Variable aksFreshTest -Scope Global

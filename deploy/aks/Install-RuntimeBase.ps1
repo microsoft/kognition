@@ -8,13 +8,15 @@ param(
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Context,
     [Parameter(Mandatory)][string]$ChartPackage,
     [Parameter(Mandatory)][ValidatePattern('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')][string]$Namespace,
-    [Parameter(Mandatory)][ValidatePattern('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')][string]$WorkloadNamespace,
+    [Parameter(Mandatory)][ValidatePattern('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')][string[]]$WorkloadNamespace,
     [Parameter(Mandatory)][ValidatePattern('^[a-z0-9]+\.azurecr\.io$')][string]$ImageRegistry,
     [Parameter(Mandatory)][ValidatePattern('^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$')][string]$ImageTag,
     [Parameter(Mandatory)][ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$ControllerImageDigest,
     [ValidatePattern('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')][string]$Release = 'kognition',
     [string]$StateDirectory = '.local/kognition-install',
     [Nullable[guid]]$WorkflowBindingAdminGroupId = $null,
+    [hashtable[]]$ToolGatewayPrivateEgress = @(),
+    [switch]$EnableKnowledgePgvector,
     [switch]$CreateWorkflowBindingAdminGroup,
     [switch]$EnableWorkflowCollaboration,
     [switch]$Exclusive
@@ -30,6 +32,8 @@ if ($CreateWorkflowBindingAdminGroup) {
 $groupArguments = @{}
 if ($null -ne $WorkflowBindingAdminGroupId) { $groupArguments.WorkflowBindingAdminGroupId = $WorkflowBindingAdminGroupId }
 if ($EnableWorkflowCollaboration) { $groupArguments.EnableWorkflowCollaboration = $true }
+if ($EnableKnowledgePgvector) { $groupArguments.EnableKnowledgePgvector = $true }
+if ($ToolGatewayPrivateEgress.Count -gt 0) { $groupArguments.ToolGatewayPrivateEgress = $ToolGatewayPrivateEgress }
 $values = & (Join-Path $PSScriptRoot 'New-RuntimeValues.ps1') `
     -ImageRegistry $ImageRegistry -ImageTag $ImageTag -ReleaseFullname $Release -Namespace $Namespace `
     -WorkloadNamespace $WorkloadNamespace -ControllerImageDigest $ControllerImageDigest -GenerateCredentials @groupArguments

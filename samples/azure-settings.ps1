@@ -248,6 +248,10 @@ function ConvertTo-GovernedSampleDocuments {
 function Assert-AzureSampleBackendPrerequisites {
     param([string[]]$Namespaces, [object]$Profile = (Get-AzureSampleProfile))
     if (-not $Profile) { return }
+    & kubectl get crd pgvectorbackends.pgvector.knowledge.kognition.dev -o name 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw 'The PgvectorBackend CRD is not installed, so the governed knowledge backend cannot be applied. Install the knowledge provider chart first: helm upgrade --install kognition-knowledge deploy/helm/kognition-knowledge-pgvector --namespace <installation namespace> (see docs/knowledge-providers.md).'
+    }
     $backend = $Profile['knowledgeBackend']
     foreach ($ns in ($Namespaces | Select-Object -Unique)) {
         foreach ($reference in @(
@@ -264,6 +268,38 @@ function Assert-AzureSampleBackendPrerequisites {
             }
         }
     }
+}
+
+# Workflow samples the platform rejects at admission unless the operator enabled the capability at install time.
+$script:AzureSampleCapabilityManifests = @{
+    'workflows/collaboration.yaml' = @{ Capability = 'collaboration'; Enable = 'k8sController.workflowExecutor.collaboration.enabled=true' }
+    'workflows/external-agent.yaml' = @{ Capability = 'externalAgents'; Enable = 'k8sController.workflowExecutor.collaboration.externalAgents.enabled=true with an egressAllowList' }
+}
+
+function Get-AzureSampleCapabilities {
+    param([object]$ControllerDeployment)
+
+    $environment = @()
+    if ($ControllerDeployment) {
+        $environment = @($ControllerDeployment.spec.template.spec.containers | ForEach-Object {
+            if ($_.PSObject.Properties['env']) { $_.env }
+        } | Where-Object { $_ })
+    }
+    $enabled = { param([string]$Name) @($environment | Where-Object { $_.name -ceq $Name -and $_.value -ceq 'true' }).Count -gt 0 }
+    @{
+        collaboration  = [bool](& $enabled 'KOGNITION_WORKFLOW_COLLABORATION_ENABLED')
+        externalAgents = [bool](& $enabled 'KOGNITION_EXTERNAL_AGENTS_ENABLED')
+    }
+}
+
+# Returns why a sample manifest must be skipped on this installation, or $null when it can be applied.
+function Get-AzureSampleCapabilitySkipReason {
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][hashtable]$Capabilities)
+
+    $key = '{0}/{1}' -f (Split-Path (Split-Path $Path -Parent) -Leaf), (Split-Path $Path -Leaf)
+    $requirement = $script:AzureSampleCapabilityManifests[$key]
+    if (-not $requirement -or $Capabilities[$requirement.Capability]) { return $null }
+    "needs $($requirement.Capability), which this installation has not enabled (set $($requirement.Enable) and upgrade the release)"
 }
 
 $script:AzuriteAccountName = 'devstoreaccount1'

@@ -62,6 +62,26 @@ func TestRuntimeApprovalDecisionHandlerAuthenticatesAuthorizesAndDecides(t *test
 	}
 }
 
+func TestRuntimeApprovalDecisionHandlerAcceptsResourceVersionsWithTrailingZeros(t *testing.T) {
+	invocationID := "invocation-a"
+	name := runtimeapproval.CanonicalName("team-a", invocationID)
+	for _, version := range []int64{10, 7896560} {
+		tokenReviews := &recordingTokenReviewer{response: authenticatedTokenReview()}
+		accessReviews := &recordingSubjectAccessReviewer{response: &authorizationv1.SubjectAccessReview{Status: authorizationv1.SubjectAccessReviewStatus{Allowed: true}}}
+		decisions := &recordingRuntimeApprovalDecisionStore{result: api.RuntimeApproval{
+			ObjectMeta: api.ObjectMeta{Name: name, Namespace: "team-a", ResourceVersion: version + 1},
+			Spec:       api.RuntimeApprovalSpec{Workspace: "team-a", InvocationID: invocationID},
+			Status:     api.RuntimeApprovalStatus{DecisionState: api.RuntimeApprovalDecisionApproved},
+		}}
+		response := serveRuntimeApprovalDecision(t, NewRuntimeApprovalDecisionHandler(tokenReviews, accessReviews, decisions), "token-a", map[string]any{
+			"namespace": "team-a", "name": name, "invocationID": invocationID, "decision": "approve", "expectedResourceVersion": version,
+		})
+		if response.Code != http.StatusOK || decisions.decision.ExpectedResourceVersion != version {
+			t.Fatalf("expectedResourceVersion %d: status %d, recorded %d: %s", version, response.Code, decisions.decision.ExpectedResourceVersion, response.Body.String())
+		}
+	}
+}
+
 func TestRuntimeApprovalDecisionHandlerFailsClosedBeforeMutation(t *testing.T) {
 	invocationID := "invocation-a"
 	name := runtimeapproval.CanonicalName("team-a", invocationID)

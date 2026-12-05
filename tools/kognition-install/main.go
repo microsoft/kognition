@@ -265,6 +265,9 @@ func execute(mode, path, claimUID, helmUID, helmDigest string, stdout, stderr io
 	if err != nil {
 		return err
 	}
+	if err := ensureSupportedHelm(ctx, helmPath, runHelmVersion); err != nil {
+		return err
+	}
 	command := func(ctx context.Context, arguments ...string) ([]byte, error) {
 		cmd := exec.CommandContext(ctx, helmPath, arguments...)
 		cmd.Env = helmEnvironment(os.Environ(), snapshotPath, snapshotDigest)

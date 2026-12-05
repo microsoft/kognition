@@ -75,14 +75,7 @@ func (h *RuntimeApprovalDecisionHandler) ServeHTTP(response http.ResponseWriter,
 		http.Error(response, "invalid decision request", http.StatusBadRequest)
 		return
 	}
-	canonical, err := runtimeapproval.CanonicalizeJSON(raw)
-	if err != nil {
-		http.Error(response, "invalid decision request", http.StatusBadRequest)
-		return
-	}
-	decoder := json.NewDecoder(strings.NewReader(string(canonical)))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&input); err != nil || decoder.Decode(&struct{}{}) != io.EOF {
+	if err := runtimeapproval.DecodeStrictJSON(raw, &input); err != nil {
 		http.Error(response, "invalid decision request", http.StatusBadRequest)
 		return
 	}

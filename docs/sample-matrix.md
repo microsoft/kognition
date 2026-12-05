@@ -181,6 +181,21 @@ All shown fields are required.
   Fixture namespaces may share `kognition-providers`; workload namespaces must
   remain distinct. The `default` namespace is never implicitly enrolled.
   Additional explicit mappings are supported for namespace references.
+  `samples-full-install` without a profile needs `default` enrolled, and the
+  fresh installer refuses to enroll it, so a fresh installation can run the
+  full bundle only through this profile (it maps `default` to `kognition-work`).
+- Install the knowledge provider chart so the `PgvectorBackend` CRD exists.
+  The installer stops before writing anything, naming the chart, when it is
+  missing:
+
+  ```bash
+  helm upgrade --install kognition-knowledge deploy/helm/kognition-knowledge-pgvector --namespace kognition-system
+  ```
+
+  The default values install only the CRD. The pgvector-backed KnowledgeBases
+  also need the provider adapter (`adapter.enabled`, see
+  [Knowledge providers](knowledge-providers.md)); without it their Agents report
+  "knowledge provider ingestion is not configured" and the inline KBs still work.
 - Complete the reviewed governed platform upgrade, activation, Knowledge Gateway
   and Pgvector CPI adapter setup first. All bundled pgvector KBs currently
   consume `kognition-work`, so that is the required adapter namespace.
@@ -188,6 +203,22 @@ All shown fields are required.
   keys above. The installer checks key presence before writing sample resources.
   The operator must verify the scoped database roles, schema/table and TLS peer
   identity; key presence alone cannot prove these properties.
+  Kognition does not ship this database. `sample-db` holds the username and
+  password of a role on a TLS-enabled PostgreSQL with the `vector` extension at
+  `knowledgeBackend.host` (database `sample_knowledge`, table `sample_chunks`),
+  and `sample-ca` holds the CA that signed its server certificate under `ca.crt`.
+  Placeholder Secrets satisfy the key check and let the rest of the bundle
+  install, but the pgvector-backed KBs then cannot index.
+- Allow the Tool Gateway to reach the in-cluster Tool sandbox. Its NetworkPolicy
+  denies private addresses by default, so tool calls to the sandbox in
+  `kognition-providers` time out (`ToolTimeout`) until `toolGateway.privateEgress`
+  names it. The AKS installer takes `-ToolGatewayPrivateEgress` for this; see
+  [AKS setup](getting-started/aks.md#several-namespaces-knowledge-storage-and-in-cluster-tools).
+- The Workflow collaboration and external-agent samples
+  (`workflows/collaboration.yaml`, `workflows/external-agent.yaml`) are rejected
+  by admission unless the installation enabled those capabilities. The bundle
+  detects this from the controller, skips them with the setting that enables
+  them, and reports the skip instead of failing.
 - Configure complete Foundry chat/embedding settings and Azure credentials in
   ignored `.env`. The embedding deployment must implement the reviewed
   1536-dimensional space. Profile values never contain database passwords.

@@ -159,14 +159,7 @@ func decodeRuntimeApprovalInput(response http.ResponseWriter, request *http.Requ
 		writeError(response, http.StatusBadRequest, "invalid request")
 		return false
 	}
-	canonical, err := runtimeapproval.CanonicalizeJSON(raw)
-	if err != nil {
-		writeError(response, http.StatusBadRequest, "invalid request")
-		return false
-	}
-	decoder := json.NewDecoder(strings.NewReader(string(canonical)))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil || decoder.Decode(&struct{}{}) != io.EOF {
+	if err := runtimeapproval.DecodeStrictJSON(raw, target); err != nil {
 		writeError(response, http.StatusBadRequest, "invalid request")
 		return false
 	}

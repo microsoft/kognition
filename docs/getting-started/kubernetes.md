@@ -23,10 +23,13 @@ You need:
 - The Kognition images for the chart version, accessible to the cluster.
 - Dedicated installation and Agent namespaces. The installer can create missing
   namespaces, but refuses existing releases and workloads.
-- The Go version declared in [go.mod](../../go.mod), Helm 3 and kubectl.
+- The Go version declared in [go.mod](../../go.mod), Helm 3 and kubectl. The
+  installer refuses Helm 4 before it creates any state; use Helm 3 (CI uses v3.19.0).
 - Python 3.12 or newer for chart notice preparation when packaging from source.
 
 Build and publish images separately, or use your organization's published release.
+The [AKS guide](aks.md#build-and-publish-the-images-from-source) lists the images
+and the build and push commands; they apply to any registry.
 Pin the controller image by digest. Provider credentials are not required to
 install the platform.
 Do not enroll namespaces containing unrelated credentials.

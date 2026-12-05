@@ -352,6 +352,26 @@ func k8sListEvents(ctx context.Context, ns, kind, name string) ([]corev1.Event, 
 	return items, nil
 }
 
+// k8sEventItems lists a resource's cluster Events, newest first, in the
+// envelope shape the standalone API server returns for /events.
+func k8sEventItems(ctx context.Context, ns, kind, name string) ([]map[string]any, error) {
+	events, err := k8sListEvents(ctx, ns, kind, name)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]map[string]any, 0, len(events))
+	for _, event := range events {
+		items = append(items, map[string]any{
+			"reason":    event.Reason,
+			"type":      event.Type,
+			"message":   event.Message,
+			"timestamp": eventTime(event).Format(time.RFC3339),
+			"count":     event.Count,
+		})
+	}
+	return items, nil
+}
+
 // eventTime picks the most recent timestamp available on an Event.
 func eventTime(e corev1.Event) time.Time {
 	if !e.LastTimestamp.IsZero() {
