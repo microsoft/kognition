@@ -126,7 +126,7 @@ opt-out is accepted and logged; and the documentation states the position.
 | OD-6b | How does the CLI get a credential? | Exec credential plugin, after a prototype; no built-in login. | CLI work |
 | OD-6c | Does the username default change for existing installs? | No: opt-in through prefixes; new installs default to issuer-qualified. | Identity hardening |
 | OD-6d | Is refusing an unauthenticated non-loopback start acceptable as a default? | Yes, with an explicit opt-out. | Secure default |
-| OD-6e | Which claim is the username by default? | **Open, raised in implementation.** Today `email`, accepted when `email_verified` is absent. Recommendation: `sub` (Kubernetes' default and Microsoft's advice), as a major-version change with a migration note; until then the server warns and the guide recommends `sub` or `oid`. | Default identity |
+| OD-6e | Which claim is the username by default? | **Decided 2026-12-04:** `sub`, always qualified by issuer (`<issuer>#<sub>`), as a major-version change with a migration note and a way to accept the old and new usernames side by side for one release; `oid` is the recommendation for Microsoft Entra ID, whose `sub` is specific to the app registration; `email` is for display only. Until the major version, the default stays `email`, the server warns at every start, and the guide recommends `sub` or `oid`. It does not affect ADR-0035, which uses the cluster's own authentication. | Default identity |
 
 **Owner confirmation, 2026-12-02.** The owners accepted every proposed default above:
 standalone stays single team (OD-6a); the credential comes from an exec plugin, after a
@@ -137,7 +137,7 @@ unauthenticated non-loopback start is refused by default (OD-6d).
 
 Four points where the implementation refines or goes beyond the wording above. The
 owners are asked to confirm them on the pull request; the first three do not change a
-decision, and the fourth is a new open decision (OD-6e).
+decision, and the fourth was a new open decision (OD-6e, decided 2026-12-04, below).
 
 1. **Email verification follows Kubernetes, not the literal wording.** Decision 3 says
    to require `email_verified` to be true. Kubernetes refuses an email whose
@@ -177,8 +177,20 @@ decision, and the fourth is a new open decision (OD-6e).
    multi-tenant applications, but it is weaker than the guidance. This ADR does not
    change the default silently. It makes the risk visible (a warning at every start for
    an email or mutable-claim mapping), documents `sub` and `oid` as the recommended
-   claims with a table of which claims are safe, and asks the owners to decide the
-   default (OD-6e).
+   claims with a table of which claims are safe, and asked the owners to decide the
+   default (OD-6e). **The owners decided on 2026-12-04:** the default becomes `sub`,
+   qualified by issuer, in a later major version. The reasons: OpenID Connect Core
+   identifies a user by `iss` plus `sub`, which is never reassigned within an issuer, and
+   forbids using `email` or `preferred_username` as a unique identifier; Kubernetes
+   defaults to `sub`. One caveat is specific to Microsoft Entra ID: its `sub` is a
+   pairwise value for the user and the application, so it differs per app registration
+   and changes if the registration is deleted and recreated, which is why `oid` (with the
+   issuer, which carries the tenant, in single-tenant use) is the Entra recommendation and
+   the earlier wording "Microsoft's advice: `sub`" is refined. Email stays available as a
+   display field in audit and approvals. Because usernames are recorded on approvals,
+   quorum counts, control-plane bindings and audit, the change ships with a migration note
+   and a way to accept both the old and the new username for one release; the exact
+   mechanism is chosen when it is built.
 
 The unauthenticated-start refusal covers the API and the gRPC address. The chart fails
 to render, naming the fix, when authentication is off and
@@ -225,6 +237,10 @@ Tracked as US-0124 in [BACKLOG.md](../../BACKLOG.md):
 4. T-0482: the unauthenticated-start refusal and the chart check (decision 4).
 5. Per-person authorization (option B) is not scheduled: OD-6a chose the single-team
    position, so it needs a separate ADR if it is ever wanted.
+6. The default-claim change decided in OD-6e (`sub` qualified by issuer, `oid` for
+   Entra, email for display, a migration path accepting old and new usernames for one
+   release) is not scheduled: it ships in a major version, and needs its own task when
+   the owners pick the release.
 
 ## References
 
