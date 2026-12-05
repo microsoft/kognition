@@ -17,6 +17,8 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest"
 	"go.uber.org/zap/zaptest/observer"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/kognition-ai/kognition/api/v1alpha1"
 	"github.com/kognition-ai/kognition/internal/invocation"
@@ -142,15 +144,16 @@ func TestServerVerifiesCapabilityAndExecutesBoundTool(t *testing.T) {
 func TestServerDoesNotLogSensitiveInvocationErrors(t *testing.T) {
 	const secret = "synthetic-backend-credential-do-not-log"
 	failures := []struct {
-		name      string
-		err       error
-		code      string
-		wantTypes []string
+		name       string
+		err        error
+		code       string
+		wantCauses []string
 	}{
-		{name: "plain", err: errors.New("backend response: " + secret), code: "ToolInvocationDenied", wantTypes: []string{"*errors.errorString"}},
-		{name: "wrapped", err: fmt.Errorf("execute backend: %w", errors.New(secret)), code: "ToolInvocationDenied", wantTypes: []string{"*fmt.wrapError", "*errors.errorString"}},
-		{name: "joined", err: errors.Join(errors.New("backend response: "+secret), errors.New("another failure")), code: "ToolInvocationDenied", wantTypes: []string{"*errors.joinError", "*errors.errorString"}},
-		{name: "structured", err: &runtime.StructuredToolError{Code: "ToolTransportError", Message: secret}, code: "ToolTransportError", wantTypes: []string{"*runtime.StructuredToolError"}},
+		{name: "plain", err: errors.New("backend response: " + secret), code: "ToolInvocationDenied", wantCauses: []string{"unclassified"}},
+		{name: "wrapped", err: fmt.Errorf("execute backend: %w", errors.New(secret)), code: "ToolInvocationDenied", wantCauses: []string{"unclassified"}},
+		{name: "joined", err: errors.Join(errors.New("backend response: "+secret), errors.New("another failure")), code: "ToolInvocationDenied", wantCauses: []string{"unclassified"}},
+		{name: "structured", err: &runtime.StructuredToolError{Code: "ToolTransportError", Message: secret}, code: "ToolTransportError", wantCauses: []string{"structured-tool-error"}},
+		{name: "kubernetes admission denial", err: fmt.Errorf("gate3 resolve: %w", apierrors.NewForbidden(schema.GroupResource{Resource: "runtimeapprovals"}, "ra", errors.New(secret))), code: "ToolInvocationDenied", wantCauses: []string{"kubernetes-forbidden"}},
 	}
 	for _, test := range failures {
 		t.Run(test.name, func(t *testing.T) {
@@ -195,13 +198,13 @@ func TestServerDoesNotLogSensitiveInvocationErrors(t *testing.T) {
 				t.Fatal("raw error field was logged")
 			}
 			// The cause stays diagnosable without logging backend-controlled text.
-			types, _ := fields["error_types"].([]interface{})
-			if len(types) != len(test.wantTypes) {
-				t.Fatalf("error_types = %v, want %v", types, test.wantTypes)
+			causes, _ := fields["error_causes"].([]interface{})
+			if len(causes) != len(test.wantCauses) {
+				t.Fatalf("error_causes = %v, want %v", causes, test.wantCauses)
 			}
-			for index, want := range test.wantTypes {
-				if types[index] != want {
-					t.Fatalf("error_types = %v, want %v", types, test.wantTypes)
+			for index, want := range test.wantCauses {
+				if causes[index] != want {
+					t.Fatalf("error_causes = %v, want %v", causes, test.wantCauses)
 				}
 			}
 		})
