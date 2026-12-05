@@ -3,10 +3,10 @@
 - Status: Proposed. The owners decided OD-7a (2026-12-03) and confirmed OD-7b to OD-7n
   (2026-12-04). A security review (2026-12-04) found no critical issue and its findings
   are folded into this text, and OD-7o, which it added, was decided the same day. The
-  platform gate (decision 11) is now a support matrix: the AKS evidence is recorded, and
-  EKS and GKE are listed as unverified until a probe is run on them. The ADR is not
-  accepted until the kind end-to-end test passes; the per-platform
-  tests block T-0462 being done.
+  platform gate (decision 11) is a support matrix: a viability spike on AKS 1.35.9
+  (2026-12-04) showed the design works there, and EKS and GKE are listed as unverified
+  until a probe is run on them. Nothing now blocks acceptance except the owners' decision
+  to accept; the per-platform end-to-end tests block T-0462 being done.
 - Date: 2026-12-02. Revised 2026-12-03 and 2026-12-04 (see "Owner decisions and review
   history").
 - Scope: How a person with a least-privilege role invokes an Agent and decides a runtime
@@ -165,19 +165,34 @@ for a server that stores nothing.
    aggregator connection (the name of a certificate, not an identity header), so the
    operator can pin it in `aggregatorCommonNames` and turn the setting off; the guide
    says to do that. **The server also keeps checking, not only at start.** The library's
-   dynamic request-header authenticator is reported to keep the old CA and allowed names
-   in memory if the ConfigMap is deleted
-   ([kubernetes/kubernetes#140130](https://github.com/kubernetes/kubernetes/issues/140130)),
-   so the server watches the ConfigMap itself, reports not-ready and refuses requests if
-   it disappears or loses its request-header CA, and a test deletes it. What each target
-   platform publishes is recorded with its version and date (decision 11), not assumed. It never accepts a bearer token, a client certificate or a header from
+   dynamic request-header authenticator keeps the old CA and allowed names in memory if the
+   ConfigMap is deleted ([kubernetes/kubernetes#140130](https://github.com/kubernetes/kubernetes/issues/140130)).
+   This was **verified on `k8s.io/apiserver` v0.36.0**: after the ConfigMap was deleted
+   the authenticator still accepted a request signed by the old CA, with the old names.
+   Its controllers also ignore errors at start (`RunOnce` discards them and the informer
+   only starts in `Run`), so the library fails closed with an empty CA but never refuses
+   to start; the refusals above are the server's own and are not redundant. So the server
+   waits for the CA to load, polls the ConfigMap itself, reports not-ready and refuses
+   requests if it disappears or loses its request-header CA, and a test deletes it.
+   Verified on AKS by revoking the server's read access: within seconds the pod went
+   not-ready, requests were refused with `503`, and the `APIService` reported
+   `MissingEndpoints`; restoring the access recovered in about five seconds. What each
+   target platform publishes is recorded with its version and date (decision 11), not
+   assumed. It never accepts a bearer token, a client certificate or a header from
    a client in place of this, so there is exactly one way in. The caller's identity is
    the whole of what the aggregator forwards: username, UID, groups and extra, and all
    four are passed to every `SubjectAccessReview`, because RBAC and webhook authorizers
-   may decide on any of them. The UID header is forwarded only on platforms that publish
-   it, and **AKS 1.35.9 does not** (its ConfigMap has no `requestheader-uid-headers`
-   key), so the server never requires it and ownership there rests on the username;
-   decision 4 states what that means.
+   may decide on any of them. **The UID needs care.** The standard library reads the UID
+   only from the header name the ConfigMap publishes (`requestheader-uid-headers`). **AKS
+   1.35.9 forwards the UID in `X-Remote-Uid` (verified: a service account's real UID
+   arrived) but does not publish the key**, so a server that relies on the library alone
+   never sees it. The chart therefore has an explicit setting, `actionAPI.uidHeader`
+   (default empty), that names `X-Remote-Uid` for a platform whose end-to-end test has
+   shown both that it forwards the UID and that it removes a client-supplied
+   `X-Remote-Uid` (on AKS a forged `X-Remote-Uid` or `X-Remote-Extra-*` never reached the
+   server, and a forged `X-Remote-Group` was refused with `401` at the front door). The
+   server never requires a UID, and ownership falls back to the username when there is
+   none; decision 4 states what that means.
 
    **Probes and metrics use a separate listener.** With bearer, client-certificate and
    anonymous authentication all off, a kubelet probe or a metrics scrape cannot
@@ -186,9 +201,14 @@ for a server that stores nothing.
    and that the NetworkPolicy opens to the kubelet and to the monitoring namespace only,
    the pattern the hosted Studio chart uses. The authenticator is built from the
    library's delegating-authentication configuration directly, not from the options
-   wrapper that re-enables the other methods. T-0462 tests that, with every other
-   authenticator off, the `APIService` reaches `Available` and discovery works, because
-   the aggregator's own availability and discovery requests do not carry a user.
+   wrapper that re-enables the other methods. **Verified**: `DelegatingAuthenticatorConfig`
+   with no token-review client, no client-certificate CA and no anonymous setting is a
+   request-header-only authenticator (with nothing configured it returns an error, not an
+   open server), and a prototype built that way reached `Available` on AKS 1.35.9. The
+   aggregator's own availability, discovery and OpenAPI requests do carry a user there
+   (`system:kube-aggregator`, `system:aggregator`), so they authenticate and pass the
+   review. The delegated authorizer needs an explicit retry backoff: v0.36.0 refuses to
+   build without one.
 
 3. **Authorize every action by a `SubjectAccessReview` for the caller, with the same
    rules the CRD path enforces.** The server asks the kube-apiserver whether the caller
@@ -242,8 +262,9 @@ for a server that stores nothing.
    caller-chosen id, which is part of the visibility ADR-0031 accepted for that path.
 
    Because ownership is a string, the cluster's usernames must be unique across issuers
-   and must not be reassigned to another person. Where the aggregator forwards no UID
-   (AKS 1.35.9 does not), a deleted and recreated service account that reuses a name also
+   and must not be reassigned to another person. Where the server has no UID to compare
+   (the platform does not forward one, or `actionAPI.uidHeader` is not set, which is the
+   default on AKS 1.35.9), a deleted and recreated service account that reuses a name also
    reads its predecessor's results until retention removes them (decision 9), and the
    guide says to retire a service account's name rather than reuse it. The server cannot see the
    kube-apiserver's authentication configuration and so cannot check this;
@@ -433,10 +454,16 @@ for a server that stores nothing.
 
 11. **An unavailable `APIService` affects the whole cluster, so availability is a
     requirement and not an optimization.** The namespace controller lists every
-    namespaced API before it finishes deleting a namespace. While this server is
-    unavailable, namespace deletion stalls with `NamespaceDeletionDiscoveryFailure`
-    anywhere in the cluster, and API discovery (`kubectl api-resources`, and clients
-    that discover groups) reports errors for every user, not only Kognition's. The
+    namespaced API before it finishes deleting a namespace. **Measured on AKS 1.35.9**
+    with the prototype stopped: a namespace being deleted stayed `Terminating` with
+    `NamespaceDeletionDiscoveryFailure=True (DiscoveryFailed)` for as long as the server
+    was down, although its content was already gone, and finished 35 seconds after the
+    server returned. The group stayed listed in `/apis` while a direct request to it
+    returned `503`, so clients that read per-group discovery see an error; but
+    `kubectl api-resources` (kubectl 1.35.0, which uses aggregated discovery) printed no
+    error and listing namespaces and pods was unaffected. So the effect is narrower than
+    "every user sees errors": it is namespace deletion cluster-wide plus any client that
+    needs that group's discovery. The
     mitigations are these.
     - The group exposes `create` and `get` only (decision 1), and it stores nothing
       (decision 4), so the server never has content to remove. This does not avoid the
@@ -462,18 +489,28 @@ for a server that stores nothing.
     outcome in this design (works, works with a stated setting, or refuses), so the gate
     records evidence per platform with its Kubernetes version and date, and the product
     checks it on every install.
-    - *Evidence so far.* Read-only probe of AKS 1.35.9 (Free tier, Azure CNI with Cilium),
-      2026-12-04, with cluster-admin credentials, using server-side dry-run so nothing was
-      persisted:
+    - *Evidence so far.* Two runs on AKS 1.35.9 (Free tier, Azure CNI with Cilium),
+      2026-12-04, with cluster-admin credentials. The first was read-only, using
+      server-side dry-run; the second deployed a throwaway prototype (not part of the
+      repository, since removed) built on `k8s.io/apiserver` v0.36.0 with request-header
+      authentication only, and everything it created was deleted afterwards:
 
       | Item | AKS 1.35.9 |
       | --- | --- |
-      | Customer `APIService` | The `metrics.k8s.io` `APIService` is Available; a dry-run of `v1alpha1.actions.kognition.dev` was admitted |
+      | Customer `APIService` | **Works.** The prototype's `APIService` reached `Available` (`Passed`); `metrics-server` is also an `APIService` there |
+      | Proxy certificate common name | **`kube-aggregator`** (observed by the prototype) |
       | `requestheader-allowed-names` | Empty (`[]`): any name signed by the request-header CA is accepted |
       | Request-header CA vs client CA | Different certificates |
-      | `extension-apiserver-authentication-reader` and `system:auth-delegator` | `metrics-server` holds both; dry-runs of the `kube-system` RoleBinding and the ClusterRoleBinding were admitted |
-      | UID header (`requestheader-uid-headers`) | Not published |
-      | Not verified | AKS Automatic and Azure Policy; the proxy certificate's name; an installer limited by ordinary RBAC (the probe used administrator credentials) |
+      | `extension-apiserver-authentication-reader` and `system:auth-delegator` | `metrics-server` holds both; the prototype ran with both bindings created, and dry-runs of the `kube-system` RoleBinding and the ClusterRoleBinding were admitted |
+      | UID | **Forwarded in `X-Remote-Uid`** (a service account's real UID, and an impersonated one) **but `requestheader-uid-headers` is not published**, so the library ignores it |
+      | Identity forwarding | Username, groups and extra (including `authentication.kubernetes.io/credential-id`) arrived; the kube-apiserver also applied RBAC to the aggregated resource first |
+      | Forged headers | A client-supplied `X-Remote-Uid` or `X-Remote-Extra-*` never reached the server; a forged `X-Remote-Group` was refused with `401` at the kube-apiserver |
+      | Direct access to the server | `401` for: no certificate with forged `X-Remote-User`/`X-Remote-Group`; the pod's own service-account bearer token; a client certificate from another CA with forged headers |
+      | Start-up refusal and opt-out | Refused with an empty published list; started with `acceptAnyAggregatorName`; pinning `kube-aggregator` worked; pinning a wrong name made the `APIService` `False/FailedDiscoveryCheck` (`401`) and requests `503` |
+      | Fail closed on ConfigMap loss | Revoking read access: not-ready, `503` and `MissingEndpoints` within seconds, recovered in about five seconds |
+      | Outage | Namespace deletion stalled (decision 11 above); other calls unaffected |
+      | AKS Deployment Safeguards (warn mode on this cluster) | Warned about missing resource limits, an image outside `*.azurecr.io`, and a `ServiceAccount` in the `default` namespace; the chart sets limits and its own namespace |
+      | Not verified | AKS Automatic; enforce-mode policy; an installer limited by ordinary RBAC; the server on a node pool other than the one used; two replicas |
 
       EKS and GKE are **unverified**: no probe has been run on either, and neither platform
       documents the values. `metrics-server` is served as an `APIService` on all three, and
@@ -481,11 +518,13 @@ for a server that stores nothing.
       likely but is not evidence. They are listed as "expected to work, unverified" until
       someone with an account runs the preflight and the test below and the output is added
       with its version and date.
-    - *Blocks acceptance.* AKS evidence for the items above (recorded) and the end-to-end
-      test on a cluster built with the `--requestheader-*` flags, such as kind (T-0462).
-      It does not wait for EKS or GKE, because the design refuses rather than runs unsafe
-      where a platform differs (decision 2), and the support matrix says which platforms
-      are verified.
+    - *Blocks acceptance.* A viability spike on a platform with the `--requestheader-*`
+      flags, to show that the library design works before anything is built. **It is done
+      on AKS 1.35.9 (the evidence above), so nothing in this part still blocks
+      acceptance.** The earlier wording required "the end-to-end test of the server", which
+      could not exist before acceptance, because the server is T-0462. It does not wait for
+      EKS or GKE, because the design refuses rather than runs unsafe where a platform
+      differs (decision 2), and the support matrix says which platforms are verified.
     - *A preflight, read-only.* A command in `kognitionctl`, or a chart pre-install check
       (T-0462 chooses), reports the ConfigMap and request-header CA presence, the allowed
       names, whether the request-header CA equals the client CA (by comparing the
@@ -672,7 +711,11 @@ principal and a ServiceAccount-token principal alike:
   installer's rights, changes nothing, and its output for each verified platform is in
   the guide with the version and date;
 - with every other authenticator disabled, the `APIService` reaches `Available`, discovery
-  works, and the probe and metrics port answers the kubelet and nothing else;
+  works, and the probe and metrics port answers the kubelet and nothing else (shown by
+  the AKS prototype for the first part);
+- with `actionAPI.uidHeader` set on a platform that forwards a UID, the UID is recorded
+  and compared, and a client-supplied `X-Remote-Uid` never reaches the server; with it
+  unset, ownership falls back to the username;
 
 *Ownership and isolation*
 - no holder other than the server's account can set or change the owner annotation on an
@@ -850,11 +893,20 @@ into the part that blocks acceptance and the part that blocks T-0462.
 
 **2026-12-04: platform gate evidence.** A read-only probe of AKS 1.35.9 (server-side
 dry-run, nothing persisted) showed an empty `requestheader-allowed-names`, a request-header
-CA separate from the client CA, no UID header, and `metrics-server` holding the reader and
+CA separate from the client CA, and `metrics-server` holding the reader and
 auth-delegator bindings, with dry-runs of the chart's three cluster objects admitted.
-Decision 2 was refined for the empty list (OD-7c), decision 4 states what a missing UID
-means for ownership, and decision 11 became a support matrix: AKS recorded, EKS and GKE
-unverified, a read-only preflight, and a kind end-to-end test that blocks acceptance.
+A second run deployed a throwaway prototype on `k8s.io/apiserver` v0.36.0 with
+request-header authentication only, and removed it afterwards. It showed that the design
+works on a managed cluster, and it corrected the ADR in four places: the proxy
+certificate's name is `kube-aggregator`; **AKS does forward the UID** in `X-Remote-Uid`
+though it does not publish the key (an earlier version of this ADR said it forwards none),
+so decision 2 gained `actionAPI.uidHeader`; the effect of an outage is narrower than the
+ADR had said (namespace deletion stalls and per-group discovery returns an error, but
+`kubectl api-resources` was unaffected); and the library never refuses to start and keeps
+trusting a deleted ConfigMap, which a unit test on v0.36.0 confirmed, so the server's own
+refusals and ConfigMap re-check are required. Decision 11 is a support matrix, and the
+acceptance condition "the end-to-end test of the server", which could not exist before
+acceptance, was replaced by this spike.
 
 ## Consequences
 
