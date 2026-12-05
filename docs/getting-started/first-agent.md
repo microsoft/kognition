@@ -22,6 +22,41 @@ charges and send the message to the configured provider.
 The example namespace is `team-a`. Use a namespace that the operator has actually
 prepared and, in Kubernetes mode, enrolled.
 
+### If the namespace has no model yet (Kubernetes with Microsoft Foundry)
+
+An operator creates the model once per namespace. On Kubernetes with a Foundry
+deployment the sequence is:
+
+1. Put `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET` in the
+   repository-root `.env` (it is not committed), then generate and apply the
+   `foundry-creds` SecretRef in the namespace with
+   `.\make.ps1 foundry-creds AGENT_NAMESPACE=team-a`
+   (`make foundry-creds AGENT_NAMESPACE=team-a` on Linux/macOS). Prefer workload
+   identity where your provider supports it; this is the client-secret path.
+2. Create the cluster-scoped ModelClass once:
+
+   ```yaml
+   apiVersion: kognition.dev/v1alpha1
+   kind: ModelClass
+   metadata:
+     name: foundry
+   spec:
+     provisioner: foundry
+     latencyClass: low
+     costTier: standard
+     contextWindow: 128000
+     modalities: [text]
+   ```
+
+3. Create the `ModelInvocationProfile` and the `Model` that names your endpoint,
+   deployment and `credentialRef: foundry-creds`, pinning the profile with
+   `invocation-profile-digest`. Copy the two manifests from
+   [Model invocation profiles](../model-invocation-profiles.md#declare-intent-and-bind-a-deployment).
+4. Wait for the Model to report `Ready`:
+   `kubectl -n team-a get model`.
+
+Then use that Model's name in the manifest below.
+
 ## 1. Create an Agent and grant
 
 Save this as `first-agent.yaml`, substituting the approved namespace and model:

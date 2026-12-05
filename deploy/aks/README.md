@@ -64,10 +64,21 @@ Add `-CreateWorkflowBindingAdminGroup` (or `-WorkflowBindingAdminGroupId <guid>`
 to enable Workflow execution with a Microsoft Entra group as binding administrator.
 See [Workflow binding administrators](../../docs/getting-started/aks.md#workflow-binding-administrators).
 
+Other options:
+
+- `-WorkloadNamespace` accepts several dedicated namespaces.
+- `-EnableKnowledgePgvector` deploys the in-cluster pgvector database with a
+  generated random password (the chart's published default is never used).
+- `-ToolGatewayPrivateEgress` lists approved in-cluster Tool targets as rules with
+  `namespaceSelector`, `podSelector` and `ports`.
+
+See [Several namespaces, knowledge storage and in-cluster Tools](../../docs/getting-started/aks.md#several-namespaces-knowledge-storage-and-in-cluster-tools).
+
 ## Image preparation and providers
 
-- Build application images with the repository Dockerfiles or use a published
-  release matching the chart.
+- Build and publish the application images with the
+  [documented procedure](../../docs/getting-started/aks.md#build-and-publish-the-images-from-source)
+  or use a published release matching the chart.
 - Use [Sync-ThirdPartyImages.ps1](Sync-ThirdPartyImages.ps1) to populate required
   digest-pinned mirrors from an authorized publication runner.
 - Configure model endpoints, provider identity and grants separately after the

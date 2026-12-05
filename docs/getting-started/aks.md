@@ -11,7 +11,10 @@ Microsoft Entra authentication and Azure Container Registry (ACR).
 
 ## Prerequisites
 
-- Azure CLI, kubelogin, kubectl, Helm 3 and the repository's Go toolchain.
+- Azure CLI, kubelogin, kubectl, Helm 3 and the repository's Go toolchain. Use
+  Helm 3 (CI uses v3.19.0): the installer refuses Helm 4 because its
+  `--post-renderer` handling differs.
+- Docker (or another OCI image builder) when you build the images from source.
 - Python 3.12 or newer when packaging the chart from source.
 - Permission to retrieve cluster credentials and perform the Kubernetes
   installation operations.
@@ -89,6 +92,77 @@ Configure registry connectivity and pull permissions through the cluster's norma
 platform process. Do not change registry network access as an installation shortcut.
 For a private mirror, the [image synchronization helper](../../deploy/aks/Sync-ThirdPartyImages.ps1)
 copies the declared third-party image digests from an authorized publication runner.
+
+### Build and publish the images from source
+
+The [release workflow](../../.github/workflows/release.yml) publishes the images to
+GHCR when a `v*.*.*` tag is pushed. When no release exists, or you run a source
+build, build the images and push them to your registry. `make docker` and
+`make docker-k8s` are local-development builds tagged `latest`, which the AKS
+profile rejects; use the commands below instead.
+
+The AKS profile pulls twelve images built from the root `Dockerfile` (one image
+per target, named `kognition-<target>`) and two Python images:
+
+| Image | Build |
+| ----- | ----- |
+| `kognition-migrate`, `kognition-k8s-controller`, `kognition-memory-service`, `kognition-memory-policy-gateway`, `kognition-tool-gateway`, `kognition-model-gateway`, `kognition-agent-communication-gateway`, `kognition-intent-gateway`, `kognition-knowledge-gateway`, `kognition-knowledge-azuresearch`, `kognition-knowledge-pgvector`, `kognition-workload-identity-proxy` | `docker build --target <target> .` |
+| `kognition-agent-runtime` | `docker build -f runtime/agent/Dockerfile .` |
+| `kognition-kb-ingester` | `docker build -f runtime/ingester/Dockerfile .` |
+
+```powershell
+$Registry = '<registry>.azurecr.io'
+$ImageTag = "build-$(git rev-parse --short HEAD)"   # not latest, dev or main
+az acr login --name $Registry.Split('.')[0]
+
+$targets = 'migrate', 'k8s-controller', 'memory-service', 'memory-policy-gateway',
+    'tool-gateway', 'model-gateway', 'agent-communication-gateway', 'intent-gateway',
+    'knowledge-gateway', 'knowledge-azuresearch', 'knowledge-pgvector',
+    'workload-identity-proxy'
+foreach ($target in $targets) {
+    docker build --target $target -t "$Registry/kognition-${target}:$ImageTag" .
+    docker push "$Registry/kognition-${target}:$ImageTag"
+}
+docker build -f runtime/agent/Dockerfile -t "$Registry/kognition-agent-runtime:$ImageTag" .
+docker push "$Registry/kognition-agent-runtime:$ImageTag"
+docker build -f runtime/ingester/Dockerfile -t "$Registry/kognition-kb-ingester:$ImageTag" .
+docker push "$Registry/kognition-kb-ingester:$ImageTag"
+
+# The installer pins the controller by digest.
+$ControllerDigest = (docker inspect --format '{{index .RepoDigests 0}}' `
+    "$Registry/kognition-k8s-controller:$ImageTag").Split('@')[1]
+```
+
+**Bash (Linux/macOS):**
+
+```bash
+registry='<registry>.azurecr.io'
+image_tag="build-$(git rev-parse --short HEAD)"   # not latest, dev or main
+az acr login --name "${registry%%.*}"
+
+for target in migrate k8s-controller memory-service memory-policy-gateway \
+    tool-gateway model-gateway agent-communication-gateway intent-gateway \
+    knowledge-gateway knowledge-azuresearch knowledge-pgvector workload-identity-proxy; do
+  docker build --target "$target" -t "$registry/kognition-$target:$image_tag" .
+  docker push "$registry/kognition-$target:$image_tag"
+done
+docker build -f runtime/agent/Dockerfile -t "$registry/kognition-agent-runtime:$image_tag" .
+docker push "$registry/kognition-agent-runtime:$image_tag"
+docker build -f runtime/ingester/Dockerfile -t "$registry/kognition-kb-ingester:$image_tag" .
+docker push "$registry/kognition-kb-ingester:$image_tag"
+
+controller_digest="$(docker inspect --format '{{index .RepoDigests 0}}' \
+    "$registry/kognition-k8s-controller:$image_tag" | cut -d@ -f2)"
+```
+
+- Build locally and push from an address your registry allows. `az acr build`
+  (ACR Tasks) is rejected with a 403 by a registry whose network rules deny by
+  default; do not open the registry to make it work.
+- The Python images install from `https://pypi.org/simple`. When that is not
+  reachable from the build host, pass an HTTPS package mirror with
+  `--build-arg PIP_INDEX_URL=https://<mirror>/simple`; other schemes are refused.
+- If `docker build` stalls before running any step, the local engine is wedged.
+  Restart the Docker or Rancher Desktop VM and rebuild; rerunning does not help.
 
 ## 3. Prepare the chart and runtime profile
 
@@ -180,6 +254,38 @@ passes the group's object ID to the chart as the only binding administrator.
 - Omit both options to install without Workflow execution.
 - Add `-EnableWorkflowCollaboration` to also enable Workflow collaboration steps
   (see [Workflow collaboration](../workflow-collaboration.md)). It requires a binding administrator group.
+
+### Several namespaces, knowledge storage and in-cluster Tools
+
+These options extend the installer for the [sample matrix](../sample-matrix.md)
+and for Agents that use in-cluster Tools or pgvector-backed KnowledgeBases:
+
+- `-WorkloadNamespace team-a,team-b` enrolls several dedicated workload
+  namespaces. `default` and `kube-*` namespaces are refused. For the governed
+  [sample profile](../sample-matrix.md#governed-installer-profile), enroll the
+  seven namespaces its `namespaceMap` maps the workload namespaces to.
+- `-EnableKnowledgePgvector` deploys the in-cluster pgvector database that
+  KnowledgeBase ingestion writes to. The chart's published default password
+  (`kognition_kb`) is never used: the installer generates a random 32-character
+  password and keeps it in the private installation values under the state
+  directory, so keep that directory private. Without the switch no knowledge
+  database is created.
+- `-ToolGatewayPrivateEgress` lists the in-cluster Tool targets the Tool Gateway
+  may reach. By default its NetworkPolicy denies private addresses (public HTTPS
+  is allowed separately), so a call to an in-cluster Tool fails with `ToolTimeout`.
+  Each rule needs a namespace selector, a pod selector and ports. Pass the
+  hashtable list from a PowerShell session:
+
+  ```powershell
+  -ToolGatewayPrivateEgress @(@{
+      namespaceSelector = @{ 'kubernetes.io/metadata.name' = 'kognition-providers' }
+      podSelector = @{ app = 'tool-sandbox' }
+      ports = @(8080)
+  })
+  ```
+
+  See [Security](../security.md) for the matching `toolGateway.privateEgress`
+  chart value.
 
 ## 4. Verify and configure an agent
 
