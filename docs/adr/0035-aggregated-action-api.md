@@ -148,14 +148,22 @@ for a server that stores nothing.
      default API server: the aggregation layer is off, and a server that carried on
      would have nothing to authenticate against;
    - the allowed-name list is empty and neither of the two settings below applies;
-   - the request-header CA is the same certificate as the cluster's client CA and no
-     common name is configured. Then the name check is the only control, because anyone
-     who can obtain a client certificate from that CA (for example through a
-     certificate signing request) can choose the allowed name. This case has no opt-out.
+   - the request-header CA is the same certificate as the cluster's client CA. This case
+     has no opt-out, and a configured common name does not lift it: the name check would
+     be the only control, and anyone who can obtain a client certificate from that CA (for
+     example through a certificate signing request) can ask for the aggregator's name, so
+     a pinned name is no more protection than the published list. The server also cannot
+     verify an operator's statement about the CA's signing policy. On such a platform the
+     action API is not installed and clients stay on the CRD path (ADR-0031). `kubeadm`
+     by default and AKS 1.35.9 (verified, decision 11) use separate CAs.
    It ignores identity headers on any connection that did not present a verified
    certificate. The operator may configure the expected common names (the chart value
-   `actionAPI.aggregatorCommonNames`, for example `front-proxy-client`); when set, the
-   server requires the certificate's name to be in both lists. **An empty list is the
+   `actionAPI.aggregatorCommonNames`, for example `front-proxy-client`). The rule is
+   exact: the certificate's name must be in `aggregatorCommonNames` when that is set, and
+   must also be in the published list when the published list is not empty. An empty
+   published list restricts nothing, which is the library's own rule (any name signed by
+   the request-header CA), so on AKS `aggregatorCommonNames` is the only name check once
+   the name is pinned. **An empty list is the
    real default on AKS** (verified on AKS 1.35.9, decision 11), and an operator cannot
    read the managed proxy certificate to learn its name. So there is a second, explicit
    setting, `actionAPI.acceptAnyAggregatorName`, which is allowed only when the
@@ -245,7 +253,8 @@ for a server that stores nothing.
 
    **Conversation ids are scoped to the owner (OD-7m).** The id the caller supplies never
    reaches the runtime. The server derives the effective id as a SHA-256 over a fixed
-   label, the namespace, the Agent, the owner's username and the caller's id, each encoded
+   label, the namespace, the Agent, the owner's username, the owner's UID (an empty string
+   when the aggregator supplied none) and the caller's id, each encoded
    with a length prefix (the repository's `writeLengthDelimited` in
    `internal/runtimeapproval/binding.go` is the precedent). Without that framing, a
    concatenation is ambiguous: the owner `...:ab` with id `c` and the owner `...:a` with id
@@ -256,7 +265,16 @@ for a server that stores nothing.
    reserved prefix (`own1:`), and admission refuses a client-set `conversation_id` with
    that prefix from every account except the action server's. Two owners who send the
    same id get different conversations, and no caller can produce another owner's
-   effective id. The response echoes the caller's own id. This closes gap 3 of the context for invocations
+   effective id. The response echoes the caller's own id. **An omitted or empty id means
+    no history.** The runtime keeps no history for an empty `conversation_id`
+    (`runtime/agent/main.py` returns an empty history and stores nothing), so the server
+    sends an empty effective id and does not derive one: hashing an empty id would give
+    every such call by the same owner on the same Agent one shared key and replay their
+    earlier prompts into each new call. The UID is part of the derivation for the same
+    reason ownership compares it (above): a deleted and recreated service account that
+    reuses a name has a new UID and so derives a different id, and cannot recover its
+    predecessor's conversation through the model. Where no UID is available the derivation
+    is only as strong as ownership is, and the limit stated below applies to both. This closes gap 3 of the context for invocations
    made through the action API. It does not change what Agent memory (`MemoryClaim`)
    shares by design, and an instance created directly through the CRD path keeps the
    caller-chosen id, which is part of the visibility ADR-0031 accepted for that path.
@@ -265,7 +283,8 @@ for a server that stores nothing.
    and must not be reassigned to another person. Where the server has no UID to compare
    (the platform does not forward one, or `actionAPI.uidHeader` is not set, which is the
    default on AKS 1.35.9), a deleted and recreated service account that reuses a name also
-   reads its predecessor's results until retention removes them (decision 9), and the
+   reads its predecessor's results until retention removes them (decision 9) and derives
+   its predecessor's conversation ids while the runtime still holds them, and the
    guide says to retire a service account's name rather than reuse it. The server cannot see the
    kube-apiserver's authentication configuration and so cannot check this;
    identity-provider integration is the operator's responsibility (ADR-0031), and the
@@ -386,11 +405,17 @@ for a server that stores nothing.
    chat create an `AgentInstance` and poll it with `get agentinstances`, which
    `kognition-chat` is about to lose. So:
    - The CLI and Studio move to the action API in the same change that removes the rights.
-     A client chooses its path by discovering the `APIService`: when the group is not
-     installed it uses the CRD path, with the namespace-wide visibility ADR-0031 accepted;
-     when the group is installed but unavailable it fails, and never falls back
-     (decision 6). The two cases are told apart by the `APIService`'s existence, not by
-     whether a call succeeded. They always send a `clientToken` (decision 12).
+     A client chooses its path from root discovery, `GET /apis`, which every authenticated
+     user may call, so the client needs no right on `apiservices` (which the namespaced chat
+     permission does not include): when the group is not listed it uses the CRD path, with
+     the namespace-wide visibility ADR-0031 accepted; when the group is listed but a request
+     to its version returns `503` it fails, and never falls back (decision 6). The two cases
+     are told apart by the group's presence in discovery, not by whether a call succeeded.
+     **Verified on AKS 1.35.9 (2026-12-05)** with a throwaway `APIService` whose Service did
+     not exist, called as a service account with no rights: `get apiservice` was `403`, but
+     `/apis` still listed the group, `/apis/{group}` returned it, `/apis/{group}/v1alpha1`
+     returned `503`, and a group that was never registered returned `404`. They always send
+     a `clientToken` (decision 12).
    - **Automation.** Before this ADR, `kognition-chat` was the only shipped role that could
      create an instance, and the ADR said the CRD path stayed the route for automation.
      Both cannot hold once chat loses `create`. The chart therefore ships an opt-in role
@@ -437,8 +462,11 @@ for a server that stores nothing.
    limit needs a count the server does not hold, since it has `create` and `get` only
    and runs more than one replica. It is enforced from the cluster: the server labels
    each instance it creates with a hash of the owner (a username is not a valid label
-   value), counts a caller's running instances with `list` on `agentinstances` selected by
-   that label, and admits a create only below the limit. That adds `list`, and nothing
+   value), counts a caller's non-terminal instances with `list` on `agentinstances` selected by
+   that label (an instance whose phase is unset or `Pending` counts, because it is queued
+   and waiting for its identity or model access, and `Running` counts; only `Ready` and
+   `Failed` do not, so sequential creates cannot exceed the limit before earlier ones start),
+   and admits a create only below the limit. That adds `list`, and nothing
    else, to its namespaced Role (decision 13). The check races between replicas by a
    small margin, so the limit is a cost bound and not an exact quota; the namespace
    quota is the hard cap. A result is
@@ -584,11 +612,20 @@ for a server that stores nothing.
       approval's canonical name and invocation id, the decision (`approve` or `reject`)
       for a decision, and a required, positive `expectedResourceVersion`, so a person
       decides the exact version they reviewed. A stale version is `409`. So is an approval
-      that is **already decided**: the store returns the existing approval without an
-      error when the state is no longer pending, which a handler would report as `200`
-      with the first decider's outcome, telling a second person that their decision
-      succeeded. The server compares the decision state and decider of the result with the
-      request, and answers `409` with a neutral body whenever they differ.
+      that is **already decided**, unless the repeat is the same person's retry. The store
+      returns a non-pending approval without an error and before it checks
+      `expectedResourceVersion`, so today a second person is told, with `200`, that their
+      decision succeeded, and a stale version is not refused once the approval is decided.
+      A handler cannot repair that by comparing the result with the request afterwards: it
+      cannot tell a stale repeat from the original decider's from a new decision, and a
+      check outside the write is not atomic. The shared decision function therefore
+      enforces the preconditions itself, in the one write: it requires the approval to be
+      pending and the version to match, and it returns whether this call applied the
+      decision. Applied is `200`. Not applied is `200` only when the recorded decider and
+      outcome equal the request's (an idempotent retry of a lost response); every other
+      case is `409` with a neutral body. The webhook's existing decision endpoint uses the
+      same function, so both channels give the same answer (T-0462 changes the store's
+      signature and its tests).
     - **Errors.** `400` invalid, `403` the review denied it, `404` absent or not yours,
       `409` conflict (stale version, replay with a different spec, already decided), `429`
       with `Retry-After` over a limit, `503` a dependency is unavailable. Authentication
@@ -689,8 +726,11 @@ principal and a ServiceAccount-token principal alike:
   either channel; where the approval was raised by an agent for an invocation and its
   policy sets `requireIndependentApprover`, it cannot be made by that invocation's owner
   (OD-7o), and every decision records `selfApproved`; a
-  decision with a stale `expectedResourceVersion` is refused with `409`; and a second
-  person deciding an already-decided approval differently gets `409`, not `200`;
+  decision with a stale `expectedResourceVersion` is refused with `409`, including one sent
+  after the approval was decided; a second person deciding an already-decided approval,
+  with the same or a different outcome, gets `409`, not `200`; the same person repeating
+  their own decision after a lost response gets `200` and the original result, with the
+  decision applied once; and two concurrent decisions apply exactly one;
 - a request with `dryRun` set is refused on every kind and commits nothing;
 - a reconciliation and a delegated decision each leave an audit record naming the person;
   today reconciliation has none;
@@ -702,8 +742,10 @@ principal and a ServiceAccount-token principal alike:
   valid-looking identity headers;
 - the server refuses to start with an empty allowed-name list unless a common name is
   configured or `acceptAnyAggregatorName` is set; refuses to start when the request-header
-  CA equals the client CA and no common name is configured, even with
-  `acceptAnyAggregatorName`; logs the verified common name once when it is used; and
+  CA equals the client CA, with or without a configured common name and with or without
+  `acceptAnyAggregatorName`; with a configured name and a non-empty published list it
+  accepts only a name in both, and with an empty published list only the configured name;
+  logs the verified common name once when it is used; and
   reports not-ready and refuses to serve when the request-header CA is absent from the
   ConfigMap, or when the ConfigMap is deleted while running, tested on an API server
   started without the `--requestheader-*` flags and again with them;
@@ -724,6 +766,9 @@ principal and a ServiceAccount-token principal alike:
 - two owners who send the same `conversationID` do not see each other's history, and an
   owner who sends another owner's effective id still gets their own; owners whose
   username and id strings concatenate to the same text still get different effective ids;
+  a service account deleted and recreated with the same name and a different UID cannot
+  recover its predecessor's history; a call with no `conversationID` carries an empty
+  effective id and sees no earlier prompts, including the same owner's;
   and an account that sets a client-side `conversation_id` with the reserved prefix is
   refused by admission;
 - a repeated create with the same `clientToken` returns the same invocation, a repeat with
@@ -784,10 +829,10 @@ compromised action server.
 | --- | --- | --- |
 | A client forges `X-Remote-User` to act as someone else (spoofing) | The server reads identity headers only from a connection with a verified aggregator certificate, and every other authentication method is disabled (decision 2) | None for a client without the aggregator's key |
 | A workload in the cluster calls the Service directly | Same: no verified certificate, no identity. A NetworkPolicy narrows who can connect, but the kube-apiserver's address is not stable on managed clusters, so the certificate is the control (decision 13) | Reachability alone gives nothing |
-| The empty allowed-name setting accepts any common name, the CA is absent, or the request-header CA is also the client CA | The server refuses to start with an absent CA, with an empty list unless a name is configured or the explicit setting is used, and with equal CAs unless a name is configured; it re-checks the ConfigMap while running (decision 2) | An operator who accepts any name on a platform whose request-header CA is separate (AKS) relies on that CA signing only the control plane's proxy certificate; the guide says to pin the logged name |
+| The empty allowed-name setting accepts any common name, the CA is absent, or the request-header CA is also the client CA | The server refuses to start with an absent CA, with an empty list unless a name is configured or the explicit setting is used, and with equal CAs always (a pinned name does not help, decision 2); it re-checks the ConfigMap while running (decision 2) | An operator who accepts any name on a platform whose request-header CA is separate (AKS) relies on that CA signing only the control plane's proxy certificate; the guide says to pin the logged name |
 | **The aggregator uses one client certificate for every extension server** (a holder of its key can present any identity to us and to every other extension server) | Authorization is still a `SubjectAccessReview` for the claimed user, so a forged caller can do only what that user could already do; the key is the kube-apiserver's own and has the same standing as the kube-apiserver. Other extension servers receive forwarded headers, not the key | Accepted and stated: an attacker with that key can act as any user toward every extension server. This is a property of the Kubernetes aggregation layer, not of this design. If a platform's request-header CA is also its client CA, the risk widens (decision 11) |
 | One holder reads another's result (information disclosure) | Ownership by exact username (and UID when recorded), checked on every read (decision 4); `kognition-chat` has no `get` on instances | Platform roles that read instances by design (`run-viewer`, `auditor`, `kognition-operator`, administrators, `kognition-invoker`) and the platform gateways' own accounts still can |
-| One holder reads another's conversation through the model's memory | The caller's conversation id never reaches the runtime; the effective id is derived from the owner with length-prefixed framing and a reserved prefix admission protects (decision 4) | An instance created through the CRD path keeps the caller-chosen id; Agent memory (`MemoryClaim`) is shared by the Agent's design |
+| One holder reads another's conversation through the model's memory | The caller's conversation id never reaches the runtime; the effective id is derived from the owner (username and UID) with length-prefixed framing and a reserved prefix admission protects, and an empty id stays empty so history stays off (decision 4) | An instance created through the CRD path keeps the caller-chosen id; Agent memory (`MemoryClaim`) is shared by the Agent's design |
 | Names reveal that someone else's invocation exists (enumeration) | Names are unguessable or owner-derived, and a non-owner's read is the same `404` as a missing name (decision 12) | None identified |
 | A retry after a timeout starts a second, paid invocation | An owner-scoped `clientToken` makes create idempotent; the clients always send one (decision 12) | A caller who omits the token can duplicate their own invocation |
 | Two issuers present the same username and share results | The guide requires a username prefix and a non-reused claim; the server cannot see the cluster's authentication configuration, so it cannot check | If the operator does not set them, those two people are the same person to us. This is the operator's integration responsibility |
@@ -908,8 +953,27 @@ refusals and ConfigMap re-check are required. Decision 11 is a support matrix, a
 acceptance condition "the end-to-end test of the server", which could not exist before
 acceptance, was replaced by this spike.
 
-## Consequences
+**2026-12-05: review of the pull request.** Seven findings from the pull-request review
+were checked against the text, the code they cite and, for the fifth, the AKS cluster;
+all seven were valid and are folded in. (1) A pinned common name does not make a shared
+client CA safe: the ADR refused that case only without a pin, although a pin is equally
+easy to request from the same CA. Decision 2 now refuses equal CAs always. (2) The
+conversation id ignored the UID, so a recreated service account derived its predecessor's
+id; the UID is now part of the derivation. (3) An empty `conversationID` hashed to one
+shared key; an empty id now stays empty, so the runtime keeps no history. (4) "In both
+lists" rejected every name on AKS, whose published list is empty; decision 2 now states
+the rule exactly (the library's own rule is that an empty list allows any name). (5) The
+client chose its path by reading the `APIService`, which least-privilege clients cannot do;
+it now reads root discovery, verified on AKS 1.35.9 to need no rights and to tell an
+absent group (`404` for the group) from an unavailable one (`503` on its version).
+(6) The in-flight count missed queued instances; it now counts every non-terminal phase,
+including unset and `Pending`. (7) A handler cannot tell a new decision from an existing
+one or enforce the version precondition, because the store returns a decided approval
+before checking the version; the shared decision function now enforces both in the one
+write and reports whether it applied the decision, which also corrects the existing
+endpoint.
 
+## Consequences
 - A person can chat and approve with the least privilege, with the same outcome for
   certificates and tokens, and without reading anyone else's result or conversation.
 - The platform gains an always-on, security-sensitive component: an `APIService`, a
