@@ -8,6 +8,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	kubernetesfake "k8s.io/client-go/kubernetes/fake"
 )
 
 func TestRunDelete_StandaloneDeletesNamedResource(t *testing.T) {
@@ -90,6 +95,30 @@ func TestRunEvents_RendersEnvelopeAsTable(t *testing.T) {
 		if !strings.Contains(output, want) {
 			t.Errorf("output missing %q:\n%s", want, output)
 		}
+	}
+}
+
+func TestRunEvents_KubernetesModeReadsClusterEventsNewestFirst(t *testing.T) {
+	previousMode, previousCoreClient, previousNamespace := k8sMode, k8sCoreClient, namespace
+	k8sMode, namespace = true, "team-a"
+	t.Cleanup(func() { k8sMode, k8sCoreClient, namespace = previousMode, previousCoreClient, previousNamespace })
+	older := metav1.NewTime(time.Date(2026, time.March, 12, 10, 0, 0, 0, time.UTC))
+	newer := metav1.NewTime(older.Add(time.Minute))
+	k8sCoreClient = kubernetesfake.NewSimpleClientset(
+		&corev1.Event{ObjectMeta: metav1.ObjectMeta{Name: "older", Namespace: "team-a"}, InvolvedObject: corev1.ObjectReference{Kind: "Agent", Name: "planner"}, Reason: "Scheduled", Type: corev1.EventTypeNormal, Message: "scheduled", LastTimestamp: older},
+		&corev1.Event{ObjectMeta: metav1.ObjectMeta{Name: "newer", Namespace: "team-a"}, InvolvedObject: corev1.ObjectReference{Kind: "Agent", Name: "planner"}, Reason: "Failed", Type: corev1.EventTypeWarning, Message: "model unavailable", LastTimestamp: newer},
+	)
+
+	output := captureStdout(t, func() error {
+		return runEvents(nil, []string{"agent", "planner"})
+	})
+	failed, scheduled := strings.Index(output, "model unavailable"), strings.Index(output, "scheduled")
+	if failed < 0 || scheduled < 0 || failed > scheduled || !strings.Contains(output, newer.Format(time.RFC3339)) {
+		t.Fatalf("events not rendered newest first from the cluster:\n%s", output)
+	}
+
+	if err := runEvents(nil, []string{"notakind", "planner"}); err == nil || !strings.Contains(err.Error(), "notakind") {
+		t.Fatalf("unknown resource kind error = %v", err)
 	}
 }
 

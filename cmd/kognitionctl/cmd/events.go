@@ -4,6 +4,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -28,12 +29,25 @@ func runEvents(_ *cobra.Command, args []string) error {
 	resource := args[0]
 	name := args[1]
 
-	url := fmt.Sprintf("%s/events", apiURLName(namespace, resource, name))
-	body, err := doGet(url)
-	if err != nil {
-		return err
+	var body []byte
+	if k8sMode {
+		kind := kindFor(resource)
+		if kind == "" {
+			return fmt.Errorf("unknown resource kind %q", resource)
+		}
+		items, err := k8sEventItems(context.Background(), namespace, kind, name)
+		if err != nil {
+			return err
+		}
+		if body, err = json.Marshal(map[string]any{"items": items}); err != nil {
+			return err
+		}
+	} else {
+		var err error
+		if body, err = doGet(fmt.Sprintf("%s/events", apiURLName(namespace, resource, name))); err != nil {
+			return err
+		}
 	}
-
 	if outputFormat == "json" || outputFormat == "yaml" {
 		return printOutput(body)
 	}
