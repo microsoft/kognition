@@ -101,24 +101,33 @@ build, build the images and push them to your registry. `make docker` and
 `make docker-k8s` are local-development builds tagged `latest`, which the AKS
 profile rejects; use the commands below instead.
 
-The AKS profile pulls twelve images built from the root `Dockerfile` (one image
-per target, named `kognition-<target>`) and two Python images:
+The default AKS profile needs nine images: seven built from the root `Dockerfile`
+(one image per target, named `kognition-<target>`) and two Python images:
 
 | Image | Build |
 | ----- | ----- |
-| `kognition-migrate`, `kognition-k8s-controller`, `kognition-memory-service`, `kognition-memory-policy-gateway`, `kognition-tool-gateway`, `kognition-model-gateway`, `kognition-agent-communication-gateway`, `kognition-intent-gateway`, `kognition-knowledge-gateway`, `kognition-knowledge-azuresearch`, `kognition-knowledge-pgvector`, `kognition-workload-identity-proxy` | `docker build --target <target> .` |
+| `kognition-k8s-controller`, `kognition-memory-service`, `kognition-memory-policy-gateway`, `kognition-tool-gateway`, `kognition-model-gateway`, `kognition-agent-communication-gateway`, `kognition-intent-gateway` | `docker build --target <target> .` |
 | `kognition-agent-runtime` | `docker build -f runtime/agent/Dockerfile .` |
 | `kognition-kb-ingester` | `docker build -f runtime/ingester/Dockerfile .` |
+
+Build the optional images below only when you enable the feature that uses them,
+with the same `docker build --target <target> .` command. The default profile does
+not render any of them.
+
+| Optional image (target) | Used by |
+| ----- | ----- |
+| `kognition-knowledge-gateway` (`knowledge-gateway`) | `knowledgeGateway.enabled=true`, which is off by default |
+| `kognition-knowledge-pgvector` (`knowledge-pgvector`) | the provider adapter in the [knowledge provider chart](../knowledge-providers.md) (`adapter.enabled`) |
+| `kognition-knowledge-azuresearch` (`knowledge-azuresearch`) | the Azure AI Search provider chart |
+| `kognition-workload-identity-proxy` (`workload-identity-proxy`) | a sidecar colocated with an operator-managed worker ([runtime binding profiles](../runtime-binding-profiles.md)) |
 
 ```powershell
 $Registry = '<registry>.azurecr.io'
 $ImageTag = "build-$(git rev-parse --short HEAD)"   # not latest, dev or main
 az acr login --name $Registry.Split('.')[0]
 
-$targets = 'migrate', 'k8s-controller', 'memory-service', 'memory-policy-gateway',
-    'tool-gateway', 'model-gateway', 'agent-communication-gateway', 'intent-gateway',
-    'knowledge-gateway', 'knowledge-azuresearch', 'knowledge-pgvector',
-    'workload-identity-proxy'
+$targets = 'k8s-controller', 'memory-service', 'memory-policy-gateway',
+    'tool-gateway', 'model-gateway', 'agent-communication-gateway', 'intent-gateway'
 foreach ($target in $targets) {
     docker build --target $target -t "$Registry/kognition-${target}:$ImageTag" .
     docker push "$Registry/kognition-${target}:$ImageTag"
@@ -140,9 +149,8 @@ registry='<registry>.azurecr.io'
 image_tag="build-$(git rev-parse --short HEAD)"   # not latest, dev or main
 az acr login --name "${registry%%.*}"
 
-for target in migrate k8s-controller memory-service memory-policy-gateway \
-    tool-gateway model-gateway agent-communication-gateway intent-gateway \
-    knowledge-gateway knowledge-azuresearch knowledge-pgvector workload-identity-proxy; do
+for target in k8s-controller memory-service memory-policy-gateway \
+    tool-gateway model-gateway agent-communication-gateway intent-gateway; do
   docker build --target "$target" -t "$registry/kognition-$target:$image_tag" .
   docker push "$registry/kognition-$target:$image_tag"
 done

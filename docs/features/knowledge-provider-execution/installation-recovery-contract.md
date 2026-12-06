@@ -402,7 +402,11 @@ Do not acknowledge these conditions until operational evidence supports them.
 ./bin/kognition-install recover --plan ./reviewed/install.json --writers-frozen --executors-stopped --requests-settled --claim-uid EXACT_REVIEWED_UID
 ```
 
-Use the original plan and printed claim UID. The claim pins target and exact plan
+Use the original plan and printed claim UID. For an installation made by the fresh
+installer (`kognition-install fresh`, or `Install-RuntimeBase.ps1` and `bootstrap.ps1`,
+which call it) the plan is `install.json` inside the `--state-dir` you gave it, for
+example `.local/kognition-install/install.json`; pass that path as `--plan`. The claim
+pins target and exact plan
 bytes in protected administrator storage. Before admission begins, recovery can
 finish only exact durable stop/delete intents. Once admission begins it verifies
 drain without replaying legacy cleanup. No recovery restores old grants or replicas.
