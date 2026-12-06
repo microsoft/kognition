@@ -196,18 +196,16 @@ controller is still running, so its finalizers can complete. For example, the
 cluster-scoped `ModelClass` carries the controller's `kognition.dev/model-class-protection`
 finalizer, and a CRD cannot be removed while such an object remains.
 
-1. Delete the Kognition resources: first in every workload namespace, then the
-   cluster-scoped ones (the classes). If a delete times out, read the resource's
-   events and fix the cause; do not patch finalizers.
+1. Delete the Kognition resources in every namespace, then the cluster-scoped ones
+   (the classes). Use `--all-namespaces`: samples can create namespaces outside the
+   enrolled list. If a delete times out, read the resource's events and fix the cause;
+   do not patch finalizers (see "What can block the removal" below).
 
    ```powershell
-   $WorkloadNamespaces = 'team-a'   # every namespace given to --workload-namespaces
    $groups = 'kognition.dev', 'pgvector.knowledge.kognition.dev'
    foreach ($group in $groups) {
        foreach ($kind in (kubectl api-resources --api-group=$group --namespaced=true -o name)) {
-           foreach ($namespace in $WorkloadNamespaces) {
-               kubectl delete $kind --all -n $namespace --wait=true --timeout=300s
-           }
+           kubectl delete $kind --all --all-namespaces --wait=true --timeout=300s
        }
    }
    foreach ($group in $groups) {
@@ -218,12 +216,9 @@ finalizer, and a CRD cannot be removed while such an object remains.
    ```
 
    ```bash
-   workload_namespaces='team-a'   # every namespace given to --workload-namespaces
    for group in kognition.dev pgvector.knowledge.kognition.dev; do
      for kind in $(kubectl api-resources --api-group="$group" --namespaced=true -o name); do
-       for namespace in $workload_namespaces; do
-         kubectl delete "$kind" --all -n "$namespace" --wait=true --timeout=300s
-       done
+       kubectl delete "$kind" --all --all-namespaces --wait=true --timeout=300s
      done
    done
    for group in kognition.dev pgvector.knowledge.kognition.dev; do
@@ -232,6 +227,10 @@ finalizer, and a CRD cannot be removed while such an object remains.
      done
    done
    ```
+
+   `AgentIdentity` deletes are refused ("automatic AgentIdentity deletion is reserved
+   for the controller"). That is expected: the controller removes them with their
+   Agents, so ignore those errors and check that none remain afterwards.
 
 2. Uninstall the Helm releases, sample and provider releases before the platform
    (list them with `helm list -A`):
@@ -245,7 +244,8 @@ finalizer, and a CRD cannot be removed while such an object remains.
    Helm removes the chart's cluster-scoped roles, webhook configurations and
    admission policies with the release.
 
-3. Delete the namespaces: every workload namespace, the installation namespace
+3. Delete the namespaces: every workload namespace, any other namespace the samples
+   created, the installation namespace
    (`kognition-system` by default) and the installation-authority namespace
    (`kognition-installation-authority` by default). Wait until they are gone:
 
@@ -269,3 +269,28 @@ finalizer, and a CRD cannot be removed while such an object remains.
 
 Platform dependencies such as cert-manager are not part of Kognition and are not
 removed.
+
+### What can block the removal
+
+Two kinds of object are held by the controller on purpose. A delete on them times
+out, and they keep their namespace and the CRDs from finishing deletion. Do not
+patch their finalizers as part of a normal removal.
+
+- **Runtime-approval retention records.** Once an Agent has invoked a Tool, the
+  controller keeps a `RuntimeApprovalTombstone` as a replay fence until its
+  `spec.retentionDeadline`. The chart default is `runtimeApprovalTombstoneRetention: 2160h`
+  (90 days). The matching `RuntimeApprovalQuotaTicket` is released only after its
+  tombstone is gone, so it waits for the same deadline. Until then the namespace and
+  the CRDs stay in `Terminating`. Either wait for the deadline, or leave the CRDs and
+  the namespace in place. Releasing these finalizers by hand discards a replay
+  fence, so it is an owner decision, reasonable only on a disposable cluster whose
+  binding keys the uninstall destroys anyway.
+- **Provider-backed KnowledgeBases that never bound a backend.** The controller releases
+  a KnowledgeBase whose class uses a `backendRef` only when `status.backendBinding`
+  records a deletion-safe reclaim policy. A KnowledgeBase that never indexed (for
+  example because the provider adapter was never installed) has no binding, so it stays
+  with `ProviderCleanupRequired: knowledge backend binding has no deletion-safe reclaim policy`.
+  Check `kubectl get knowledgebase <name> -o jsonpath='{.status.backendBinding}'`: when
+  it is empty and nothing was ever indexed into the external store, there is no data to
+  protect. Install the provider adapter so it can bind, or have the store's owner decide
+  to release the finalizer.
