@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/kognition-ai/kognition/api/v1alpha1"
+	"github.com/kognition-ai/kognition/internal/actionrules"
 )
 
 func instanceObject(t *testing.T, agent string) json.RawMessage {
@@ -97,6 +98,44 @@ func TestAgentInstanceAuthorizerFailsClosed(t *testing.T) {
 		if response.Allowed {
 			t.Errorf("%s: must fail closed", name)
 		}
+	}
+}
+
+// The aggregated action server applies actionrules.CheckInvoke to the same person and
+// Agent that this hook sees. The hook must give the same verdict and the same reason for
+// every case, so a person never gets a different answer on the two paths.
+func TestAgentInstanceAuthorizerMatchesTheSharedInvokeRule(t *testing.T) {
+	invokePayroll := attrs("agents", "invoke", "payroll")
+	for name, tc := range map[string]struct {
+		user, agent string
+		reviewer    func() *recordingAccessReviewer
+		nilReviewer bool
+	}{
+		"allowed":        {user: "alice", agent: "payroll", reviewer: func() *recordingAccessReviewer { return allowOnly(invokePayroll) }},
+		"not allowed":    {user: "mallory", agent: "payroll", reviewer: func() *recordingAccessReviewer { return allowOnly() }},
+		"other agent":    {user: "alice", agent: "analyst", reviewer: func() *recordingAccessReviewer { return allowOnly(invokePayroll) }},
+		"anonymous":      {user: "system:anonymous", agent: "payroll", reviewer: func() *recordingAccessReviewer { return allowOnly(invokePayroll) }},
+		"empty user":     {user: "", agent: "payroll", reviewer: func() *recordingAccessReviewer { return allowOnly(invokePayroll) }},
+		"no agent":       {user: "alice", agent: "", reviewer: func() *recordingAccessReviewer { return allowOnly(invokePayroll) }},
+		"reviewer error": {user: "alice", agent: "payroll", reviewer: func() *recordingAccessReviewer { return &recordingAccessReviewer{err: errors.New("boom")} }},
+		"nil reviewer":   {user: "alice", agent: "payroll", nilReviewer: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var hookReviewer AccessReviewer
+			var rulesReviewer actionrules.Reviewer
+			if !tc.nilReviewer {
+				hookReviewer = tc.reviewer()
+				rulesReviewer = admissionReviewer{tc.reviewer()}
+			}
+			response := NewAgentInstanceAuthorizer(hookReviewer).Validate(context.Background(), instanceRequest(t, OperationCreate, tc.user, tc.agent, ""))
+			refusal := actionrules.CheckInvoke(context.Background(), rulesReviewer, actionrules.Caller{Username: tc.user, UID: "u-2", Groups: []string{"chatters"}}, "team-a", tc.agent)
+			if response.Allowed != (refusal == nil) {
+				t.Fatalf("hook allowed=%v, shared rule refusal=%v", response.Allowed, refusal)
+			}
+			if refusal != nil && response.Reason != refusal.Message {
+				t.Fatalf("hook reason %q differs from the shared rule's %q", response.Reason, refusal.Message)
+			}
+		})
 	}
 }
 

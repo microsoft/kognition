@@ -16,12 +16,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	api "github.com/kognition-ai/kognition/api/v1alpha1"
+	"github.com/kognition-ai/kognition/internal/actionrules"
 	"github.com/kognition-ai/kognition/internal/runtimeapproval"
 	"github.com/kognition-ai/kognition/internal/store"
 )
 
 const (
-	KubernetesTokenReviewIssuer = "kubernetes.io/tokenreview"
+	KubernetesTokenReviewIssuer = actionrules.TokenReviewIssuer
 	RuntimeApprovalDecisionPath = "/runtimeapprovals/decision"
 )
 
@@ -38,10 +39,8 @@ type runtimeApprovalDecisionStore interface {
 }
 
 type RuntimeApprovalDecisionHandler struct {
-	tokenReviews      tokenReviewer
-	accessReviews     subjectAccessReviewer
-	store             runtimeApprovalDecisionStore
-	forbiddenSubjects map[string]struct{}
+	tokenReviews tokenReviewer
+	decider      *actionrules.ApprovalDecider
 }
 
 type runtimeApprovalDecisionRequest struct {
@@ -52,14 +51,32 @@ type runtimeApprovalDecisionRequest struct {
 	ExpectedResourceVersion int64  `json:"expectedResourceVersion"`
 }
 
+// NewRuntimeApprovalDecisionHandler serves the bearer-token decision endpoint. It
+// authenticates the token and then calls the shared decision function (actionrules), the
+// same one the aggregated action server reaches, so both channels apply identical rules.
 func NewRuntimeApprovalDecisionHandler(tokenReviews tokenReviewer, accessReviews subjectAccessReviewer, decisionStore runtimeApprovalDecisionStore, forbiddenSubjects ...string) *RuntimeApprovalDecisionHandler {
-	forbidden := make(map[string]struct{}, len(forbiddenSubjects))
-	for _, subject := range forbiddenSubjects {
-		if subject = strings.TrimSpace(subject); subject != "" {
-			forbidden[subject] = struct{}{}
-		}
+	return &RuntimeApprovalDecisionHandler{
+		tokenReviews: tokenReviews,
+		decider:      actionrules.NewApprovalDecider(decisionReviewer{accessReviews}, decisionStore, forbiddenSubjects...),
 	}
-	return &RuntimeApprovalDecisionHandler{tokenReviews: tokenReviews, accessReviews: accessReviews, store: decisionStore, forbiddenSubjects: forbidden}
+}
+
+// decisionReviewer asks the cluster whether a caller holds a verb on a RuntimeApproval's
+// decision subresource. An error, an evaluation error or an empty answer is "unavailable",
+// and a denial is a denial, as the endpoint has always treated them.
+type decisionReviewer struct{ reviews subjectAccessReviewer }
+
+func (r decisionReviewer) Allowed(ctx context.Context, caller actionrules.Caller, access actionrules.Access) (bool, error) {
+	review, err := r.reviews.Create(ctx, &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
+		User: caller.Username, UID: caller.UID, Groups: caller.Groups, Extra: authorizationExtraFromCaller(caller.Extra),
+		ResourceAttributes: &authorizationv1.ResourceAttributes{
+			Namespace: access.Namespace, Verb: access.Verb, Group: access.Group, Resource: access.Resource, Subresource: access.Subresource, Name: access.Name,
+		},
+	}}, metav1.CreateOptions{})
+	if err != nil || review == nil || review.Status.EvaluationError != "" {
+		return false, errors.New("SubjectAccessReview could not be evaluated")
+	}
+	return review.Status.Allowed && !review.Status.Denied, nil
 }
 
 func (h *RuntimeApprovalDecisionHandler) ServeHTTP(response http.ResponseWriter, request *http.Request) {
@@ -79,16 +96,12 @@ func (h *RuntimeApprovalDecisionHandler) ServeHTTP(response http.ResponseWriter,
 		http.Error(response, "invalid decision request", http.StatusBadRequest)
 		return
 	}
-	if input.Namespace == "" || input.Name == "" || input.InvocationID == "" || input.ExpectedResourceVersion <= 0 || input.Name != runtimeapproval.CanonicalName(input.Namespace, input.InvocationID) {
-		http.Error(response, "invalid RuntimeApproval target", http.StatusBadRequest)
-		return
+	decisionRequest := actionrules.ApprovalRequest{
+		Namespace: input.Namespace, Name: input.Name, InvocationID: input.InvocationID, Decision: input.Decision, ExpectedResourceVersion: input.ExpectedResourceVersion,
 	}
-
-	decision, verb := api.RuntimeApprovalDecisionRejected, input.Decision
-	if input.Decision == "approve" {
-		decision = api.RuntimeApprovalDecisionApproved
-	} else if input.Decision != "reject" {
-		http.Error(response, "decision must be approve or reject", http.StatusBadRequest)
+	// A malformed request is refused before the credential is even looked at.
+	if _, refusal := decisionRequest.Validate(); refusal != nil {
+		http.Error(response, refusal.Message, refusal.HTTPStatus())
 		return
 	}
 
@@ -108,40 +121,10 @@ func (h *RuntimeApprovalDecisionHandler) ServeHTTP(response http.ResponseWriter,
 	}
 
 	user := tokenReview.Status.User
-	if _, forbidden := h.forbiddenSubjects[user.Username]; forbidden {
-		http.Error(response, "forbidden", http.StatusForbidden)
-		return
-	}
-	accessReview, err := h.accessReviews.Create(request.Context(), &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
-		User: user.Username, UID: user.UID, Groups: user.Groups, Extra: authorizationExtra(user.Extra),
-		ResourceAttributes: &authorizationv1.ResourceAttributes{
-			Namespace: input.Namespace, Verb: verb, Group: "kognition.dev", Resource: "runtimeapprovals", Subresource: "decision", Name: input.Name,
-		},
-	}}, metav1.CreateOptions{})
-	if err != nil || accessReview == nil || accessReview.Status.EvaluationError != "" {
-		http.Error(response, "authorization unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	if !accessReview.Status.Allowed || accessReview.Status.Denied {
-		http.Error(response, "forbidden", http.StatusForbidden)
-		return
-	}
-
-	approval, err := h.store.DecideRuntimeApproval(request.Context(), input.Namespace, input.InvocationID, store.RuntimeApprovalDecision{
-		Decision: decision, ExpectedResourceVersion: input.ExpectedResourceVersion,
-		Issuer: KubernetesTokenReviewIssuer, Subject: user.Username,
-	})
-	if err != nil {
-		switch {
-		case errors.Is(err, store.ErrSelfApproval):
-			http.Error(response, "forbidden", http.StatusForbidden)
-		case errors.Is(err, store.ErrNotFound):
-			http.Error(response, "RuntimeApproval not found", http.StatusNotFound)
-		case errors.Is(err, store.ErrConflict):
-			http.Error(response, "RuntimeApproval conflict", http.StatusConflict)
-		default:
-			http.Error(response, "decision failed", http.StatusInternalServerError)
-		}
+	caller := actionrules.Caller{Username: user.Username, UID: user.UID, Groups: user.Groups, Extra: callerExtra(user.Extra)}
+	approval, refusal := h.decider.Decide(request.Context(), caller, decisionRequest)
+	if refusal != nil {
+		http.Error(response, refusal.Message, refusal.HTTPStatus())
 		return
 	}
 	response.Header().Set("Content-Type", "application/json")
@@ -162,6 +145,22 @@ func authorizationExtra(extra map[string]authenticationv1.ExtraValue) map[string
 	converted := make(map[string]authorizationv1.ExtraValue, len(extra))
 	for key, values := range extra {
 		converted[key] = authorizationv1.ExtraValue(values)
+	}
+	return converted
+}
+
+func callerExtra(extra map[string]authenticationv1.ExtraValue) map[string][]string {
+	converted := make(map[string][]string, len(extra))
+	for key, values := range extra {
+		converted[key] = append([]string(nil), values...)
+	}
+	return converted
+}
+
+func authorizationExtraFromCaller(extra map[string][]string) map[string]authorizationv1.ExtraValue {
+	converted := make(map[string]authorizationv1.ExtraValue, len(extra))
+	for key, values := range extra {
+		converted[key] = authorizationv1.ExtraValue(append([]string(nil), values...))
 	}
 	return converted
 }

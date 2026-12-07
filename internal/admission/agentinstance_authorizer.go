@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/kognition-ai/kognition/api/v1alpha1"
+	"github.com/kognition-ai/kognition/internal/actionrules"
 )
 
 // AgentInstanceAuthorizer authorizes the person who starts a conversation with an
@@ -74,23 +75,22 @@ func (a *AgentInstanceAuthorizer) Validate(ctx context.Context, req *Request) *R
 	if previous != nil && reflect.DeepEqual(previous.Spec, instance.Spec) {
 		return &Response{Allowed: true}
 	}
-	if req.UserInfo.Username == "" || req.UserInfo.Username == "system:anonymous" {
-		return solutionDenied("starting a conversation with an Agent requires an authenticated user")
+	// The rule itself lives in actionrules, where the aggregated action server applies it too.
+	var reviewer actionrules.Reviewer
+	if a.reviewer != nil {
+		reviewer = admissionReviewer{a.reviewer}
 	}
-	agent := strings.TrimSpace(instance.Spec.AgentRef.Name)
-	if agent == "" {
-		return solutionDenied("spec.agentRef must name the Agent to talk to")
-	}
-	if a.reviewer == nil {
-		return solutionDenied("agent invocation authorization is unavailable")
-	}
-	attributes := AccessAttributes{Namespace: req.Namespace, Group: kognitionAPIGroup, Resource: "agents", Verb: "invoke", Name: agent}
-	allowed, err := a.reviewer.Allowed(ctx, req.UserInfo, attributes)
-	if err != nil {
-		return solutionDenied("agent invocation authorization is unavailable")
-	}
-	if !allowed {
-		return solutionDenied("%s may not invoke agents %s, so it may not start a conversation with it", req.UserInfo.Username, agent)
+	caller := actionrules.Caller{Username: req.UserInfo.Username, UID: req.UserInfo.UID, Groups: req.UserInfo.Groups, Extra: req.UserInfo.Extra}
+	if refusal := actionrules.CheckInvoke(ctx, reviewer, caller, req.Namespace, instance.Spec.AgentRef.Name); refusal != nil {
+		return solutionDenied("%s", refusal.Message)
 	}
 	return &Response{Allowed: true}
+}
+
+// admissionReviewer lets the admission package's reviewer answer the shared rules' questions.
+type admissionReviewer struct{ reviewer AccessReviewer }
+
+func (r admissionReviewer) Allowed(ctx context.Context, caller actionrules.Caller, access actionrules.Access) (bool, error) {
+	return r.reviewer.Allowed(ctx, UserInfo{Username: caller.Username, UID: caller.UID, Groups: caller.Groups, Extra: caller.Extra},
+		AccessAttributes{Namespace: access.Namespace, Group: access.Group, Resource: access.Resource, Verb: access.Verb, Name: access.Name})
 }
