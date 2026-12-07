@@ -16,7 +16,7 @@
         all build clean tidy test integration vet fmt lint quality quality-deep
         access-catalog access-catalog-check
         proto proto-lint
-        docker docker-k8s docker-standalone refresh-k8s-controller
+        docker docker-k8s docker-standalone publish-images refresh-k8s-controller
         up down migrate
         deploy-standalone deploy-kubernetes
         undeploy-standalone undeploy-kubernetes
@@ -985,6 +985,21 @@ function Target-DockerStandalone {
     Build-PythonImages ($PythonImages | Where-Object { $_.Repo -eq 'kognition-kb-ingester' })
 }
 
+# Delegates to the supported build-and-push command, which reads deploy/images.json.
+function Target-PublishImages {
+    param([hashtable]$Vars)
+    foreach ($name in @('REGISTRY', 'TAG')) {
+        if (-not $Vars[$name]) { throw "publish-images requires $name=<value>." }
+    }
+    $publishArgs = @{ Registry = $Vars['REGISTRY']; Tag = $Vars['TAG'] }
+    if ($Vars['IMAGES']) { $publishArgs.Image = @($Vars['IMAGES'] -split ',') }
+    if ($Vars['PLATFORM']) { $publishArgs.Platform = $Vars['PLATFORM'] }
+    if ($Vars['PIP_INDEX_URL']) { $publishArgs.PipIndexUrl = $Vars['PIP_INDEX_URL'] }
+    if ($Vars['OPTIONAL'] -eq 'true') { $publishArgs.IncludeOptional = $true }
+    if ($Vars['ALL'] -eq 'true') { $publishArgs.All = $true }
+    & (Join-Path $RepoRoot 'deploy/aks/Publish-Images.ps1') @publishArgs | Out-Null
+}
+
 # ---------------------------------------------------------------------------
 # Samples
 # ---------------------------------------------------------------------------
@@ -1906,6 +1921,7 @@ function Target-Help {
                 '  docker               Build all Docker images',
                 '  docker-k8s           Build only Kubernetes-mode images',
                 '  docker-standalone    Build only standalone-mode images',
+                '  publish-images       Build and push the first-party images (REGISTRY=, TAG=; optional OPTIONAL=true, ALL=true, IMAGES=a,b, PLATFORM=, PIP_INDEX_URL=)',
                 '  refresh-k8s-controller Rebuild, load, and restart the Kubernetes controller',
                 '  up                   docker compose up -d',
                 '  down                 docker compose down',
@@ -2010,6 +2026,7 @@ switch ($parsed.Target) {
     'docker'               { Target-Docker }
     'docker-k8s'           { Target-DockerK8s }
     'docker-standalone'    { Target-DockerStandalone }
+    'publish-images'       { Target-PublishImages -Vars $parsed.Vars }
     'refresh-k8s-controller' { Target-RefreshK8sController }
     'up'                   { Target-Up }
     'down'                 { Target-Down }
