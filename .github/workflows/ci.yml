@@ -84,11 +84,11 @@ jobs:
       - name: Test AKS knowledge provider scripts
         shell: pwsh
         run: |
-          ./deploy/aks/tests/runtime-values-tests.ps1
-          ./deploy/aks/tests/install-tests.ps1
-          ./deploy/aks/tests/knowledge-provider-values-tests.ps1
-          ./deploy/aks/tests/knowledge-provider-tls-tests.ps1
-          ./deploy/aks/tests/sample-knowledge-database-tests.ps1
+          # Each script runs in its own process so a mocked native command cannot leak its exit code.
+          foreach ($test in 'runtime-values', 'install', 'knowledge-provider-values', 'knowledge-provider-tls', 'sample-knowledge-database') {
+            pwsh -NoProfile -File "./deploy/aks/tests/$test-tests.ps1"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
       - name: Verify first-party copyright headers
         shell: pwsh
         run: ./tools/copyright-headers.ps1 -Mode Check
