@@ -109,6 +109,7 @@ $controller = $published | Where-Object { $_.Repository -eq 'kognition-k8s-contr
 $controllerDigest = if ($controller) { $controller.Digest } else { $null }
 Write-Host ''
 Write-Host "Published $(@($published).Count) image(s) at tag $Tag."
+foreach ($item in $published) { Write-Host "  $($item.Reference)@$($item.Digest)" }
 if ($controllerDigest) { Write-Host "ControllerImageDigest: $controllerDigest" }
 
 [pscustomobject]@{

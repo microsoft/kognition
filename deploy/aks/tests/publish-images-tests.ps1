@@ -102,6 +102,14 @@ Assert-Throws { Invoke-Publish @{ Image = @('kognition-not-an-image') } } 'Unkno
 $null = Invoke-Publish @{ Image = @('kognition-intent-gateway,kognition-kb-ingester') }
 Assert-True (@(Get-Requests 'push').Count -eq 2) 'A comma-separated -Image value selects each named image.'
 
+# Every published image is listed with its digest, so a later step (for example the provider adapter) can pin it.
+$global:publishImageTestState.Requests.Clear()
+$printed = (& $scriptPath -Registry demotest.azurecr.io -Tag build-123 -Image kognition-knowledge-pgvector,kognition-k8s-controller 6>&1 | Where-Object { $_ -is [Management.Automation.InformationRecord] } | ForEach-Object { "$($_.MessageData)" }) -join "`n"
+foreach ($repository in @('kognition-knowledge-pgvector', 'kognition-k8s-controller')) {
+    $reference = "demotest.azurecr.io/${repository}:build-123"
+    Assert-True ($printed.Contains("$reference@$(Get-FakeDigest $reference)")) "The output must list $repository with its digest."
+}
+
 # Mutable tags are refused before any work, matching the AKS runtime profile.
 foreach ($tag in @('latest', 'dev', 'main')) {
     $global:publishImageTestState.Requests.Clear()
@@ -126,13 +134,18 @@ try {
 } finally {
     Remove-Item -LiteralPath $valuesPath
 }
-$rendered = [regex]::Matches($rendered, 'demotest\.azurecr\.io/(kognition-[a-z0-9-]+):build-123') |
-    ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
-Assert-True (($rendered -join ',') -eq ($required -join ',')) "The required list must equal the images the default AKS profile renders. Rendered: $($rendered -join ', ')"
+$references = [regex]::Matches($rendered, 'demotest\.azurecr\.io/(kognition-[a-z0-9-]+)(?::([A-Za-z0-9_.-]+))?(?:@(sha256:[a-f0-9]{64}))?')
+$rendered = @($references | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+Assert-True (($rendered -join ',') -eq ($required -join ',')) "The required list must equal the images the default AKS profile renders, whatever their tag. Rendered: $($rendered -join ', ')"
+# An image that falls back to the chart's appVersion would be pulled at a tag nobody published.
+$wrongTag = @($references | Where-Object { $_.Groups[3].Value -eq '' -and $_.Groups[2].Value -ne 'build-123' } | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+Assert-True ($wrongTag.Count -eq 0) "These first-party images do not use the installation tag, so the installer would pull a tag Publish-Images.ps1 never pushes: $($wrongTag -join ', ')"
 
 $release = Get-Content -Raw (Join-Path $repoRoot '.github/workflows/release.yml')
+# Matrix images name their repository; the other jobs spell it in their tags.
 $releaseRepositories = @([regex]::Matches($release, '(?m)^\s+repository: (kognition-[a-z0-9-]+)\s*$') | ForEach-Object { $_.Groups[1].Value })
-$releaseRepositories += 'kognition-kb-ingester'
+$releaseRepositories += @([regex]::Matches($release, 'IMAGE_NAMESPACE \}\}/(kognition-[a-z0-9-]+)[:@]') | ForEach-Object { $_.Groups[1].Value })
+Assert-True (@($releaseRepositories).Count -gt 0) 'No release repositories were found in the workflow.'
 $catalogRepositories = @($catalog | ForEach-Object repository | Sort-Object)
 Assert-True ((($releaseRepositories | Sort-Object -Unique) -join ',') -eq ($catalogRepositories -join ',')) 'The catalog must list exactly the repositories the release workflow publishes.'
 $releaseTargets = @([regex]::Matches($release, '(?m)^\s+target: ([a-z0-9-]+)\s*$') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)

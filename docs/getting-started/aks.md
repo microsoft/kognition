@@ -156,6 +156,8 @@ command is available as `make publish-images REGISTRY=<registry> TAG=<tag>` (add
 - Build locally and push from an address your registry allows. `az acr build`
   (ACR Tasks) is rejected with a 403 by a registry whose network rules deny by
   default; do not open the registry to make it work.
+- The command lists every published image as `<reference>@<digest>`. Keep the
+  digest of an image you pin later, such as the provider adapter.
 - The Python images install from `https://pypi.org/simple`. When that is not
   reachable from the build host, pass an HTTPS package mirror with
   `-PipIndexUrl https://<mirror>/simple`; other schemes are refused.
