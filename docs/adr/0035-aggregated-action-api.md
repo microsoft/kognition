@@ -558,7 +558,12 @@ for a server that stores nothing.
       names, whether the request-header CA equals the client CA (by comparing the
       certificates), whether a UID header is published, and the installer's ability to
       create the three cluster objects by server-side dry-run. It changes nothing, and its
-      output is what goes in the matrix.
+      output is what goes in the matrix. **Delivered 2026-12-07** as
+      `go run ./tools/check-aggregation` over the `internal/aggregation` library, so a
+      chart pre-install check can reuse the same code. It treats any certificate present
+      in both bundles as a shared CA, and offers the accept-any-name setting only when the
+      CAs are proven separate. Its AKS 1.35.9 result matches the evidence above and is the
+      first row of the [support matrix](../operations/aggregation-platform-check.md).
     - *Blocks T-0462 done, per platform.* The end-to-end test on each platform the guide
       lists as verified, including whether the platform's own audit log records requests
       proxied to an extension server; what the platform needs so that its control plane
