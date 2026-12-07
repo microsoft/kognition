@@ -18,6 +18,7 @@ function Get-KnowledgeProviderNames {
     return @{
         Namespace = $Namespace
         Release = $Release
+        ChartName = 'kognition'
         ProviderRelease = $ProviderRelease
         ProviderName = 'pgvector'
         AdapterService = $adapter

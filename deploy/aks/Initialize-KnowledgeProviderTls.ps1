@@ -24,7 +24,10 @@ param(
     [ValidatePattern('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')][string]$Namespace = 'kognition-system',
     [ValidatePattern('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')][string]$Release = 'kognition',
     [ValidatePattern('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')][string]$ProviderRelease = 'kognition-knowledge',
-    [ValidateRange(30, 600)][int]$TimeoutSeconds = 180
+    [ValidateRange(30, 600)][int]$TimeoutSeconds = 180,
+    # Restart the Knowledge Gateway and the pgvector adapter. They read their certificates once at startup, so run
+    # this after cert-manager renews the certificates (it does so 15 days before the 90-day expiry) and before they expire.
+    [switch]$RestartConsumers
 )
 
 Set-StrictMode -Version Latest
@@ -96,3 +99,16 @@ foreach ($certificate in @($names.CaSecret, $names.ClientTlsSecret, $names.Runti
     if ($LASTEXITCODE -ne 0) { throw "Certificate $certificate did not become ready within ${TimeoutSeconds}s. Inspect it with: kubectl --namespace $Namespace describe certificate $certificate" }
 }
 Write-Host "Knowledge provider certificates are ready in namespace $Namespace."
+
+if ($RestartConsumers) {
+    foreach ($deployment in @($names.GatewayService, $names.AdapterService)) {
+        $found = & kubectl @kubeArguments --namespace $Namespace get deployment $deployment --ignore-not-found -o name
+        if ($LASTEXITCODE -ne 0) { throw "Cannot look up deployment $deployment." }
+        if (-not $found) { Write-Host "Deployment $deployment is not installed yet; nothing to restart."; continue }
+        Write-Host "Restarting $deployment so it serves the current certificate"
+        $null = & kubectl @kubeArguments --namespace $Namespace rollout restart "deployment/$deployment"
+        if ($LASTEXITCODE -ne 0) { throw "Restarting $deployment failed." }
+        $null = & kubectl @kubeArguments --namespace $Namespace rollout status "deployment/$deployment" "--timeout=${TimeoutSeconds}s"
+        if ($LASTEXITCODE -ne 0) { throw "Deployment $deployment did not finish restarting within ${TimeoutSeconds}s." }
+    }
+}

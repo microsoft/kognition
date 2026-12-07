@@ -56,21 +56,36 @@ if ($LASTEXITCODE -ne 0) { throw 'cert-manager is not installed in the selected 
 
 $existing = & kubectl @kubeArguments --namespace $WorkloadNamespace get secret sample-db --ignore-not-found -o json 2>$null
 if ($LASTEXITCODE -ne 0) { throw 'Cannot read Secret sample-db in the workload namespace.' }
-$password = ''
-if ($existing) {
-    $secret = ($existing -join "`n") | ConvertFrom-Json -AsHashtable
+$claim = & kubectl @kubeArguments --namespace $FixtureNamespace get pvc "data-$name-0" --ignore-not-found -o name 2>$null
+if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect the database storage; refusing to generate credentials.' }
+$existingAuth = & kubectl @kubeArguments --namespace $FixtureNamespace get secret "$name-auth" --ignore-not-found -o json 2>$null
+if ($LASTEXITCODE -ne 0) { throw "Cannot read Secret $name-auth in the fixture namespace." }
+
+function Read-SecretValue($Json, [string]$Key, [string]$Failure) {
     try {
-        $password = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($secret.data.password))
-        if ([string]::IsNullOrWhiteSpace($password)) { throw 'empty' }
-    } catch { throw 'Existing sample-db has no usable password; refusing to replace it.' }
-} else {
-    $claim = & kubectl @kubeArguments --namespace $FixtureNamespace get pvc "data-$name-0" --ignore-not-found -o name 2>$null
-    if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect the database storage; refusing to generate credentials.' }
-    if ($claim) { throw "The database storage already exists but its credentials are missing. Restore Secret sample-db in $WorkloadNamespace or delete the fixture namespace $FixtureNamespace first." }
-    $alphabet = [char[]]'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
-    $password = -join (1..32 | ForEach-Object { $alphabet[[Security.Cryptography.RandomNumberGenerator]::GetInt32($alphabet.Length)] })
+        $value = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String((($Json -join "`n") | ConvertFrom-Json -AsHashtable).data[$Key]))
+        if ([string]::IsNullOrWhiteSpace($value)) { throw 'empty' }
+        return $value
+    } catch { throw $Failure }
 }
-$adminPassword = -join (1..32 | ForEach-Object { ([char[]]'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789')[[Security.Cryptography.RandomNumberGenerator]::GetInt32(62)] })
+function New-RandomPassword { -join (1..32 | ForEach-Object { ([char[]]'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789')[[Security.Cryptography.RandomNumberGenerator]::GetInt32(62)] }) }
+
+$password = ''
+$adminPassword = ''
+if ($existing) {
+    $password = Read-SecretValue $existing 'password' 'Existing sample-db has no usable password; refusing to replace it.'
+} elseif ($claim) {
+    throw "The database storage already exists but its credentials are missing. Restore Secret sample-db in $WorkloadNamespace or delete the fixture namespace $FixtureNamespace first."
+} else {
+    $password = New-RandomPassword
+}
+if ($claim) {
+    # PostgreSQL applies POSTGRES_PASSWORD only when it first initialises the volume, so the stored value must be kept.
+    if (-not $existingAuth) { throw "The database storage is initialised but its administrator credential (Secret $name-auth in $FixtureNamespace) is missing. Restore it or delete the fixture namespace $FixtureNamespace first." }
+    $adminPassword = Read-SecretValue $existingAuth 'admin-password' "Secret $name-auth has no usable administrator password; refusing to replace it."
+} else {
+    $adminPassword = New-RandomPassword
+}
 
 $schema = Get-Content -Raw (Join-Path $PSScriptRoot 'fixtures/sample-knowledge-db/schema.sql')
 $initScript = @'

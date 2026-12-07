@@ -308,9 +308,26 @@ below uses cert-manager (already required on the cluster) and the scripts in
 extra switch:
 
 1. Create the namespaces, then the provider certificates. They must exist before
-   the runtime install, because the controller and the gateway mount them. One
-   namespaced CA issues a client identity for the controller and gateway, the
-   gateway's serving certificate and the adapter's serving certificate:
+   the runtime install, because the controller and the gateway mount them. The
+   installer accepts namespaces that already exist, so create the installation
+   namespace and every workload namespace you will enroll:
+
+   ```powershell
+   foreach ($ns in 'kognition-system', 'kognition-work') {
+       kubectl --kubeconfig $Kubeconfig --context $Context create namespace $ns
+   }
+   ```
+
+   **Bash (Linux/macOS):**
+
+   ```bash
+   for ns in kognition-system kognition-work; do
+     kubectl --kubeconfig "$kubeconfig" --context "$context" create namespace "$ns"
+   done
+   ```
+
+   One namespaced CA then issues a client identity for the controller and gateway,
+   the gateway's serving certificate and the adapter's serving certificate:
 
    ```powershell
    .\deploy\aks\Initialize-KnowledgeProviderTls.ps1 -Kubeconfig $Kubeconfig -Context $Context
@@ -361,6 +378,7 @@ extra switch:
        -DatabasePodLabel 'app.kubernetes.io/name=sample-knowledge-db'
    $values | Set-Content .\.local\adapter-values.json
    helm upgrade --install kognition-knowledge deploy/helm/kognition-knowledge-pgvector `
+       --kubeconfig $Kubeconfig --kube-context $Context `
        --namespace kognition-system -f .\.local\adapter-values.json --wait
    ```
 
@@ -376,14 +394,49 @@ extra switch:
        -DatabasePodLabel 'app.kubernetes.io/name=sample-knowledge-db' \
        > ./.local/adapter-values.json
    helm upgrade --install kognition-knowledge deploy/helm/kognition-knowledge-pgvector \
+       --kubeconfig "$kubeconfig" --kube-context "$context" \
        --namespace kognition-system -f ./.local/adapter-values.json --wait
    ```
+
+   The scripts share default release names: `kognition` for the runtime
+   (`-Release`) and `kognition-knowledge` for this chart (`-ProviderRelease`).
+   If you change either, pass the same value to `Install-RuntimeBase.ps1`,
+   `Initialize-KnowledgeProviderTls.ps1` and `New-KnowledgeProviderValues.ps1`,
+   and use the same release name for `helm upgrade --install`.
 
 Set the `knowledgeBackend.host` in your governed sample profile to
 `sample-knowledge-db.kognition-sample-db.svc.cluster.local` and install the
 samples. The sample installer checks the gateway, the adapter and the Secrets
 first and names each one that is missing. Remove the fixture with
-`kubectl delete namespace kognition-sample-db`; it holds only sample data.
+`kubectl --kubeconfig $Kubeconfig --context $Context delete namespace kognition-sample-db`;
+it holds only sample data.
+
+#### Renewing the certificates
+
+cert-manager issues the three leaf certificates for 90 days and renews them 15 days
+before they expire; the CA lasts a year. The controller reads its client
+certificate from the Secret on each call, but the Knowledge Gateway and the
+pgvector adapter read their certificates once, at startup. After a renewal they
+keep serving the old certificate until it expires, and then TLS connections to
+them fail. Restart them between the renewal and the expiry:
+
+```powershell
+.\deploy\aks\Initialize-KnowledgeProviderTls.ps1 -Kubeconfig $Kubeconfig -Context $Context -RestartConsumers
+```
+
+**Bash (Linux/macOS):**
+
+```bash
+pwsh -NoProfile -File ./deploy/aks/Initialize-KnowledgeProviderTls.ps1 \
+    -Kubeconfig "$kubeconfig" -Context "$context" -RestartConsumers
+```
+
+The command is safe to repeat. Each certificate's renewal and expiry time are in its status:
+
+```bash
+kubectl --kubeconfig "$kubeconfig" --context "$context" --namespace kognition-system get certificate \
+    -o custom-columns='NAME:.metadata.name,RENEWAL:.status.renewalTime,EXPIRES:.status.notAfter'
+```
 
 ## 4. Verify and configure an agent
 

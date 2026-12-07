@@ -6,7 +6,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $script = Join-Path $PSScriptRoot '../Initialize-KnowledgeProviderTls.ps1'
 . (Join-Path $PSScriptRoot '../KnowledgeProviderNames.ps1')
-$global:tlsTest = @{ Requests = [Collections.Generic.List[object]]::new(); Applied = $null; CrdMissing = $false; WaitFails = $false }
+$global:tlsTest = @{ Requests = [Collections.Generic.List[object]]::new(); Applied = $null; CrdMissing = $false; WaitFails = $false; MissingDeployment = '' }
 
 function Assert-True([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }
@@ -29,10 +29,15 @@ function kubectl {
         if ($global:tlsTest.WaitFails) { $global:LASTEXITCODE = 1 }
         return 'condition met'
     }
+    if ($arguments -contains 'deployment' -and $arguments -contains 'get') {
+        if ($global:tlsTest.MissingDeployment -and ($arguments -join ' ') -match [regex]::Escape($global:tlsTest.MissingDeployment)) { return }
+        return "deployment.apps/$($arguments[$arguments.IndexOf('deployment') + 1])"
+    }
+    if ($arguments -contains 'rollout') { return 'rolled' }
     throw "Unexpected kubectl command: $($arguments -join ' ')"
 }
 
-function Reset-State { $global:tlsTest.Requests.Clear(); $global:tlsTest.Applied = $null; $global:tlsTest.CrdMissing = $false; $global:tlsTest.WaitFails = $false }
+function Reset-State { $global:tlsTest.Requests.Clear(); $global:tlsTest.Applied = $null; $global:tlsTest.CrdMissing = $false; $global:tlsTest.WaitFails = $false; $global:tlsTest.MissingDeployment = '' }
 
 try {
     $names = Get-KnowledgeProviderNames -Namespace demo-system -Release demo
@@ -69,6 +74,23 @@ try {
     $waits = @($global:tlsTest.Requests | Where-Object { $_ -contains 'wait' })
     Assert-True ($waits.Count -ge 1) 'Readiness of the certificates is awaited'
     Assert-True (@($global:tlsTest.Requests | Where-Object { ($_ -join ' ') -match '--context disposable' }).Count -eq $global:tlsTest.Requests.Count) 'Every kubectl call uses the selected context'
+    Assert-True (@($global:tlsTest.Requests | Where-Object { $_ -contains 'rollout' }).Count -eq 0) 'Consumers are not restarted unless asked'
+
+    # The gateway and the adapter read their certificates once, so a renewal needs a restart before the old one expires.
+    Reset-State
+    & $script -Context disposable -Namespace demo-system -Release demo -RestartConsumers 6>$null
+    $restarts = @($global:tlsTest.Requests | Where-Object { $_ -contains 'restart' } | ForEach-Object { ($_ -join ' ') })
+    Assert-True ($restarts.Count -eq 2) "Both certificate consumers are restarted, got: $($restarts -join ' | ')"
+    foreach ($deployment in @($names.GatewayService, $names.AdapterService)) {
+        Assert-True (@($restarts | Where-Object { $_ -match "deployment/$([regex]::Escape($deployment))" -and $_ -match '--namespace demo-system' }).Count -eq 1) "$deployment is restarted in the installation namespace"
+    }
+    Assert-True (@($global:tlsTest.Requests | Where-Object { $_ -contains 'status' }).Count -eq 2) 'The restarts are awaited'
+
+    Reset-State
+    $global:tlsTest.MissingDeployment = $names.AdapterService
+    & $script -Context disposable -Namespace demo-system -Release demo -RestartConsumers 6>$null
+    $restarts = @($global:tlsTest.Requests | Where-Object { $_ -contains 'restart' } | ForEach-Object { ($_ -join ' ') })
+    Assert-True ($restarts.Count -eq 1 -and $restarts[0] -match $names.GatewayService) 'A consumer that is not installed yet is skipped, not an error'
 
     Reset-State
     $global:tlsTest.CrdMissing = $true

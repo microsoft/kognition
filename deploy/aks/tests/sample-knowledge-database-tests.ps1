@@ -6,7 +6,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $script = Join-Path $PSScriptRoot '../Install-SampleKnowledgeDatabase.ps1'
 $repoRoot = Resolve-Path (Join-Path $PSScriptRoot '../../..')
-$global:dbTest = @{ Requests = [Collections.Generic.List[object]]::new(); Applied = [Collections.Generic.List[object]]::new(); ExistingSecret = $null; ExistingClaim = $false; CrdMissing = $false }
+$global:dbTest = @{ Requests = [Collections.Generic.List[object]]::new(); Applied = [Collections.Generic.List[object]]::new(); ExistingSecret = $null; ExistingAuth = $null; ExistingClaim = $false; CrdMissing = $false }
 
 function Assert-True([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }
@@ -24,6 +24,7 @@ function kubectl {
         return 'certificates.cert-manager.io'
     }
     if ($line -match 'get secret sample-db ') { return $state.ExistingSecret }
+    if ($line -match 'get secret sample-knowledge-db-auth ') { return $state.ExistingAuth }
     if ($line -match 'get pvc') { if ($state.ExistingClaim) { return 'persistentvolumeclaim/data-sample-knowledge-db-0' }; return }
     if ($line -match 'get secret sample-knowledge-db-ca') { return [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('-----BEGIN CERTIFICATE-----fake-----END CERTIFICATE-----')) }
     if ($arguments -contains 'apply') { $state.Applied.Add((($stdin -join "`n") | ConvertFrom-Json -AsHashtable)); return 'applied' }
@@ -33,7 +34,7 @@ function kubectl {
 
 function Reset-State {
     $global:dbTest.Requests.Clear(); $global:dbTest.Applied.Clear()
-    $global:dbTest.ExistingSecret = $null; $global:dbTest.ExistingClaim = $false; $global:dbTest.CrdMissing = $false
+    $global:dbTest.ExistingSecret = $null; $global:dbTest.ExistingAuth = $null; $global:dbTest.ExistingClaim = $false; $global:dbTest.CrdMissing = $false
 }
 
 function Get-AllItems {
@@ -110,6 +111,25 @@ try {
     $null = & $script @arguments 6>$null
     $reused = Get-AllItems | Where-Object { $_.kind -eq 'Secret' -and $_.metadata.name -eq 'sample-db' }
     Assert-True ($reused.stringData.password -eq 'ExistingPassword0123456789abcdefgh') 'An existing credential is reused'
+
+    # The administrator password is only applied when the database initialises, so a rerun must keep the stored one.
+    Reset-State
+    $global:dbTest.ExistingSecret = $existing
+    $global:dbTest.ExistingClaim = $true
+    $global:dbTest.ExistingAuth = @{ data = @{ 'admin-password' = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('AdminKeptFromTheFirstRun0123456789')); 'app-password' = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('ExistingPassword0123456789abcdefgh')) } } | ConvertTo-Json -Depth 5
+    $null = & $script @arguments 6>$null
+    $auth = Get-AllItems | Where-Object { $_.kind -eq 'Secret' -and $_.metadata.name -eq 'sample-knowledge-db-auth' }
+    Assert-True ($auth.stringData['admin-password'] -eq 'AdminKeptFromTheFirstRun0123456789') 'A rerun keeps the administrator password the database was initialised with'
+    Assert-True ($auth.stringData['app-password'] -eq 'ExistingPassword0123456789abcdefgh') 'A rerun keeps the application password'
+
+    # Initialised storage whose administrator credential is gone cannot be reconciled.
+    Reset-State
+    $global:dbTest.ExistingSecret = $existing
+    $global:dbTest.ExistingClaim = $true
+    $failed = $false
+    try { & $script @arguments 6>$null } catch { $failed = $_.Exception.Message -match 'administrator' }
+    Assert-True $failed 'Initialised storage without its administrator credential must be refused'
+    Assert-True ($global:dbTest.Applied.Count -eq 0) 'Nothing is applied when the administrator credential is missing'
 
     # Storage without its credential cannot be reinitialised safely.
     Reset-State

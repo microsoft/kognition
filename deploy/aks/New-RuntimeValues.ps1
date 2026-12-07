@@ -17,6 +17,8 @@ param(
     [hashtable[]]$ToolGatewayPrivateEgress = @(),
     [switch]$EnableKnowledgePgvector,
     [switch]$EnableKnowledgeGateway,
+    # The kognition-knowledge-pgvector Helm release that runs the adapter.
+    [ValidatePattern('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')][string]$ProviderRelease = 'kognition-knowledge',
     [switch]$EnableWorkflowCollaboration,
     [switch]$GenerateCredentials
 )
@@ -96,7 +98,7 @@ if ($EnableKnowledgePgvector) {
 if ($ToolGatewayPrivateEgress.Count -gt 0) { $values.toolGateway.privateEgress = @($ToolGatewayPrivateEgress) }
 if ($EnableKnowledgeGateway) {
     . (Join-Path $PSScriptRoot 'KnowledgeProviderNames.ps1')
-    $names = Get-KnowledgeProviderNames -Namespace $Namespace -Release $ReleaseFullname
+    $names = Get-KnowledgeProviderNames -Namespace $Namespace -Release $ReleaseFullname -ProviderRelease $ProviderRelease
     $values.knowledgeGateway = @{
         enabled = $true
         image = @{ tag = $ImageTag; pullPolicy = 'IfNotPresent' }
