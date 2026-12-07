@@ -19,7 +19,6 @@ import (
 	protocol "github.com/kognition-ai/kognition/proto/gen/kognition/v1alpha1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
@@ -29,6 +28,9 @@ type KnowledgeTLSConfig struct {
 	Roots       *x509.CertPool
 	PeerURI     string
 	ServerName  string
+	// Source, when set, replaces Certificate and Roots. It is consulted for every new connection, so
+	// a renewed certificate or trust bundle needs no restart (see NewFileKnowledgeTLSSource).
+	Source KnowledgeTLSSource
 }
 
 func knowledgeTLS(config KnowledgeTLSConfig, server bool) (*tls.Config, error) {
@@ -110,7 +112,7 @@ func NewKnowledgeServer(config KnowledgeServerConfig) (*grpc.Server, error) {
 		(config.Cleaner == nil || config.AuthorizeCleanup == nil) {
 		return nil, fmt.Errorf("knowledge server advertising cleanup requires a cleaner and cleanup authorization")
 	}
-	transport, err := knowledgeTLS(config.TLS, true)
+	transport, err := knowledgeCredentials(config.TLS, true)
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +122,7 @@ func NewKnowledgeServer(config KnowledgeServerConfig) (*grpc.Server, error) {
 	}
 	config.Capabilities = capabilities
 	implementation := &knowledgeServer{config: config}
-	server := grpc.NewServer(grpc.Creds(credentials.NewTLS(transport)), grpc.MaxRecvMsgSize(knowledgeMessageLimit), grpc.MaxSendMsgSize(knowledgeMessageLimit))
+	server := grpc.NewServer(grpc.Creds(transport), grpc.MaxRecvMsgSize(knowledgeMessageLimit), grpc.MaxSendMsgSize(knowledgeMessageLimit))
 	protocol.RegisterIdentityServer(server, implementation)
 	protocol.RegisterLifecycleServer(server, implementation)
 	protocol.RegisterKnowledgeExtensionServer(server, implementation)
@@ -351,11 +353,11 @@ func NewKnowledgeClient(config KnowledgeClientConfig) (*KnowledgeClient, error) 
 	if err != nil || host == "" || port == "" || strings.ContainsAny(config.Address, "/?#") || strings.TrimSpace(config.Name) == "" {
 		return nil, fmt.Errorf("knowledge client requires a registered provider name and host:port address")
 	}
-	transport, err := knowledgeTLS(config.TLS, false)
+	transport, err := knowledgeCredentials(config.TLS, false)
 	if err != nil {
 		return nil, err
 	}
-	connection, err := grpc.NewClient("passthrough:///"+config.Address, grpc.WithTransportCredentials(credentials.NewTLS(transport)), grpc.WithDisableRetry(),
+	connection, err := grpc.NewClient("passthrough:///"+config.Address, grpc.WithTransportCredentials(transport), grpc.WithDisableRetry(),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(knowledgeMessageLimit), grpc.MaxCallSendMsgSize(knowledgeMessageLimit)))
 	if err != nil {
 		return nil, err

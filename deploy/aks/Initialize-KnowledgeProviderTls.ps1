@@ -25,8 +25,9 @@ param(
     [ValidatePattern('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')][string]$Release = 'kognition',
     [ValidatePattern('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')][string]$ProviderRelease = 'kognition-knowledge',
     [ValidateRange(30, 600)][int]$TimeoutSeconds = 180,
-    # Restart the Knowledge Gateway and the pgvector adapter. They read their certificates once at startup, so run
-    # this after cert-manager renews the certificates (it does so 15 days before the 90-day expiry) and before they expire.
+    # Restart the Knowledge Gateway and the pgvector adapter. Current images reload renewed certificates on their own;
+    # use this for images built before that change, which read them once at startup, after cert-manager renews the
+    # certificates (15 days before the 90-day expiry) and before they expire.
     [switch]$RestartConsumers
 )
 

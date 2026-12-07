@@ -88,11 +88,15 @@ func TestLoadConfigDefaultsAndOverrides(t *testing.T) {
 	if config.listenAddress != defaultListen || config.adminAddress != "127.0.0.1:19092" || config.providerVersion != "1.2.3" || config.watchedNamespace != "tenant-a" {
 		t.Fatalf("unexpected runtime config: %+v", config)
 	}
-	material, err := loadTLSMaterial(config)
+	material, err := loadTLSMaterial(config, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(material.Certificate.Certificate) == 0 || material.Roots == nil || material.PeerURI != "spiffe://kognition.test/core/knowledge" {
+	current, err := material.Source()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if material.Source == nil || len(current.Certificate.Certificate) == 0 || current.Roots == nil || material.PeerURI != "spiffe://kognition.test/core/knowledge" {
 		t.Fatal("TLS material was not loaded completely")
 	}
 }

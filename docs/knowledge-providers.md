@@ -23,6 +23,14 @@ introduce a separate discovery framework.
 - TLS 1.3 verifies certificate chains and server DNS identity. Both sides require
   exactly one certificate URI SAN matching the configured peer identity. A
   certificate signed by the trusted CA with a different identity is rejected.
+- `KnowledgeTLSConfig` takes either a fixed `Certificate` and `Roots`, or a `Source`
+  that is consulted for every new connection. `NewFileKnowledgeTLSSource` is a
+  `Source` that reads the certificate, key and trust bundle from files, such as a
+  mounted Secret, and reloads them when the files change, so a renewed certificate
+  or trust bundle needs no restart. The files must be usable at startup. If a later
+  change cannot be loaded, the last good material is kept and the error is passed
+  to the `onError` callback once. `NewFileCertificateGetter` is the certificate-only
+  form for `tls.Config.GetCertificate`. The provider and gateway commands use them.
 - The secure knowledge constructor is separate from the existing local-socket
   plugin constructor. Existing unauthenticated discovery connections cannot be
   reused as authenticated query connections.
