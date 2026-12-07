@@ -97,12 +97,15 @@ copies the declared third-party image digests from an authorized publication run
 
 The [release workflow](../../.github/workflows/release.yml) publishes the images to
 GHCR when a `v*.*.*` tag is pushed. When no release exists, or you run a source
-build, build the images and push them to your registry. `make docker` and
+build, build the images and push them to your registry with
+[Publish-Images.ps1](../../deploy/aks/Publish-Images.ps1). `make docker` and
 `make docker-k8s` are local-development builds tagged `latest`, which the AKS
-profile rejects; use the commands below instead.
+profile rejects; do not use them for an AKS installation.
 
 The default AKS profile needs nine images: seven built from the root `Dockerfile`
-(one image per target, named `kognition-<target>`) and two Python images:
+(one image per target, named `kognition-<target>`) and two Python images. The
+list lives in [deploy/images.json](../../deploy/images.json), and a test checks
+it against what the chart renders and what the release workflow publishes.
 
 | Image | Build |
 | ----- | ----- |
@@ -110,9 +113,9 @@ The default AKS profile needs nine images: seven built from the root `Dockerfile
 | `kognition-agent-runtime` | `docker build -f runtime/agent/Dockerfile .` |
 | `kognition-kb-ingester` | `docker build -f runtime/ingester/Dockerfile .` |
 
-Build the optional images below only when you enable the feature that uses them,
-with the same `docker build --target <target> .` command. The default profile does
-not render any of them.
+The command publishes only those nine unless you ask for more. Add
+`-IncludeOptional` (or `-Image <name>`) when you enable a feature that uses one of
+these images; the default profile does not render any of them.
 
 | Optional image (target) | Used by |
 | ----- | ----- |
@@ -120,26 +123,16 @@ not render any of them.
 | `kognition-knowledge-pgvector` (`knowledge-pgvector`) | the provider adapter in the [knowledge provider chart](../knowledge-providers.md) (`adapter.enabled`) |
 | `kognition-knowledge-azuresearch` (`knowledge-azuresearch`) | the Azure AI Search provider chart |
 | `kognition-workload-identity-proxy` (`workload-identity-proxy`) | a sidecar colocated with an operator-managed worker ([runtime binding profiles](../runtime-binding-profiles.md)) |
+| `kognition-agent-runtime-autogen` | the AutoGen runtime profile |
 
 ```powershell
 $Registry = '<registry>.azurecr.io'
 $ImageTag = "build-$(git rev-parse --short HEAD)"   # not latest, dev or main
 az acr login --name $Registry.Split('.')[0]
 
-$targets = 'k8s-controller', 'memory-service', 'memory-policy-gateway',
-    'tool-gateway', 'model-gateway', 'agent-communication-gateway', 'intent-gateway'
-foreach ($target in $targets) {
-    docker build --target $target -t "$Registry/kognition-${target}:$ImageTag" .
-    docker push "$Registry/kognition-${target}:$ImageTag"
-}
-docker build -f runtime/agent/Dockerfile -t "$Registry/kognition-agent-runtime:$ImageTag" .
-docker push "$Registry/kognition-agent-runtime:$ImageTag"
-docker build -f runtime/ingester/Dockerfile -t "$Registry/kognition-kb-ingester:$ImageTag" .
-docker push "$Registry/kognition-kb-ingester:$ImageTag"
-
+$Published = .\deploy\aks\Publish-Images.ps1 -Registry $Registry -Tag $ImageTag
 # The installer pins the controller by digest.
-$ControllerDigest = (docker inspect --format '{{index .RepoDigests 0}}' `
-    "$Registry/kognition-k8s-controller:$ImageTag").Split('@')[1]
+$ControllerDigest = $Published.ControllerImageDigest
 ```
 
 **Bash (Linux/macOS):**
@@ -149,26 +142,25 @@ registry='<registry>.azurecr.io'
 image_tag="build-$(git rev-parse --short HEAD)"   # not latest, dev or main
 az acr login --name "${registry%%.*}"
 
-for target in k8s-controller memory-service memory-policy-gateway \
-    tool-gateway model-gateway agent-communication-gateway intent-gateway; do
-  docker build --target "$target" -t "$registry/kognition-$target:$image_tag" .
-  docker push "$registry/kognition-$target:$image_tag"
-done
-docker build -f runtime/agent/Dockerfile -t "$registry/kognition-agent-runtime:$image_tag" .
-docker push "$registry/kognition-agent-runtime:$image_tag"
-docker build -f runtime/ingester/Dockerfile -t "$registry/kognition-kb-ingester:$image_tag" .
-docker push "$registry/kognition-kb-ingester:$image_tag"
-
-controller_digest="$(docker inspect --format '{{index .RepoDigests 0}}' \
-    "$registry/kognition-k8s-controller:$image_tag" | cut -d@ -f2)"
+pwsh -NoProfile -File ./deploy/aks/Publish-Images.ps1 -Registry "$registry" -Tag "$image_tag"
+# The command prints "ControllerImageDigest: sha256:..."; keep that value.
+controller_digest='sha256:<controller-image-digest>'
 ```
+
+The command builds every selected image before it pushes any, so a failed build
+leaves nothing in the registry. It builds for `linux/amd64` (the AKS node
+platform) even on an Arm machine; pass `-Platform` to change that. The same
+command is available as `make publish-images REGISTRY=<registry> TAG=<tag>` (add
+`OPTIONAL=true`, `IMAGES=a,b` or `PIP_INDEX_URL=...` as needed).
 
 - Build locally and push from an address your registry allows. `az acr build`
   (ACR Tasks) is rejected with a 403 by a registry whose network rules deny by
   default; do not open the registry to make it work.
+- The command lists every published image as `<reference>@<digest>`. Keep the
+  digest of an image you pin later, such as the provider adapter.
 - The Python images install from `https://pypi.org/simple`. When that is not
   reachable from the build host, pass an HTTPS package mirror with
-  `--build-arg PIP_INDEX_URL=https://<mirror>/simple`; other schemes are refused.
+  `-PipIndexUrl https://<mirror>/simple`; other schemes are refused.
 - If `docker build` stalls before running any step, the local engine is wedged.
   Restart the Docker or Rancher Desktop VM and rebuild; rerunning does not help.
 

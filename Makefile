@@ -5,7 +5,7 @@
 	access-catalog access-catalog-check \
 	deploy-standalone deploy-kubernetes undeploy-standalone undeploy-kubernetes \
 	install uninstall fresh-kubernetes-demo foundry-creds kind-load cert-manager \
-	docker-k8s docker-standalone \
+	docker-k8s docker-standalone publish-images \
 	samples-list samples-install samples-full-install samples-provision-azure samples-uninstall \
 	status logs port-forward studio e2e e2e-kubernetes-memory e2e-kubernetes-audit e2e-kubernetes-access e2e-kubernetes-access-chart e2e-kubernetes-tool e2e-kubernetes-tool-resilience e2e-kubernetes-tool-monitoring e2e-kubernetes-runtime-tool e2e-kubernetes-tool-network-policy e2e-kubernetes-tool-exec-probe e2e-kubernetes-model e2e-kubernetes-capability-rotation e2e-kubernetes-agent-communication quickstart \
 	observability observability-install observability-uninstall jaeger jaeger-install jaeger-ui jaeger-uninstall grafana-ui
@@ -393,6 +393,15 @@ docker-standalone:
 	docker build -t kognition-controller-manager:latest -t kognition-controller-manager:$(APP_VERSION) --target controller .
 	docker build -t kognition-memory-service:latest -t kognition-memory-service:$(APP_VERSION) --target memory-service .
 	docker build -f runtime/ingester/Dockerfile -t kognition-kb-ingester:latest -t kognition-kb-ingester:$(APP_VERSION) .
+
+## publish-images: Build and push the first-party images (REGISTRY=, TAG=; optional OPTIONAL=true, ALL=true, IMAGES=a,b, PLATFORM=, PIP_INDEX_URL=)
+publish-images:
+	@test -n "$(REGISTRY)" || { echo "publish-images requires REGISTRY=<registry>"; exit 1; }
+	@test -n "$(TAG)" || { echo "publish-images requires TAG=<version>"; exit 1; }
+	pwsh -NoProfile -File ./deploy/aks/Publish-Images.ps1 -Registry "$(REGISTRY)" -Tag "$(TAG)" \
+		$(if $(IMAGES),-Image "$(IMAGES)") $(if $(filter true,$(OPTIONAL)),-IncludeOptional) \
+		$(if $(filter true,$(ALL)),-All) $(if $(PLATFORM),-Platform "$(PLATFORM)") \
+		$(if $(PIP_INDEX_URL),-PipIndexUrl "$(PIP_INDEX_URL)")
 
 # ---------------------------------------------------------------------------
 # Samples

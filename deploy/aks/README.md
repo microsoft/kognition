@@ -76,9 +76,11 @@ See [Several namespaces, knowledge storage and in-cluster Tools](../../docs/gett
 
 ## Image preparation and providers
 
-- Build and publish the application images with the
-  [documented procedure](../../docs/getting-started/aks.md#build-and-publish-the-images-from-source)
-  or use a published release matching the chart.
+- Build and publish the application images with
+  [Publish-Images.ps1](Publish-Images.ps1)
+  ([guide](../../docs/getting-started/aks.md#build-and-publish-the-images-from-source)),
+  or use a published release matching the chart. The image list is in
+  [images.json](../images.json).
 - Use [Sync-ThirdPartyImages.ps1](Sync-ThirdPartyImages.ps1) to populate required
   digest-pinned mirrors from an authorized publication runner.
 - Configure model endpoints, provider identity and grants separately after the

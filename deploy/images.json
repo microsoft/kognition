@@ -1,0 +1,23 @@
+{
+  "description": "First-party container images. deploy/aks/Publish-Images.ps1 builds and pushes them; deploy/aks/tests/publish-images-tests.ps1 checks this list against the chart's default render and the release workflow.",
+  "images": [
+    { "repository": "kognition-k8s-controller", "kind": "go", "target": "k8s-controller", "tier": "required", "usedBy": "Kubernetes controller" },
+    { "repository": "kognition-memory-service", "kind": "go", "target": "memory-service", "tier": "required", "usedBy": "Memory service" },
+    { "repository": "kognition-memory-policy-gateway", "kind": "go", "target": "memory-policy-gateway", "tier": "required", "usedBy": "Memory policy gateway" },
+    { "repository": "kognition-tool-gateway", "kind": "go", "target": "tool-gateway", "tier": "required", "usedBy": "Tool Gateway" },
+    { "repository": "kognition-model-gateway", "kind": "go", "target": "model-gateway", "tier": "required", "usedBy": "Model Gateway" },
+    { "repository": "kognition-agent-communication-gateway", "kind": "go", "target": "agent-communication-gateway", "tier": "required", "usedBy": "Agent communication gateway" },
+    { "repository": "kognition-intent-gateway", "kind": "go", "target": "intent-gateway", "tier": "required", "usedBy": "Intent gateway" },
+    { "repository": "kognition-agent-runtime", "kind": "python", "dockerfile": "runtime/agent/Dockerfile", "buildArgs": { "KOGNITION_RUNTIME_PROFILE": "native" }, "tier": "required", "usedBy": "Agent runtime" },
+    { "repository": "kognition-kb-ingester", "kind": "python", "dockerfile": "runtime/ingester/Dockerfile", "tier": "required", "usedBy": "KnowledgeBase ingestion" },
+    { "repository": "kognition-knowledge-gateway", "kind": "go", "target": "knowledge-gateway", "tier": "optional", "usedBy": "knowledgeGateway.enabled=true" },
+    { "repository": "kognition-knowledge-pgvector", "kind": "go", "target": "knowledge-pgvector", "tier": "optional", "usedBy": "pgvector provider adapter" },
+    { "repository": "kognition-knowledge-azuresearch", "kind": "go", "target": "knowledge-azuresearch", "tier": "optional", "usedBy": "Azure AI Search provider chart" },
+    { "repository": "kognition-workload-identity-proxy", "kind": "go", "target": "workload-identity-proxy", "tier": "optional", "usedBy": "Sidecar for an operator-managed worker" },
+    { "repository": "kognition-agent-runtime-autogen", "kind": "python", "dockerfile": "runtime/agent/Dockerfile", "buildArgs": { "KOGNITION_RUNTIME_PROFILE": "autogen" }, "tier": "optional", "usedBy": "AutoGen runtime profile" },
+    { "repository": "kognition-migrate", "kind": "go", "target": "migrate", "tier": "standalone", "usedBy": "Standalone (non-Kubernetes) deployment" },
+    { "repository": "kognition-apiserver", "kind": "go", "target": "apiserver", "tier": "standalone", "usedBy": "Standalone (non-Kubernetes) deployment" },
+    { "repository": "kognition-controller-manager", "kind": "go", "target": "controller", "tier": "standalone", "usedBy": "Standalone (non-Kubernetes) deployment" },
+    { "repository": "kognition-ctl", "kind": "go", "target": "ctl", "tier": "standalone", "usedBy": "Command-line client image" }
+  ]
+}
