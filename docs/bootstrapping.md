@@ -287,10 +287,17 @@ patch their finalizers as part of a normal removal.
   binding keys the uninstall destroys anyway.
 - **Provider-backed KnowledgeBases that never bound a backend.** The controller releases
   a KnowledgeBase whose class uses a `backendRef` only when `status.backendBinding`
-  records a deletion-safe reclaim policy. A KnowledgeBase that never indexed (for
-  example because the provider adapter was never installed) has no binding, so it stays
-  with `ProviderCleanupRequired: knowledge backend binding has no deletion-safe reclaim policy`.
-  Check `kubectl get knowledgebase <name> -o jsonpath='{.status.backendBinding}'`: when
-  it is empty and nothing was ever indexed into the external store, there is no data to
-  protect. Install the provider adapter so it can bind, or have the store's owner decide
-  to release the finalizer.
+  records a deletion-safe reclaim policy, and it can only record or clean up a binding
+  when it was installed with a knowledge provider (`knowledgeGateway.enabled` with a
+  provider configured). A KnowledgeBase created before that provider exists never
+  indexes or binds, so it stays with
+  `ProviderCleanupRequired: knowledge backend binding has no deletion-safe reclaim policy`.
+  - **Avoid it.** Configure the knowledge provider before you create provider-backed
+    KnowledgeBases, so they index and bind. If you will not run a provider, do not create
+    them.
+  - **Once one is stuck deleting, installing the provider does not help.** A KnowledgeBase
+    with a deletion timestamp goes straight to cleanup, which refuses a missing binding
+    before any ingestion can run. Check
+    `kubectl get knowledgebase <name> -o jsonpath='{.status.backendBinding}'`. When it is
+    empty and nothing was ever indexed into the external store, there is no data to
+    protect, and the only way out is the store owner's decision to release the finalizer.
