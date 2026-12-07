@@ -17,6 +17,8 @@ param(
     [Nullable[guid]]$WorkflowBindingAdminGroupId = $null,
     [hashtable[]]$ToolGatewayPrivateEgress = @(),
     [switch]$EnableKnowledgePgvector,
+    [switch]$EnableKnowledgeGateway,
+    [ValidatePattern('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')][string]$ProviderRelease = 'kognition-knowledge',
     [switch]$CreateWorkflowBindingAdminGroup,
     [switch]$EnableWorkflowCollaboration,
     [switch]$Exclusive
@@ -33,6 +35,7 @@ $groupArguments = @{}
 if ($null -ne $WorkflowBindingAdminGroupId) { $groupArguments.WorkflowBindingAdminGroupId = $WorkflowBindingAdminGroupId }
 if ($EnableWorkflowCollaboration) { $groupArguments.EnableWorkflowCollaboration = $true }
 if ($EnableKnowledgePgvector) { $groupArguments.EnableKnowledgePgvector = $true }
+if ($EnableKnowledgeGateway) { $groupArguments.EnableKnowledgeGateway = $true; $groupArguments.ProviderRelease = $ProviderRelease }
 if ($ToolGatewayPrivateEgress.Count -gt 0) { $groupArguments.ToolGatewayPrivateEgress = $ToolGatewayPrivateEgress }
 $values = & (Join-Path $PSScriptRoot 'New-RuntimeValues.ps1') `
     -ImageRegistry $ImageRegistry -ImageTag $ImageTag -ReleaseFullname $Release -Namespace $Namespace `

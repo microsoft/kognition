@@ -16,6 +16,9 @@ param(
     [Nullable[guid]]$WorkflowBindingAdminGroupId = $null,
     [hashtable[]]$ToolGatewayPrivateEgress = @(),
     [switch]$EnableKnowledgePgvector,
+    [switch]$EnableKnowledgeGateway,
+    # The kognition-knowledge-pgvector Helm release that runs the adapter.
+    [ValidatePattern('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')][string]$ProviderRelease = 'kognition-knowledge',
     [switch]$EnableWorkflowCollaboration,
     [switch]$GenerateCredentials
 )
@@ -93,6 +96,33 @@ if ($EnableKnowledgePgvector) {
     $values.kbPgvector = @{ enabled = $true; auth = @{ password = $password } }
 }
 if ($ToolGatewayPrivateEgress.Count -gt 0) { $values.toolGateway.privateEgress = @($ToolGatewayPrivateEgress) }
+if ($EnableKnowledgeGateway) {
+    . (Join-Path $PSScriptRoot 'KnowledgeProviderNames.ps1')
+    $names = Get-KnowledgeProviderNames -Namespace $Namespace -Release $ReleaseFullname -ProviderRelease $ProviderRelease
+    $values.knowledgeGateway = @{
+        enabled = $true
+        image = @{ tag = $ImageTag; pullPolicy = 'IfNotPresent' }
+        provider = @{
+            name = $names.ProviderName
+            address = "$($names.AdapterHost):$($names.AdapterPort)"
+            serverName = $names.AdapterHost
+            peerURI = $names.ProviderPeerUri
+            port = $names.AdapterPort
+            configuration = @{
+                apiGroup = 'pgvector.knowledge.kognition.dev'
+                apiVersion = 'v1alpha1'
+                kind = 'PgvectorBackend'
+                resource = 'pgvectorbackends'
+            }
+            networkPolicy = @{
+                namespaceSelector = @{ 'kubernetes.io/metadata.name' = $Namespace }
+                podSelector = @{ 'app.kubernetes.io/name' = $names.AdapterService }
+            }
+        }
+        tls = @{ secretName = $names.ClientTlsSecret }
+        runtimeTLS = @{ secretName = $names.RuntimeTlsSecret; serverName = $names.GatewayHost }
+    }
+}
 if ($GenerateCredentials) {
     $values.runtimeAuth = @{ create = $true; existingSecret = '' }
     $values.postgres.auth.existingSecret = ''

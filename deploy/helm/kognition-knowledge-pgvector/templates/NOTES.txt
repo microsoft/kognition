@@ -1,9 +1,19 @@
 {{/* Copyright (c) Microsoft Corporation.
      Licensed under the MIT License. */}}
 
+{{- if .Values.adapter.enabled }}
+
+This release installs the namespaced PgvectorBackend configuration CRD and the
+pgvector knowledge provider adapter ({{ .Release.Name }}-pgvector). It does not deploy
+a database, credentials, certificates or the Knowledge Gateway. The adapter
+serves only the callers listed in adapter.networkPolicy.clients.
+{{- else }}
+
 This chart installs the namespaced PgvectorBackend configuration CRD only.
 It does not deploy an adapter, database, registration, or credentials.
-Core runtime dispatch and ingestion still reject backendRef configurations.
+Pgvector-backed KnowledgeBases need the adapter: set adapter.enabled and the
+values it requires (see docs/knowledge-providers.md).
+{{- end }}
 
 Helm does not upgrade or remove CRDs placed in crds/. Review CRD upgrades separately.
 Do not delete the CRD while configurations or committed knowledge bindings exist.

@@ -1578,19 +1578,7 @@ function Target-SamplesInstallCore {
             throw ("Sample bundle deployment failed: {0}" -f ($failed -join ', '))
         }
 
-        $readiness = @{
-            agents                    = @('Running', 'Ready')
-            agentinstances            = @('Running', 'Ready')
-            agentjobs                 = @('Running', 'Ready')
-            models                    = @('Ready')
-            knowledgebases            = @('Ready')
-            knowledgebaseclaims       = @('Bound')
-            knowledgebaseindexruns    = @('Succeeded')
-            memoryclaims              = @('Bound')
-            memoryvolumes             = @('Ready')
-            agentidentities           = @('Ready')
-            workflowruns              = @('Running', 'Ready')
-        }
+        $readiness = Get-AzureSampleReadinessPhases
         $readinessTimeoutSeconds = Get-AzureSampleReadinessTimeoutSeconds
         $deadline = [DateTime]::UtcNow.AddSeconds($readinessTimeoutSeconds)
         do {

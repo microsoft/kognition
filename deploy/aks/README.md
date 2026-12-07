@@ -83,6 +83,12 @@ See [Several namespaces, knowledge storage and in-cluster Tools](../../docs/gett
   [images.json](../images.json).
 - Use [Sync-ThirdPartyImages.ps1](Sync-ThirdPartyImages.ps1) to populate required
   digest-pinned mirrors from an authorized publication runner.
+- For pgvector-backed KnowledgeBases, the
+  [knowledge provider sequence](../../docs/getting-started/aks.md#knowledge-provider-for-the-governed-samples)
+  uses [Initialize-KnowledgeProviderTls.ps1](Initialize-KnowledgeProviderTls.ps1)
+  (cert-manager mutual TLS), the runtime's `-EnableKnowledgeGateway`,
+  [New-KnowledgeProviderValues.ps1](New-KnowledgeProviderValues.ps1) (adapter values)
+  and, for sample runs only, [Install-SampleKnowledgeDatabase.ps1](Install-SampleKnowledgeDatabase.ps1).
 - Configure model endpoints, provider identity and grants separately after the
   platform is ready. See [First agent](../../docs/getting-started/first-agent.md).
 - For infrastructure provisioning, see [infra/main.bicep](../../infra/main.bicep)

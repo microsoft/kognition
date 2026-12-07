@@ -286,6 +286,149 @@ and for Agents that use in-cluster Tools or pgvector-backed KnowledgeBases:
 
   See [Security](../security.md) for the matching `toolGateway.privateEgress`
   chart value.
+- `-EnableKnowledgeGateway` deploys the Knowledge Gateway and points the controller
+  at the pgvector provider adapter. It needs the provider certificates to exist
+  first; see the next section.
+
+### Knowledge provider for the governed samples
+
+Provider-backed KnowledgeBases (the pgvector ones in the
+[sample matrix](../sample-matrix.md)) need the Knowledge Gateway, the pgvector
+provider adapter and a TLS PostgreSQL with the `vector` extension. The sequence
+below uses cert-manager (already required on the cluster) and the scripts in
+`deploy/aks`. Do the steps in order; step 2 is the runtime install above with one
+extra switch:
+
+1. Create the namespaces, then the provider certificates. They must exist before
+   the runtime install, because the controller and the gateway mount them. The
+   installer accepts namespaces that already exist, so create the installation
+   namespace and every workload namespace you will enroll:
+
+   ```powershell
+   foreach ($ns in 'kognition-system', 'kognition-work') {
+       kubectl --kubeconfig $Kubeconfig --context $Context create namespace $ns
+   }
+   ```
+
+   **Bash (Linux/macOS):**
+
+   ```bash
+   for ns in kognition-system kognition-work; do
+     kubectl --kubeconfig "$kubeconfig" --context "$context" create namespace "$ns"
+   done
+   ```
+
+   One namespaced CA then issues a client identity for the controller and gateway,
+   the gateway's serving certificate and the adapter's serving certificate:
+
+   ```powershell
+   .\deploy\aks\Initialize-KnowledgeProviderTls.ps1 -Kubeconfig $Kubeconfig -Context $Context
+   ```
+
+   **Bash (Linux/macOS):**
+
+   ```bash
+   pwsh -NoProfile -File ./deploy/aks/Initialize-KnowledgeProviderTls.ps1 \
+       -Kubeconfig "$kubeconfig" -Context "$context"
+   ```
+
+2. Publish the two extra images
+   (`-IncludeOptional`, or `-Image kognition-knowledge-gateway,kognition-knowledge-pgvector`)
+   and keep the adapter's digest. Then install the runtime with
+   `-EnableKnowledgeGateway` (add `-EnableKnowledgePgvector` for inline
+   KnowledgeBases) as in the command above.
+3. Create the sample database. This is a **sample fixture, not a production
+   database**: a single TLS-only PostgreSQL in the `kognition-sample-db`
+   namespace, with a least-privilege role, the reviewed schema, and the Secrets
+   `sample-db` and `sample-ca` in `kognition-work`. It reuses the digest-pinned
+   pgvector mirror from `Sync-ThirdPartyImages.ps1`. Skip it and provide your own
+   database and Secrets for anything other than a sample run.
+
+   ```powershell
+   .\deploy\aks\Install-SampleKnowledgeDatabase.ps1 -Kubeconfig $Kubeconfig -Context $Context `
+       -ImageRegistry $Registry
+   ```
+
+   **Bash (Linux/macOS):**
+
+   ```bash
+   pwsh -NoProfile -File ./deploy/aks/Install-SampleKnowledgeDatabase.ps1 \
+       -Kubeconfig "$kubeconfig" -Context "$context" -ImageRegistry "$registry"
+   ```
+
+4. Install the provider chart with the adapter enabled. The values script limits
+   the adapter to the Secrets it needs and trusts only the gateway, the
+   controller and ingestion Jobs in the listed namespaces, never Agent runtimes:
+
+   ```powershell
+   $values = .\deploy\aks\New-KnowledgeProviderValues.ps1 -ImageRegistry $Registry `
+       -AdapterImageDigest 'sha256:<adapter-image-digest>' `
+       -WatchNamespace kognition-work -WorkloadNamespace kognition-work `
+       -CredentialSecret sample-db,sample-ca `
+       -DatabaseAddress sample-knowledge-db.kognition-sample-db.svc.cluster.local:5432 `
+       -DatabaseNamespace kognition-sample-db `
+       -DatabasePodLabel 'app.kubernetes.io/name=sample-knowledge-db'
+   $values | Set-Content .\.local\adapter-values.json
+   helm upgrade --install kognition-knowledge deploy/helm/kognition-knowledge-pgvector `
+       --kubeconfig $Kubeconfig --kube-context $Context `
+       --namespace kognition-system -f .\.local\adapter-values.json --wait
+   ```
+
+   **Bash (Linux/macOS):**
+
+   ```bash
+   pwsh -NoProfile -File ./deploy/aks/New-KnowledgeProviderValues.ps1 \
+       -ImageRegistry "$registry" -AdapterImageDigest 'sha256:<adapter-image-digest>' \
+       -WatchNamespace kognition-work -WorkloadNamespace kognition-work \
+       -CredentialSecret sample-db,sample-ca \
+       -DatabaseAddress sample-knowledge-db.kognition-sample-db.svc.cluster.local:5432 \
+       -DatabaseNamespace kognition-sample-db \
+       -DatabasePodLabel 'app.kubernetes.io/name=sample-knowledge-db' \
+       > ./.local/adapter-values.json
+   helm upgrade --install kognition-knowledge deploy/helm/kognition-knowledge-pgvector \
+       --kubeconfig "$kubeconfig" --kube-context "$context" \
+       --namespace kognition-system -f ./.local/adapter-values.json --wait
+   ```
+
+   The scripts share default release names: `kognition` for the runtime
+   (`-Release`) and `kognition-knowledge` for this chart (`-ProviderRelease`).
+   If you change either, pass the same value to `Install-RuntimeBase.ps1`,
+   `Initialize-KnowledgeProviderTls.ps1` and `New-KnowledgeProviderValues.ps1`,
+   and use the same release name for `helm upgrade --install`.
+
+Set the `knowledgeBackend.host` in your governed sample profile to
+`sample-knowledge-db.kognition-sample-db.svc.cluster.local` and install the
+samples. The sample installer checks the gateway, the adapter and the Secrets
+first and names each one that is missing. Remove the fixture with
+`kubectl --kubeconfig $Kubeconfig --context $Context delete namespace kognition-sample-db`;
+it holds only sample data.
+
+#### Renewing the certificates
+
+cert-manager issues the three leaf certificates for 90 days and renews them 15 days
+before they expire; the CA lasts a year. The controller reads its client
+certificate from the Secret on each call, but the Knowledge Gateway and the
+pgvector adapter read their certificates once, at startup. After a renewal they
+keep serving the old certificate until it expires, and then TLS connections to
+them fail. Restart them between the renewal and the expiry:
+
+```powershell
+.\deploy\aks\Initialize-KnowledgeProviderTls.ps1 -Kubeconfig $Kubeconfig -Context $Context -RestartConsumers
+```
+
+**Bash (Linux/macOS):**
+
+```bash
+pwsh -NoProfile -File ./deploy/aks/Initialize-KnowledgeProviderTls.ps1 \
+    -Kubeconfig "$kubeconfig" -Context "$context" -RestartConsumers
+```
+
+The command is safe to repeat. Each certificate's renewal and expiry time are in its status:
+
+```bash
+kubectl --kubeconfig "$kubeconfig" --context "$context" --namespace kognition-system get certificate \
+    -o custom-columns='NAME:.metadata.name,RENEWAL:.status.renewalTime,EXPIRES:.status.notAfter'
+```
 
 ## 4. Verify and configure an agent
 
