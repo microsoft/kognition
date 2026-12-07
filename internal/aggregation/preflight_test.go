@@ -29,6 +29,12 @@ func newCAPEM(t *testing.T, name string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return newCAPEMWithKey(t, name, key)
+}
+
+// newCAPEMWithKey issues a different certificate for the same signing key each call.
+func newCAPEMWithKey(t *testing.T, name string, key *ecdsa.PrivateKey) string {
+	t.Helper()
 	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
 	if err != nil {
 		t.Fatal(err)
@@ -147,6 +153,72 @@ func TestAnyCertificateInBothBundlesCountsAsShared(t *testing.T) {
 	cluster.data["client-ca-file"] = overlap + newCAPEM(t, "client")
 	if got := finding(t, Check(context.Background(), cluster, time.Now()), "ca-separation").Verdict; got != Refused {
 		t.Fatalf("a single shared certificate must be refused, got %s", got)
+	}
+}
+
+func TestSameSigningKeyInDifferentCertificatesCountsAsShared(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cluster := akslike(t)
+	// A re-issued CA certificate has a different hash, but a client certificate signed by
+	// the key validates against both versions.
+	cluster.data["requestheader-client-ca-file"] = newCAPEMWithKey(t, "front-proxy", key)
+	cluster.data["client-ca-file"] = newCAPEMWithKey(t, "client", key)
+	report := Check(context.Background(), cluster, time.Now())
+	separation := finding(t, report, "ca-separation")
+	if separation.Verdict != Refused || !strings.Contains(separation.Detail, "signing key") {
+		t.Fatalf("a shared signing key must be refused and say so: %+v", separation)
+	}
+	if finding(t, report, "allowed-names").Setting != "" {
+		t.Fatal("the accept-any-name setting must not be offered when the CAs share a key")
+	}
+}
+
+func TestMalformedPublishedListsAreUnknownNotValid(t *testing.T) {
+	for _, key := range []string{"requestheader-uid-headers", "requestheader-allowed-names"} {
+		for _, raw := range []string{`["X-Remote-Uid", 42]`, `not json`, `{"a":1}`} {
+			cluster := akslike(t)
+			cluster.data[key] = raw
+			report := Check(context.Background(), cluster, time.Now())
+			id := "uid-header"
+			if key == "requestheader-allowed-names" {
+				id = "allowed-names"
+			}
+			if got := finding(t, report, id).Verdict; got != Unknown {
+				t.Fatalf("%s = %q gave %s, want unknown", key, raw, got)
+			}
+			if !report.Blocking() {
+				t.Fatalf("%s = %q must not let the report succeed", key, raw)
+			}
+		}
+	}
+}
+
+func TestOnlyDefinitiveRejectionsAreRefusals(t *testing.T) {
+	resource := schema.GroupResource{Group: "rbac.authorization.k8s.io", Resource: "clusterrolebindings"}
+	cases := map[string]struct {
+		err  error
+		want Verdict
+	}{
+		"forbidden":      {apierrors.NewForbidden(resource, "x", errors.New("no")), Refused},
+		"invalid":        {apierrors.NewInvalid(schema.GroupKind{Kind: "RoleBinding"}, "x", nil), Refused},
+		"bad request":    {apierrors.NewBadRequest("no"), Refused},
+		"timeout":        {apierrors.NewTimeoutError("slow", 1), Unknown},
+		"server timeout": {apierrors.NewServerTimeout(resource, "create", 1), Unknown},
+		"throttled":      {apierrors.NewTooManyRequests("later", 1), Unknown},
+		"unavailable":    {apierrors.NewServiceUnavailable("down"), Unknown},
+		"internal":       {apierrors.NewInternalError(errors.New("boom")), Unknown},
+		"not an api err": {errors.New("connection reset"), Unknown},
+	}
+	for name, test := range cases {
+		cluster := akslike(t)
+		cluster.dryRunErr = map[string]error{"ClusterRoleBinding": test.err}
+		got := finding(t, Check(context.Background(), cluster, time.Now()), "installer-clusterrolebinding").Verdict
+		if got != test.want {
+			t.Errorf("%s: verdict = %s, want %s", name, got, test.want)
+		}
 	}
 }
 

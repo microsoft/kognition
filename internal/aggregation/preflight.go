@@ -14,7 +14,6 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -69,6 +68,17 @@ func (r Report) Blocking() bool { return r.Overall == Refused || r.Overall == Un
 func (r Report) PlatformRefused() bool {
 	for _, item := range r.Findings {
 		if item.Verdict == Refused && !strings.HasPrefix(item.ID, "installer-") {
+			return true
+		}
+	}
+	return false
+}
+
+// PlatformUnestablished reports whether a platform check (as opposed to an installer probe)
+// could not be established.
+func (r Report) PlatformUnestablished() bool {
+	for _, item := range r.Findings {
+		if item.Verdict == Unknown && !strings.HasPrefix(item.ID, "installer-") {
 			return true
 		}
 	}
@@ -142,54 +152,75 @@ func authenticationFindings(ctx context.Context, cluster Cluster) []Finding {
 	}
 	findings := []Finding{{ID: "configmap", Title: "extension-apiserver-authentication ConfigMap", Verdict: Pass, Detail: "readable"}}
 
-	requestHeaderCAs, parseErr := certificateDigests(data[keyRequestHeaderCA])
+	requestHeaderCAs, parseErr := parseCAs(data[keyRequestHeaderCA])
 	switch {
 	case data[keyRequestHeaderCA] == "":
 		findings = append(findings, Finding{ID: "request-header-ca", Title: "Request-header CA", Verdict: Refused,
 			Detail: "the ConfigMap has no " + keyRequestHeaderCA + ". The API server was started without the --requestheader-* flags, so aggregation is off."})
 		return findings
-	case parseErr != nil || len(requestHeaderCAs) == 0:
+	case parseErr != nil || requestHeaderCAs.empty():
 		findings = append(findings, Finding{ID: "request-header-ca", Title: "Request-header CA", Verdict: Refused,
 			Detail: keyRequestHeaderCA + " does not contain a parseable certificate."})
 		return findings
 	}
 	findings = append(findings, Finding{ID: "request-header-ca", Title: "Request-header CA", Verdict: Pass,
-		Detail: fmt.Sprintf("%d certificate(s) published", len(requestHeaderCAs))})
+		Detail: fmt.Sprintf("%d certificate(s) published", len(requestHeaderCAs.certificates))})
 
 	separation := separationFinding(data, requestHeaderCAs)
 	findings = append(findings, separation, namesFinding(data, separation.Verdict), uidFinding(data))
 	return findings
 }
 
-func separationFinding(data map[string]string, requestHeaderCAs map[[32]byte]bool) Finding {
+func separationFinding(data map[string]string, requestHeaderCAs caSet) Finding {
 	finding := Finding{ID: "ca-separation", Title: "Request-header CA is separate from the client CA"}
-	clientCAs, err := certificateDigests(data[keyClientCA])
-	if data[keyClientCA] == "" || err != nil || len(clientCAs) == 0 {
+	clientCAs, err := parseCAs(data[keyClientCA])
+	if data[keyClientCA] == "" || err != nil || clientCAs.empty() {
 		finding.Verdict = Unknown
 		finding.Detail = "the client CA is not published as " + keyClientCA + ", so separation cannot be proven and the design does not assume it."
 		return finding
 	}
-	for digest := range requestHeaderCAs {
-		if clientCAs[digest] {
+	for digest := range requestHeaderCAs.certificates {
+		if clientCAs.certificates[digest] {
 			finding.Verdict = Refused
 			finding.Detail = "a certificate is in both the request-header CA and the client CA. Anyone who can obtain a client certificate (for example through certificate signing) could present the aggregator's name, so a name check is not a control. The action API is not installed on such a platform."
 			return finding
 		}
 	}
+	// Different certificates can share one signing key (for example a re-issued CA), and a
+	// client certificate signed by that key validates against both.
+	for digest := range requestHeaderCAs.keys {
+		if clientCAs.keys[digest] {
+			finding.Verdict = Refused
+			finding.Detail = "the request-header CA and the client CA use the same signing key, in different certificates. A client certificate signed by that key is trusted by both, so a name check is not a control. The action API is not installed on such a platform."
+			return finding
+		}
+	}
 	finding.Verdict = Pass
-	finding.Detail = "no certificate appears in both bundles"
+	finding.Detail = "no certificate and no signing key appears in both bundles"
 	return finding
+}
+
+// parseNames reads a published JSON list of strings. Malformed data is an error: a partly
+// decoded list must not be mistaken for a valid one.
+func parseNames(raw string) ([]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	var names []string
+	if err := json.Unmarshal([]byte(raw), &names); err != nil {
+		return nil, err
+	}
+	return names, nil
 }
 
 func namesFinding(data map[string]string, separation Verdict) Finding {
 	finding := Finding{ID: "allowed-names", Title: "Allowed aggregator common names"}
-	var names []string
-	if raw := strings.TrimSpace(data[keyAllowedNames]); raw != "" {
-		if err := json.Unmarshal([]byte(raw), &names); err != nil {
-			finding.Verdict = Unknown
-			finding.Detail = keyAllowedNames + " is not a JSON list of names."
-			return finding
-		}
+	names, err := parseNames(data[keyAllowedNames])
+	if err != nil {
+		finding.Verdict = Unknown
+		finding.Detail = keyAllowedNames + " is not a JSON list of names."
+		return finding
 	}
 	if len(names) > 0 {
 		finding.Verdict = Pass
@@ -213,9 +244,11 @@ func namesFinding(data map[string]string, separation Verdict) Finding {
 
 func uidFinding(data map[string]string) Finding {
 	finding := Finding{ID: "uid-header", Title: "UID header published"}
-	var headers []string
-	if raw := strings.TrimSpace(data[keyUIDHeaders]); raw != "" {
-		_ = json.Unmarshal([]byte(raw), &headers)
+	headers, err := parseNames(data[keyUIDHeaders])
+	if err != nil {
+		finding.Verdict = Unknown
+		finding.Detail = keyUIDHeaders + " is not a JSON list of header names, so what the platform forwards cannot be established."
+		return finding
 	}
 	if len(headers) > 0 {
 		finding.Verdict = Pass
@@ -227,9 +260,17 @@ func uidFinding(data map[string]string) Finding {
 	return finding
 }
 
-// certificateDigests returns the SHA-256 of every certificate in a PEM bundle.
-func certificateDigests(bundle string) (map[[32]byte]bool, error) {
-	digests := map[[32]byte]bool{}
+// caSet is what a PEM bundle trusts: each certificate and each signing key.
+type caSet struct {
+	certificates map[[32]byte]bool
+	keys         map[[32]byte]bool
+}
+
+func (set caSet) empty() bool { return len(set.certificates) == 0 }
+
+// parseCAs returns the SHA-256 of every certificate and of every certificate's public key.
+func parseCAs(bundle string) (caSet, error) {
+	set := caSet{certificates: map[[32]byte]bool{}, keys: map[[32]byte]bool{}}
 	rest := []byte(bundle)
 	for {
 		var block *pem.Block
@@ -240,12 +281,14 @@ func certificateDigests(bundle string) (map[[32]byte]bool, error) {
 		if block.Type != "CERTIFICATE" {
 			continue
 		}
-		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
-			return nil, err
+		certificate, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return caSet{}, err
 		}
-		digests[sha256.Sum256(block.Bytes)] = true
+		set.certificates[sha256.Sum256(block.Bytes)] = true
+		set.keys[sha256.Sum256(certificate.RawSubjectPublicKeyInfo)] = true
 	}
-	return digests, nil
+	return set, nil
 }
 
 func platformFromProviderIDs(ids []string) string {
@@ -313,13 +356,14 @@ func installerProbes() []installerProbe {
 func dryRunFinding(ctx context.Context, cluster Cluster, probe installerProbe) Finding {
 	finding := Finding{ID: probe.id, Title: probe.title}
 	err := cluster.DryRunCreate(ctx, probe.object.DeepCopy())
-	var status apierrors.APIStatus
 	switch {
 	case err == nil:
 		finding.Verdict, finding.Detail = Pass, "server-side dry-run admitted; nothing was created"
 	case apierrors.IsForbidden(err):
 		finding.Verdict, finding.Detail = Refused, "forbidden: "+err.Error()
-	case errors.As(err, &status):
+	case apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) || apierrors.IsNotFound(err) || apierrors.IsMethodNotSupported(err):
+		// A definitive answer about this object. Timeouts, throttling and server errors are
+		// not: they say nothing about whether the object would be admitted.
 		finding.Verdict, finding.Detail = Refused, "rejected: "+err.Error()
 	default:
 		finding.Verdict, finding.Detail = Unknown, "could not be checked: "+err.Error()

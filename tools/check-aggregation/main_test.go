@@ -143,6 +143,28 @@ func TestRefusalCausedOnlyByTheIdentityIsNotReportedAsAPlatformRefusal(t *testin
 	if !strings.Contains(out, "installing identity") {
 		t.Fatalf("the output must tell the operator to rerun as the installing identity:\n%s", out)
 	}
+	if strings.Contains(out, "The platform is not the problem") || !strings.Contains(out, "admission polic") {
+		t.Fatalf("the conclusion must stay conditional and mention admission policy:\n%s", out)
+	}
+	if !strings.Contains(out, "platform authentication checks passed") {
+		t.Fatalf("the output may only say the platform checks passed when they did:\n%s", out)
+	}
+}
+
+func TestInstallerRefusalDoesNotVouchForAPlatformItCouldNotRead(t *testing.T) {
+	data := akslikeData(t)
+	delete(data, "client-ca-file")
+	var stdout, stderr bytes.Buffer
+	connect := func(string, string) (aggregation.Cluster, error) {
+		return fakeCluster{data: data, dryRunErr: apierrors.NewForbidden(schema.GroupResource{Resource: "apiservices"}, "x", errors.New("no"))}, nil
+	}
+	if code := run([]string{"--kubeconfig", "k"}, &stdout, &stderr, connect); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	out := stdout.String()
+	if strings.Contains(out, "platform authentication checks passed") || !strings.Contains(out, "could not be established") {
+		t.Fatalf("an unestablished platform check must not be reported as passed:\n%s", out)
+	}
 }
 
 func TestConnectionFailureExitsOneWithoutAReport(t *testing.T) {

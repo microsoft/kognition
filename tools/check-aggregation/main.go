@@ -92,7 +92,13 @@ func renderText(w io.Writer, report aggregation.Report) {
 	case report.PlatformRefused():
 		_, _ = fmt.Fprintln(w, "The action API must not be installed on this cluster as it is.")
 	case report.Overall == aggregation.Refused:
-		_, _ = fmt.Fprintln(w, "The platform is not the problem: the identity running this check cannot create what the installer needs. Run it again with the installing identity.")
+		_, _ = fmt.Fprintln(w, "An installer check was refused. That can mean the identity running this check lacks a right, or that an admission policy rejects the object even for an administrator; read the detail above.")
+		if report.PlatformUnestablished() {
+			_, _ = fmt.Fprintln(w, "Some platform checks could not be established, so this is not a clean platform result.")
+		} else {
+			_, _ = fmt.Fprintln(w, "The platform authentication checks passed.")
+		}
+		_, _ = fmt.Fprintln(w, "Run the check again as the installing identity; if it is still refused, inspect the admission policies that apply to the object named above.")
 	case report.Overall == aggregation.Unknown:
 		_, _ = fmt.Fprintln(w, "Something could not be established; do not assume the platform is safe.")
 	}
