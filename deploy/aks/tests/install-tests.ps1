@@ -66,11 +66,13 @@ try {
     $global:aksFreshTest.Workloads = 'team-a,team-b'
     $parameters.WorkloadNamespace = @('team-a', 'team-b')
     $parameters.EnableKnowledgePgvector = $true
+    $parameters.EnableKnowledgeGateway = $true
     $parameters.ToolGatewayPrivateEgress = @(@{ namespaceSelector = @{ 'kubernetes.io/metadata.name' = 'tools' }; podSelector = @{ app = 'sandbox' }; ports = @(8080) })
     & $installer @parameters
     $installed = $global:aksFreshTest.Values
     Assert-True ($installed.kbPgvector.enabled -eq $true -and $installed.kbPgvector.auth.password -match '^[A-Za-z0-9]{32}$') 'Knowledge pgvector is enabled with a generated password'
     Assert-True ($installed.toolGateway.privateEgress[0].podSelector.app -eq 'sandbox') 'Approved Tool targets reach the installed values'
+    Assert-True ($installed.knowledgeGateway.enabled -eq $true -and $installed.knowledgeGateway.tls.secretName -eq 'demo-knowledge-client-tls') 'The Knowledge Gateway switch reaches the installed values with the release-scoped Secret names'
     Write-Output 'PASS: AKS fresh installation delegates target selection, credentials and controller startup to the checked installer.'
 } finally {
     Remove-Variable aksFreshTest -Scope Global

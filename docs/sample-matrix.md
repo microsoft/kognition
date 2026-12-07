@@ -186,29 +186,29 @@ All shown fields are required.
   full bundle only through this profile (it maps `default` to `kognition-work`).
 - Install the knowledge provider chart so the `PgvectorBackend` CRD exists.
   The installer stops before writing anything, naming the chart, when it is
-  missing:
-
-  ```bash
-  helm upgrade --install kognition-knowledge deploy/helm/kognition-knowledge-pgvector --namespace kognition-system
-  ```
-
-  The default values install only the CRD. The pgvector-backed KnowledgeBases
-  also need the provider adapter (`adapter.enabled`, see
-  [Knowledge providers](knowledge-providers.md)); without it their Agents report
-  "knowledge provider ingestion is not configured" and the inline KBs still work.
-- Complete the reviewed governed platform upgrade, activation, Knowledge Gateway
-  and Pgvector CPI adapter setup first. All bundled pgvector KBs currently
-  consume `kognition-work`, so that is the required adapter namespace.
-- Pre-provision `sample-db` and `sample-ca` in `kognition-work`, using the exact
-  keys above. The installer checks key presence before writing sample resources.
-  The operator must verify the scoped database roles, schema/table and TLS peer
-  identity; key presence alone cannot prove these properties.
-  Kognition does not ship this database. `sample-db` holds the username and
-  password of a role on a TLS-enabled PostgreSQL with the `vector` extension at
-  `knowledgeBackend.host` (database `sample_knowledge`, table `sample_chunks`),
-  and `sample-ca` holds the CA that signed its server certificate under `ca.crt`.
-  Placeholder Secrets satisfy the key check and let the rest of the bundle
-  install, but the pgvector-backed KBs then cannot index.
+  missing. The scripted sequence in
+  [Knowledge provider for the governed samples](getting-started/aks.md#knowledge-provider-for-the-governed-samples)
+  installs it together with the adapter.
+- The pgvector-backed KnowledgeBases need three things: the Knowledge Gateway,
+  the provider adapter and a TLS PostgreSQL with the `vector` extension. Without
+  them their Agents report "knowledge provider ingestion is not configured"
+  (the inline KBs still work). The installer checks all three before writing
+  anything and names each one that is missing, with the step that provides it.
+  All bundled pgvector KBs consume `kognition-work`, so that is the required
+  adapter namespace.
+- The database needs the Secrets `sample-db` and `sample-ca` in `kognition-work`,
+  using the exact keys above. For a sample run,
+  [Install-SampleKnowledgeDatabase.ps1](../deploy/aks/Install-SampleKnowledgeDatabase.ps1)
+  creates a clearly labelled, TLS-only fixture database and both Secrets. It is a
+  sample fixture, not a production database; Kognition does not ship one. To use
+  your own database instead, provision a role on a TLS-enabled PostgreSQL with the
+  `vector` extension at `knowledgeBackend.host` (database `sample_knowledge`,
+  table `sample_chunks`, created from the schema the provider requires), put the
+  username and password in `sample-db`, and the CA that signed its server
+  certificate under `ca.crt` in `sample-ca`. The operator must verify the scoped
+  database roles, schema/table and TLS peer identity; key presence alone cannot
+  prove these properties. Placeholder Secrets satisfy the key check but the
+  pgvector-backed KBs then cannot index.
 - Allow the Tool Gateway to reach the in-cluster Tool sandbox. Its NetworkPolicy
   denies private addresses by default, so tool calls to the sandbox in
   `kognition-providers` time out (`ToolTimeout`) until `toolGateway.privateEgress`

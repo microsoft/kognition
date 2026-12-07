@@ -118,4 +118,29 @@ foreach ($incomplete in @(@{ podSelector = @{ app = 'x' }; ports = @(8080) }, @{
     try { & $generator -ImageRegistry demotest.azurecr.io -ImageTag build-123 -ToolGatewayPrivateEgress @($incomplete) | Out-Null } catch { $rejected = $true }
     Assert-True $rejected 'A private egress rule needs a namespace selector, a pod selector and ports'
 }
+# The Knowledge Gateway is off unless asked for, and its provider wiring matches the shared names.
+Assert-True (-not $values.ContainsKey('knowledgeGateway')) 'The Knowledge Gateway stays disabled unless requested'
+. (Join-Path $PSScriptRoot '../KnowledgeProviderNames.ps1')
+$names = Get-KnowledgeProviderNames -Namespace kognition-system -Release kognition
+$gatewayValues = & $generator -ImageRegistry demotest.azurecr.io -ImageTag build-123 -EnableKnowledgeGateway | ConvertFrom-Json -AsHashtable
+$gateway = $gatewayValues.knowledgeGateway
+Assert-True ($gateway.enabled -eq $true) 'The switch enables the Knowledge Gateway'
+Assert-True ($gateway.image.tag -eq 'build-123') 'The gateway image uses the installation tag'
+Assert-True ($gateway.provider.name -eq 'pgvector' -and $gateway.provider.address -eq "$($names.AdapterHost):9443") 'The gateway targets the pgvector adapter service'
+Assert-True ($gateway.provider.serverName -eq $names.AdapterHost) 'The gateway verifies the adapter certificate name'
+Assert-True ($gateway.provider.peerURI -eq $names.ProviderPeerUri) 'The gateway pins the adapter peer identity'
+Assert-True ($gateway.provider.configuration.kind -eq 'PgvectorBackend' -and $gateway.provider.configuration.apiGroup -eq 'pgvector.knowledge.kognition.dev') 'The gateway reads PgvectorBackend configuration'
+Assert-True ($gateway.tls.secretName -eq $names.ClientTlsSecret -and $gateway.runtimeTLS.secretName -eq $names.RuntimeTlsSecret) 'TLS Secret names match the certificate script'
+Assert-True ($gateway.runtimeTLS.serverName -eq $names.GatewayHost) 'Agent runtimes verify the gateway service name'
+$gatewayPath = [IO.Path]::GetTempFileName()
+try {
+    $gatewayValues | ConvertTo-Json -Depth 12 | Set-Content $gatewayPath
+    $gatewayManifest = (& helm template kognition $chart --namespace kognition-system --kube-version 1.30.3 -f $gatewayPath) -join "`n"
+    if ($LASTEXITCODE -ne 0) { throw 'Knowledge Gateway Helm rendering failed.' }
+    Assert-True ($gatewayManifest.Contains('demotest.azurecr.io/kognition-knowledge-gateway:build-123')) 'The gateway image must be registry-qualified and versioned'
+    Assert-True ($gatewayManifest.Contains("name: $($names.GatewayService)")) 'The rendered gateway Service has the name the certificates use'
+} finally {
+    Remove-Item $gatewayPath -ErrorAction SilentlyContinue
+}
+
 Write-Output 'PASS: Kubernetes runtime base, single persistent database, existing credentials, versioned registry images, gateways, ingestion and no GPU/public ingress'

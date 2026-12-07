@@ -14,6 +14,7 @@ $global:SampleProfileTestEvents = [Collections.Generic.List[object]]::new()
 $global:SampleProfileTestFailure = ''
 $global:SampleProfileTestInstance = $null
 $global:SampleProfileTestEnrollment = 'kognition-work'
+$global:SampleProfileTestProviders = @{ gateway = 'ready'; adapter = 'ready' }
 
 function Assert-True([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }
@@ -35,6 +36,16 @@ function global:kubectl {
     $documents = if ($body -and $command -match '^(apply|label) ') { @(ConvertFrom-Yaml -Yaml $body -AllDocuments) } else { @() }
     $global:SampleProfileTestEvents.Add(@{ command = $command; documents = $documents })
     $global:LASTEXITCODE = 0
+    if ($command -like 'get pods *' -and $command -match 'app\.kubernetes\.io/component=(knowledge-gateway|knowledge-pgvector)') {
+        $key = if ($Matches[1] -eq 'knowledge-gateway') { 'gateway' } else { 'adapter' }
+        $state = $global:SampleProfileTestProviders[$key]
+        $items = switch ($state) {
+            'ready' { @(@{ metadata = @{ name = "$($Matches[1])-0" }; status = @{ conditions = @(@{ type = 'Ready'; status = 'True' }) } }) }
+            'notready' { @(@{ metadata = @{ name = "$($Matches[1])-0" }; status = @{ conditions = @(@{ type = 'Ready'; status = 'False' }) } }) }
+            default { @() }
+        }
+        return (@{ items = @($items) } | ConvertTo-Json -Depth 10 -Compress)
+    }
     if ($command -like 'get deployment *') {
         return (@{ items = @(@{ spec = @{ template = @{
             metadata = @{ labels = @{ 'app.kubernetes.io/instance' = 'kognition' } }
@@ -43,6 +54,7 @@ function global:kubectl {
     }
     if ($command -like 'get secret *') {
         Assert-True ($command -notmatch 'kognition-system|kognition-kb-pgvector') 'Governed install must never read the platform admin database Secret.'
+        if ($global:SampleProfileTestFailure -eq 'nosecret') { $global:LASTEXITCODE = 1; return }
         return '{"data":{"username":"ZmFrZQ==","password":"ZmFrZQ==","ca.crt":"ZmFrZQ=="}}'
     }
     if ($command -like 'get crd secretrefs.kognition.dev*') { return }
@@ -295,6 +307,27 @@ spec:
     $global:SampleProfileTestFailure = ''
     Assert-AzureSampleBackendPrerequisites -Namespaces @('kognition-work')
 
+    # Each missing prerequisite is named once, with the step that provides it.
+    $global:SampleProfileTestProviders = @{ gateway = 'missing'; adapter = 'missing' }
+    $global:SampleProfileTestFailure = 'nosecret'
+    $message = ''
+    try { Assert-AzureSampleBackendPrerequisites -Namespaces @('kognition-work') } catch { $message = $_.Exception.Message }
+    Assert-True ($message -like '*Knowledge Gateway*-EnableKnowledgeGateway*') 'A missing Knowledge Gateway is named with the switch that installs it.'
+    Assert-True ($message -like '*pgvector adapter*New-KnowledgeProviderValues.ps1*') 'A missing adapter is named with the script that configures it.'
+    Assert-True ($message -like '*sample-db*Install-SampleKnowledgeDatabase.ps1*') 'A missing database Secret is named with the fixture script.'
+    $global:SampleProfileTestFailure = ''
+    $global:SampleProfileTestProviders = @{ gateway = 'ready'; adapter = 'notready' }
+    $message = ''
+    try { Assert-AzureSampleBackendPrerequisites -Namespaces @('kognition-work') } catch { $message = $_.Exception.Message }
+    Assert-True ($message -like '*pgvector adapter*not ready*' -and $message -notlike '*Knowledge Gateway*' -and $message -notlike '*Install-SampleKnowledgeDatabase*') 'Only the unready adapter is reported.'
+    $global:SampleProfileTestProviders = @{ gateway = 'ready'; adapter = 'ready' }
+    Assert-AzureSampleBackendPrerequisites -Namespaces @('kognition-work')
+
+    # The bundle's deliberately unclaimed MemoryVolume is reported Released, which must not block the final gate.
+    $phases = Get-AzureSampleReadinessPhases
+    Assert-True ($phases['memoryvolumes'] -contains 'Released') 'The sample bundle readiness gate accepts the unclaimed MemoryVolume phase.'
+    Assert-True ($phases['knowledgebases'] -contains 'Ready' -and $phases['knowledgebases'] -notcontains 'Failed') 'KnowledgeBases must still be Ready.'
+
     New-Item -ItemType Directory -Path (Join-Path $scratch 'samples') | Out-Null
     Copy-Item (Join-Path $repoRoot 'make.ps1') (Join-Path $scratch 'make.ps1')
     Copy-Item (Join-Path $repoRoot 'samples\azure-settings.ps1') (Join-Path $scratch 'samples\azure-settings.ps1')
@@ -399,5 +432,5 @@ AZURE_CLIENT_SECRET=fake-test-only
     Remove-Item Function:\kubectl -ErrorAction SilentlyContinue
     Remove-Item Function:\helm -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $scratch -Recurse -Force
-    Remove-Variable SampleProfileTestEvents, SampleProfileTestFailure, SampleProfileTestInstance, SampleProfileTestEnrollment -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable SampleProfileTestEvents, SampleProfileTestFailure, SampleProfileTestInstance, SampleProfileTestEnrollment, SampleProfileTestProviders -Scope Global -ErrorAction SilentlyContinue
 }

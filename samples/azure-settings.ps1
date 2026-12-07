@@ -245,6 +245,24 @@ function ConvertTo-GovernedSampleDocuments {
     }
 }
 
+function Get-AzureSampleReadinessPhases {
+    @{
+        agents                 = @('Running', 'Ready')
+        agentinstances         = @('Running', 'Ready')
+        agentjobs              = @('Running', 'Ready')
+        models                 = @('Ready')
+        knowledgebases         = @('Ready')
+        knowledgebaseclaims    = @('Bound')
+        knowledgebaseindexruns = @('Succeeded')
+        memoryclaims           = @('Bound')
+        # samples/memory/memoryvolume.yaml declares a volume with no claim on purpose;
+        # the controller reports that as Released ("volume has no active claim").
+        memoryvolumes          = @('Ready', 'Bound', 'Released')
+        agentidentities        = @('Ready')
+        workflowruns           = @('Running', 'Ready')
+    }
+}
+
 function Assert-AzureSampleBackendPrerequisites {
     param([string[]]$Namespaces, [object]$Profile = (Get-AzureSampleProfile))
     if (-not $Profile) { return }
@@ -253,20 +271,41 @@ function Assert-AzureSampleBackendPrerequisites {
         throw 'The PgvectorBackend CRD is not installed, so the governed knowledge backend cannot be applied. Install the knowledge provider chart first: helm upgrade --install kognition-knowledge deploy/helm/kognition-knowledge-pgvector --namespace <installation namespace> (see docs/knowledge-providers.md).'
     }
     $backend = $Profile['knowledgeBackend']
+    $gaps = [System.Collections.Generic.List[string]]::new()
+    foreach ($component in @(
+        @{ Label = 'component=knowledge-gateway'; Name = 'Knowledge Gateway'; Missing = 'is not installed. Install the runtime with -EnableKnowledgeGateway (deploy/aks/Install-RuntimeBase.ps1).' }
+        @{ Label = 'component=knowledge-pgvector'; Name = 'pgvector adapter'; Missing = 'is not installed. Render its values with deploy/aks/New-KnowledgeProviderValues.ps1 and install the kognition-knowledge-pgvector chart with them.' }
+    )) {
+        $json = (& kubectl get pods -A -l "app.kubernetes.io/$($component.Label)" -o json 2>$null | Out-String)
+        $items = @()
+        if ($LASTEXITCODE -eq 0 -and $json.Trim()) { $items = @(($json | ConvertFrom-Json).items) }
+        $isReady = { param($pod) $pod.PSObject.Properties['status'] -and $pod.status.PSObject.Properties['conditions'] -and @($pod.status.conditions | Where-Object { $_.type -eq 'Ready' -and $_.status -eq 'True' }).Count -gt 0 }
+        if ($items.Count -eq 0) {
+            $gaps.Add("The $($component.Name) $($component.Missing)")
+        } elseif (@($items | Where-Object { & $isReady $_ }).Count -eq 0) {
+            $gaps.Add("The $($component.Name) is not ready. Inspect it with: kubectl get pods -A -l app.kubernetes.io/$($component.Label)")
+        }
+    }
     foreach ($ns in ($Namespaces | Select-Object -Unique)) {
         foreach ($reference in @(
             @{ name = $backend['credentialsSecretRef']['name']; keys = @($backend['credentialsSecretRef']['usernameKey'], $backend['credentialsSecretRef']['passwordKey']) },
             @{ name = $backend['tls']['caSecretRef']['name']; keys = @($backend['tls']['caSecretRef']['key']) }
         )) {
             $secretJSON = (& kubectl get secret $reference.name -n $ns -o json 2>$null | Out-String)
-            if ($LASTEXITCODE -ne 0) { throw "Provision the governed backend Secret '$($reference.name)' in '$ns' before installing samples." }
+            if ($LASTEXITCODE -ne 0) {
+                $gaps.Add("Secret '$($reference.name)' is missing in '$ns'. Create the sample database and both Secrets with deploy/aks/Install-SampleKnowledgeDatabase.ps1, or provision your own TLS PostgreSQL with the vector extension and these Secrets.")
+                continue
+            }
             $secret = $secretJSON | ConvertFrom-Json
             foreach ($key in $reference.keys) {
                 if (-not $secret.data -or -not $secret.data.PSObject.Properties[$key] -or -not $secret.data.$key) {
-                    throw "Governed backend Secret '$($reference.name)' in '$ns' requires key '$key'."
+                    $gaps.Add("Governed backend Secret '$($reference.name)' in '$ns' requires key '$key'.")
                 }
             }
         }
+    }
+    if ($gaps.Count -gt 0) {
+        throw ("Governed sample prerequisites are not met:`n - " + ($gaps -join "`n - ") + "`nSee docs/sample-matrix.md#prerequisites-and-safety-contract.")
     }
 }
 

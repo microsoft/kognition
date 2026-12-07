@@ -81,6 +81,14 @@ jobs:
         run: bash .github/scripts/test-trace-cli.sh
       - name: Test trace CLI git integration
         run: bash .github/scripts/test-trace-cli-git.sh
+      - name: Test AKS knowledge provider scripts
+        shell: pwsh
+        run: |
+          ./deploy/aks/tests/runtime-values-tests.ps1
+          ./deploy/aks/tests/install-tests.ps1
+          ./deploy/aks/tests/knowledge-provider-values-tests.ps1
+          ./deploy/aks/tests/knowledge-provider-tls-tests.ps1
+          ./deploy/aks/tests/sample-knowledge-database-tests.ps1
       - name: Verify first-party copyright headers
         shell: pwsh
         run: ./tools/copyright-headers.ps1 -Mode Check

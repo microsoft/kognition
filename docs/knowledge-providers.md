@@ -165,7 +165,10 @@ provision a database, credentials, schema or core provider registration.
 The core controller's provider-cleanup egress uses the same exact peer selectors
 and port as Knowledge Gateway. The adapter's explicit client list must allow
 the trusted gateway, controller and ingestion Jobs; it must not include Agent
-runtimes.
+runtimes. On AKS, [New-KnowledgeProviderValues.ps1](../deploy/aks/New-KnowledgeProviderValues.ps1)
+renders these values and [Initialize-KnowledgeProviderTls.ps1](../deploy/aks/Initialize-KnowledgeProviderTls.ps1)
+issues the mutual-TLS certificates with cert-manager; see the
+[AKS sequence](getting-started/aks.md#knowledge-provider-for-the-governed-samples).
 
 | Field | Contract |
 | --- | --- |
