@@ -343,6 +343,34 @@ function New-AzuriteConnectionString {
     return "DefaultEndpointsProtocol=http;AccountName=$($script:AzuriteAccountName);AccountKey=$AccountKey;BlobEndpoint=$BlobEndpoint/$($script:AzuriteAccountName);"
 }
 
+function Get-AzureSampleDescendantProcessIds {
+    param([Parameter(Mandatory)][int]$ProcessId, [PlatformID]$Platform = [Environment]::OSVersion.Platform)
+
+    $children = if ($Platform -eq [PlatformID]::Win32NT) {
+        @(Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId=$ProcessId" -ErrorAction SilentlyContinue | ForEach-Object { [int]$_.ProcessId })
+    } else {
+        @(& pgrep -P $ProcessId 2>$null | ForEach-Object { [int]$_ })
+    }
+    foreach ($child in $children) {
+        $child
+        Get-AzureSampleDescendantProcessIds -ProcessId $child -Platform $Platform
+    }
+}
+
+# Stops a process and everything it started. A kubectl version shim spawns the real client,
+# so stopping only the shim would leave the port-forward running with its log files open.
+function Stop-AzureSampleProcessTree {
+    param([Parameter(Mandatory)][int]$ProcessId)
+
+    # Collect before stopping: once the parent exits its children can no longer be found by it.
+    $ids = @(Get-AzureSampleDescendantProcessIds -ProcessId $ProcessId)
+    [array]::Reverse($ids)
+    foreach ($id in $ids + $ProcessId) {
+        Stop-Process -Id $id -Force -ErrorAction SilentlyContinue
+        Wait-Process -Id $id -Timeout 5 -ErrorAction SilentlyContinue
+    }
+}
+
 function Invoke-AzureSampleFixtureUpload {
     param([ValidateSet('azure', 's3')][string]$Provider, [string]$Namespace, [string]$Python, [string]$AccountKey)
 
@@ -388,7 +416,7 @@ function Invoke-AzureSampleFixtureUpload {
         & $Python (Join-Path $PSScriptRoot "$directory\upload_docs.py")
         if ($LASTEXITCODE -ne 0) { throw "Verified $Provider fixture upload failed; no KnowledgeBase was applied." }
     } finally {
-        if ($pf -and -not $pf.HasExited) { Stop-Process -Id $pf.Id -Force -ErrorAction SilentlyContinue }
+        if ($pf -and -not $pf.HasExited) { Stop-AzureSampleProcessTree -ProcessId $pf.Id }
         foreach ($name in $environment.Keys) { [Environment]::SetEnvironmentVariable($name, $environment[$name], 'Process') }
         Remove-Item -LiteralPath "$logBase.out", "$logBase.err" -Force -ErrorAction SilentlyContinue
     }

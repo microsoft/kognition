@@ -64,6 +64,26 @@ try {
     $child = Start-Process -FilePath (Join-Path $PSHOME 'pwsh') -ArgumentList @('-NoProfile', '-NonInteractive', '-Command', 'exit 0') -PassThru -Wait @processOptions
     try { Assert-Equal $child.ExitCode 0 'The host-specific options launch a real child process' } finally { $child.Dispose() }
 
+    # kubectl is often a version shim that spawns the real client, so stopping only the
+    # process we started would orphan the port-forward and keep its log files open.
+    $childMarker = Join-Path $scratch 'tree-child.pid'
+    $treeParent = Start-Process -FilePath (Join-Path $PSHOME 'pwsh') -PassThru @processOptions -ArgumentList @(
+        '-NoProfile', '-NonInteractive', '-Command',
+        "`$c = Start-Process -FilePath '$((Join-Path $PSHOME 'pwsh'))' -PassThru -ArgumentList '-NoProfile','-Command','Start-Sleep 120'; Set-Content -LiteralPath '$childMarker' -Value `$c.Id; Start-Sleep 120")
+    $treeChildId = 0
+    try {
+        $treeDeadline = [DateTime]::UtcNow.AddSeconds(30)
+        while (-not (Test-Path -LiteralPath $childMarker) -and [DateTime]::UtcNow -lt $treeDeadline) { Start-Sleep -Milliseconds 200 }
+        $treeChildId = [int](Get-Content -LiteralPath $childMarker -Raw)
+        Assert-Equal (@(Get-AzureSampleDescendantProcessIds -ProcessId $treeParent.Id) -contains $treeChildId) $true 'Descendant discovery finds the process our child started'
+        Stop-AzureSampleProcessTree -ProcessId $treeParent.Id
+        Assert-Equal ($null -eq (Get-Process -Id $treeParent.Id -ErrorAction SilentlyContinue)) $true 'The process tree stop ends the process we started'
+        Assert-Equal ($null -eq (Get-Process -Id $treeChildId -ErrorAction SilentlyContinue)) $true 'The process tree stop ends the grandchild a version shim would orphan'
+    } finally {
+        foreach ($leftover in @($treeParent.Id, $treeChildId)) { if ($leftover) { Stop-Process -Id $leftover -Force -ErrorAction SilentlyContinue } }
+        $treeParent.Dispose()
+    }
+
     foreach ($relative in @('make.ps1', 'samples\azure-settings.ps1', 'samples\knowledge-base-blob-azure\apply.ps1', 'samples\knowledge-base-blob-s3\apply.ps1')) {
         $tokens = $null
         $parseErrors = $null
