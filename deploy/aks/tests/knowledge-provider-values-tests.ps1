@@ -62,12 +62,10 @@ foreach ($bad in @('sha256:abc', 'latest', '')) {
     try { & $generator @badArguments | Out-Null } catch { $rejected = $true }
     Assert-True $rejected "Adapter image digest '$bad' must be refused"
 }
-foreach ($missing in @('CredentialSecret', 'DatabasePodLabel')) {
-    $rejected = $false
-    $badArguments = $arguments.Clone()
-    $badArguments.Remove($missing)
-    try { & $generator @badArguments | Out-Null } catch { $rejected = $true }
-    Assert-True $rejected "$missing is required"
+$command = Get-Command $generator
+foreach ($required in @('CredentialSecret', 'DatabasePodLabel', 'DatabaseAddress', 'DatabaseNamespace', 'WatchNamespace', 'WorkloadNamespace', 'AdapterImageDigest')) {
+    $mandatory = @($command.Parameters[$required].Attributes | Where-Object { $_ -is [Management.Automation.ParameterAttribute] -and $_.Mandatory }).Count -gt 0
+    Assert-True $mandatory "$required must be mandatory"
 }
 
 Write-Output 'PASS: knowledge provider adapter values are digest-pinned, scoped to named Secrets and trust only the core callers'
