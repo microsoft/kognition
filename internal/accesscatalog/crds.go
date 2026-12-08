@@ -81,6 +81,8 @@ func (c Catalog) VerifyShippedCRDs(crds []ShippedCRD) error {
 		switch {
 		case kind.Class == "":
 			problems = append(problems, fmt.Sprintf("kind %s has no access class", kind.Name))
+		case kind.Class == ClassAction:
+			problems = append(problems, fmt.Sprintf("kind %s is classified as an action; actions are listed in Actions, not Kinds", kind.Name))
 		case !validClass(kind.Class):
 			problems = append(problems, fmt.Sprintf("kind %s has unknown access class %q", kind.Name, kind.Class))
 		}
@@ -121,7 +123,7 @@ func (c Catalog) VerifyShippedCRDs(crds []ShippedCRD) error {
 func validClass(class Class) bool {
 	switch class {
 	case ClassConfig, ClassKnowledge, ClassSubmit, ClassRuntime, ClassData, ClassGrant, ClassCredential,
-		ClassGovernance, ClassDecision, ClassPlatform, ClassClass, ClassSystem, ClassEvidence:
+		ClassGovernance, ClassDecision, ClassPlatform, ClassClass, ClassSystem, ClassEvidence, ClassAction:
 		return true
 	}
 	return false

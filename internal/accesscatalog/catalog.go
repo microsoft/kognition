@@ -22,6 +22,10 @@ import (
 // APIGroup is the API group of every Kognition resource.
 const APIGroup = "kognition.dev"
 
+// ActionAPIGroup is the API group of the aggregated action API (ADR-0035). Its resources
+// are not CRDs and store nothing, so they are listed as Actions, not Kinds.
+const ActionAPIGroup = "actions.kognition.dev"
+
 const rbacAPIGroup = "rbac.authorization.k8s.io"
 
 // Class groups kinds by the consequence of granting access to them.
@@ -56,6 +60,10 @@ const (
 	// It holds user names and justification text, so it is auditor-only and no
 	// human role writes it.
 	ClassEvidence Class = "evidence"
+	// ClassAction is a command or result the aggregated action API serves in its own
+	// group. It stores nothing; the right to create one does not replace the checks the
+	// server makes on the underlying resource.
+	ClassAction Class = "action"
 )
 
 // Scope is whether a kind is namespaced or cluster-scoped.
@@ -86,11 +94,21 @@ type Kind struct {
 	Class    Class
 }
 
-// Grant gives verbs on resources. Resources come from classes, named kinds, or
-// an explicit list for API groups outside Kognition.
+// Action is a namespaced resource the aggregated action API serves in ActionAPIGroup. It
+// is not a CRD. Verbs are the only verbs the server serves on it, so a role cannot be
+// granted a verb that has no behavior behind it.
+type Action struct {
+	Name     string
+	Resource string
+	Verbs    []string
+}
+
+// Grant gives verbs on resources. Resources come from classes, named kinds, named
+// actions, or an explicit list for API groups outside Kognition.
 type Grant struct {
 	Classes       []Class
 	Kinds         []string
+	Actions       []string
 	Subresource   string
 	Verbs         []string
 	APIGroup      string
@@ -107,10 +125,12 @@ type Role struct {
 	Grants      []Grant
 }
 
-// Catalog is the classification of kinds and the roles built from it.
+// Catalog is the classification of kinds, the action resources and the roles built
+// from them.
 type Catalog struct {
-	Kinds []Kind
-	Roles []Role
+	Kinds   []Kind
+	Actions []Action
+	Roles   []Role
 }
 
 var (
@@ -223,13 +243,23 @@ func shippedKinds() []Kind {
 	}
 }
 
+// shippedActions is ADR-0035 decision 1. Each action is a command or a read by name:
+// nothing here lists, watches, updates or deletes.
+func shippedActions() []Action {
+	return []Action{
+		{Name: "AgentInvocation", Resource: "agentinvocations", Verbs: []string{"create", "get"}},
+		{Name: "RuntimeApprovalDecision", Resource: "runtimeapprovaldecisions", Verbs: []string{"create"}},
+		{Name: "RuntimeApprovalReconciliation", Resource: "runtimeapprovalreconciliations", Verbs: []string{"create"}},
+	}
+}
+
 // namespaceRoleNames are the roles bound per namespace. kognition-access-admin may
 // bind exactly these ClusterRoles. It must not bind the cluster-bound roles: a
 // RoleBinding to one still grants its namespaced rules, which would let a
 // namespace administrator delegate platform-owned rights.
 var namespaceRoleNames = []string{
 	"kognition-viewer", "kognition-run-viewer", "kognition-data-reader", "kognition-builder",
-	"kognition-curator", "kognition-consumer", "kognition-chat", "kognition-operator", "kognition-approver",
+	"kognition-curator", "kognition-consumer", "kognition-chat", "kognition-invoker", "kognition-operator", "kognition-approver",
 	"kognition-autonomy-reviewer", "kognition-policy-admin", "kognition-grant-admin",
 	"kognition-access-admin", "kognition-auditor",
 }
@@ -276,7 +306,15 @@ func shippedRoles() []Role {
 		},
 		{
 			Name: "kognition-chat", Binding: BindingNamespace,
-			Summary: "Chat with agents the caller may invoke. Holders can read every chat result in the namespace.",
+			Summary: "Chat with agents the caller may invoke. Holders can read every chat result in the namespace until the clients use the action API.",
+			Grants: []Grant{
+				{Kinds: []string{"AgentInstance"}, Verbs: []string{"create", "get"}},
+				{Actions: []string{"AgentInvocation"}, Verbs: []string{"create", "get"}},
+			},
+		},
+		{
+			Name: "kognition-invoker", Binding: BindingNamespace,
+			Summary: "Create agent instances directly and read their results, for trusted automation. Holders can read every chat result in the namespace.",
 			Grants:  []Grant{{Kinds: []string{"AgentInstance"}, Verbs: []string{"create", "get"}}},
 		},
 		{
@@ -285,6 +323,7 @@ func shippedRoles() []Role {
 			Grants: []Grant{
 				runViewer,
 				{Kinds: []string{"RuntimeApproval"}, Subresource: "reconcile", Verbs: []string{"reconcile"}},
+				{Actions: []string{"RuntimeApprovalReconciliation"}, Verbs: []string{"create"}},
 			},
 		},
 		{
@@ -294,6 +333,7 @@ func shippedRoles() []Role {
 				{Kinds: []string{"RuntimeApproval"}, Verbs: verbsRead},
 				{Kinds: []string{"ApprovalDecision"}, Verbs: []string{"get", "list", "watch", "create"}},
 				{Kinds: []string{"RuntimeApproval"}, Subresource: "decision", Verbs: []string{"approve", "reject"}},
+				{Actions: []string{"RuntimeApprovalDecision"}, Verbs: []string{"create"}},
 			},
 		},
 		{
@@ -356,7 +396,7 @@ func shippedRoles() []Role {
 // Default returns the shipped catalog. The caller owns it: every slice is a copy, so
 // editing one grant cannot change another role, the package defaults or a later call.
 func Default() Catalog {
-	return Catalog{Kinds: shippedKinds(), Roles: cloneRoles(shippedRoles())}
+	return Catalog{Kinds: shippedKinds(), Actions: shippedActions(), Roles: cloneRoles(shippedRoles())}
 }
 
 func cloneRoles(roles []Role) []Role {
@@ -376,6 +416,7 @@ func cloneGrants(grants []Grant) []Grant {
 	for i, grant := range grants {
 		grant.Classes = slices.Clone(grant.Classes)
 		grant.Kinds = slices.Clone(grant.Kinds)
+		grant.Actions = slices.Clone(grant.Actions)
 		grant.Verbs = slices.Clone(grant.Verbs)
 		grant.Resources = slices.Clone(grant.Resources)
 		grant.ResourceNames = slices.Clone(grant.ResourceNames)

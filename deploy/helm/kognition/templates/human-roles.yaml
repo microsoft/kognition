@@ -212,6 +212,29 @@ metadata:
     kognition.dev/access-role: chat
 rules:
   - apiGroups:
+    - actions.kognition.dev
+    resources:
+    - agentinvocations
+    verbs:
+    - create
+    - get
+  - apiGroups:
+    - kognition.dev
+    resources:
+    - agentinstances
+    verbs:
+    - create
+    - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kognition-invoker
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+    kognition.dev/access-role: invoker
+rules:
+  - apiGroups:
     - kognition.dev
     resources:
     - agentinstances
@@ -227,6 +250,12 @@ metadata:
     {{- include "kognition.labels" . | nindent 4 }}
     kognition.dev/access-role: operator
 rules:
+  - apiGroups:
+    - actions.kognition.dev
+    resources:
+    - runtimeapprovalreconciliations
+    verbs:
+    - create
   - apiGroups:
     - kognition.dev
     resources:
@@ -259,6 +288,12 @@ metadata:
     {{- include "kognition.labels" . | nindent 4 }}
     kognition.dev/access-role: approver
 rules:
+  - apiGroups:
+    - actions.kognition.dev
+    resources:
+    - runtimeapprovaldecisions
+    verbs:
+    - create
   - apiGroups:
     - kognition.dev
     resources:
@@ -410,6 +445,7 @@ rules:
     - kognition-curator
     - kognition-data-reader
     - kognition-grant-admin
+    - kognition-invoker
     - kognition-operator
     - kognition-policy-admin
     - kognition-run-viewer

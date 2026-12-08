@@ -14,7 +14,7 @@ import (
 // declaration order, from authored definitions to internal state.
 var classOrder = []Class{
 	ClassConfig, ClassKnowledge, ClassSubmit, ClassRuntime, ClassData, ClassGrant,
-	ClassCredential, ClassGovernance, ClassDecision, ClassPlatform, ClassClass, ClassSystem, ClassEvidence,
+	ClassCredential, ClassGovernance, ClassDecision, ClassPlatform, ClassClass, ClassSystem, ClassEvidence, ClassAction,
 }
 
 // classSummaries explains what granting access to each class means. A class that
@@ -33,6 +33,7 @@ var classSummaries = map[Class]string{
 	ClassClass:      "Cluster-scoped classes that definitions refer to.",
 	ClassSystem:     "Internal controller state. No role grants humans write access to it.",
 	ClassEvidence:   "Sealed audit evidence the controller projects from the audit ledger. It holds user names and reviewer justifications, so only the auditor and platform administrator read it, and no human role writes it.",
+	ClassAction:     "Commands and results that the aggregated action API serves in the `" + ActionAPIGroup + "` group, not CRDs in `" + APIGroup + "`. The server stores nothing; it still checks the right on the underlying Kognition resource, so these rights add a path and never replace that check.",
 }
 
 // RenderReferenceMarkdown renders the role and class reference for the
@@ -56,6 +57,11 @@ func (c Catalog) RenderReferenceMarkdown() []byte {
 		for _, kind := range c.Kinds {
 			if kind.Class == class {
 				kinds = append(kinds, "`"+kind.Name+"`")
+			}
+		}
+		if class == ClassAction {
+			for _, action := range c.Actions {
+				kinds = append(kinds, "`"+action.Name+"`")
 			}
 		}
 		if len(kinds) == 0 {
@@ -85,6 +91,9 @@ func describeGrant(grant Grant) string {
 			name += "/" + grant.Subresource
 		}
 		subjects = append(subjects, "`"+name+"`")
+	}
+	for _, action := range grant.Actions {
+		subjects = append(subjects, "`"+action+"`")
 	}
 	for _, resource := range grant.Resources {
 		subjects = append(subjects, "`"+grant.APIGroup+" "+resource+"`")

@@ -204,6 +204,13 @@ func TestRenderedHumanRolesReferenceOnlyInstalledKinds(test *testing.T) {
 	for _, crd := range crds {
 		installed[crd.Resource] = true
 	}
+	served := map[string]bool{}
+	for _, action := range accesscatalog.Default().Actions {
+		served[action.Resource] = true
+	}
+	if len(served) == 0 {
+		test.Fatal("the catalog lists no action resources; the check would pass vacuously")
+	}
 	chart := renderHumanRoleChart(test, "--set", "mode=kubernetes")
 	if len(chart.roles) == 0 {
 		test.Fatal("no human roles were rendered")
@@ -217,6 +224,12 @@ func TestRenderedHumanRolesReferenceOnlyInstalledKinds(test *testing.T) {
 						base, _, _ := strings.Cut(resource, "/")
 						if !installed[base] {
 							test.Errorf("%s names %s, which is not an installed CRD", name, resource)
+						}
+					}
+				case accesscatalog.ActionAPIGroup:
+					for _, resource := range rule.Resources {
+						if !served[resource] {
+							test.Errorf("%s names %s, which the action API does not serve", name, resource)
 						}
 					}
 				case "rbac.authorization.k8s.io":
