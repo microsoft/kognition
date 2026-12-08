@@ -32,9 +32,21 @@ var (
 )
 
 type expectedGrant struct {
-	kinds []string
-	sub   string
-	verbs []string
+	kinds   []string
+	actions []string
+	sub     string
+	verbs   []string
+}
+
+// expectedActions is ADR-0035 decision 1 encoded independently of the catalog: the
+// resources the aggregated action API serves, and the only verbs it serves on each.
+var expectedActions = map[string]struct {
+	resource string
+	verbs    []string
+}{
+	"AgentInvocation":               {resource: "agentinvocations", verbs: []string{"create", "get"}},
+	"RuntimeApprovalDecision":       {resource: "runtimeapprovaldecisions", verbs: []string{"create"}},
+	"RuntimeApprovalReconciliation": {resource: "runtimeapprovalreconciliations", verbs: []string{"create"}},
 }
 
 type expectedRole struct {
@@ -98,15 +110,23 @@ func expectedRoles() []expectedRole {
 			{kinds: []string{"Workflow"}, verbs: []string{"use"}},
 			{kinds: []string{"Agent"}, verbs: []string{"invoke"}},
 		}},
+		// Chat keeps its direct instance rights until the CLI and Studio move to the action
+		// API in the same change that removes them (ADR-0035 OD-7f).
 		{name: "kognition-chat", binding: BindingNamespace, grants: []expectedGrant{
+			{kinds: []string{"AgentInstance"}, verbs: []string{"create", "get"}},
+			{actions: []string{"AgentInvocation"}, verbs: []string{"create", "get"}},
+		}},
+		{name: "kognition-invoker", binding: BindingNamespace, grants: []expectedGrant{
 			{kinds: []string{"AgentInstance"}, verbs: []string{"create", "get"}},
 		}},
 		{name: "kognition-operator", binding: BindingNamespace, grants: append(append([]expectedGrant{}, runViewer...),
-			expectedGrant{kinds: []string{"RuntimeApproval"}, sub: "reconcile", verbs: []string{"reconcile"}})},
+			expectedGrant{kinds: []string{"RuntimeApproval"}, sub: "reconcile", verbs: []string{"reconcile"}},
+			expectedGrant{actions: []string{"RuntimeApprovalReconciliation"}, verbs: []string{"create"}})},
 		{name: "kognition-approver", binding: BindingNamespace, grants: []expectedGrant{
 			{kinds: []string{"RuntimeApproval"}, verbs: readVerbs},
 			{kinds: []string{"ApprovalDecision"}, verbs: []string{"get", "list", "watch", "create"}},
 			{kinds: []string{"RuntimeApproval"}, sub: "decision", verbs: []string{"approve", "reject"}},
+			{actions: []string{"RuntimeApprovalDecision"}, verbs: []string{"create"}},
 		}},
 		{name: "kognition-autonomy-reviewer", binding: BindingNamespace, grants: []expectedGrant{
 			{kinds: []string{"AutonomyReview", "TrustProfile"}, verbs: readVerbs},
@@ -136,6 +156,15 @@ func expectedRoles() []expectedRole {
 func (r expectedRole) allows(kind, sub, verb string) bool {
 	for _, grant := range r.grants {
 		if grant.sub == sub && contains(grant.kinds, kind) && contains(grant.verbs, verb) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r expectedRole) allowsAction(action, verb string) bool {
+	for _, grant := range r.grants {
+		if contains(grant.actions, action) && contains(grant.verbs, verb) {
 			return true
 		}
 	}
@@ -227,6 +256,22 @@ func TestGeneratedRulesMatchPlanMatrix(t *testing.T) {
 					}
 				}
 			}
+			for action, served := range expectedActions {
+				for _, verb := range requestVerbs {
+					want := role.allowsAction(action, verb)
+					if got := ruleAllows(rules, ActionAPIGroup, served.resource, verb, ""); got != want {
+						t.Errorf("%s %s: generated rules allow=%v, plan says %v", verb, action, got, want)
+					}
+					if permits := catalog.PermitsAction(role.name, action, verb); permits != want {
+						t.Errorf("%s %s: catalog PermitsAction=%v, plan says %v", verb, action, permits, want)
+					}
+					// An action is a different resource in a different group: a right on the
+					// CRD group's resource of the same name must not stand in for it.
+					if ruleAllows(rules, APIGroup, served.resource, verb, "") {
+						t.Errorf("%s holds %s on %s in the CRD group", role.name, verb, served.resource)
+					}
+				}
+			}
 		})
 	}
 }
@@ -274,7 +319,7 @@ func TestGeneratedRulesSafetyInvariants(t *testing.T) {
 					t.Errorf("non-resource URLs are not allowed: %v", rule.NonResourceURLs)
 				}
 				for _, group := range rule.APIGroups {
-					if group != APIGroup && !(group == rbacGroup && role.Name == "kognition-access-admin") {
+					if group != APIGroup && group != ActionAPIGroup && !(group == rbacGroup && role.Name == "kognition-access-admin") {
 						t.Errorf("API group %q is not allowed for %s", group, role.Name)
 					}
 				}
@@ -402,6 +447,7 @@ func TestNoRoleCombinesAuthoringDelegationAndDecisions(t *testing.T) {
 		}
 		if catalog.Permits(role.Name, "RuntimeApproval", "decision", "approve") ||
 			catalog.Permits(role.Name, "ApprovalDecision", "", "create") ||
+			catalog.PermitsAction(role.Name, "RuntimeApprovalDecision", "create") ||
 			catalog.Permits(role.Name, "AutonomyReview", "status", "update") {
 			duties++
 		}

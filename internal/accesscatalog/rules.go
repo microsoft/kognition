@@ -4,6 +4,7 @@
 package accesscatalog
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -36,6 +37,96 @@ func (c Catalog) kind(name string) (Kind, bool) {
 		}
 	}
 	return Kind{}, false
+}
+
+func (c Catalog) action(name string) (Action, bool) {
+	for _, action := range c.Actions {
+		if action.Name == name {
+			return action, true
+		}
+	}
+	return Action{}, false
+}
+
+// actionVerbs are the only verbs an action may serve. A verb is added here with the
+// ADR that gives it behavior, never ahead of it.
+var actionVerbs = map[string]bool{"create": true, "get": true}
+
+// VerifyActions checks the action list is consistent: every action is named, has a plural
+// resource that is unique and does not collide with a CRD kind, and serves only verbs the
+// action API has behavior for. It reports every problem it finds.
+func (c Catalog) VerifyActions() error {
+	var problems []string
+	names, resources := map[string]bool{}, map[string]bool{}
+	for _, action := range c.Actions {
+		label := action.Name
+		if label == "" {
+			label = "(unnamed)"
+			problems = append(problems, "an action has no name")
+		}
+		switch {
+		case action.Resource == "":
+			problems = append(problems, fmt.Sprintf("action %s has no resource", label))
+		case strings.ContainsAny(action.Resource, "/* \t"):
+			problems = append(problems, fmt.Sprintf("action %s resource %q must be a plain plural name", label, action.Resource))
+		case action.Resource != strings.ToLower(action.Resource):
+			problems = append(problems, fmt.Sprintf("action %s resource %q must be lowercase", label, action.Resource))
+		}
+		if names[action.Name] {
+			problems = append(problems, fmt.Sprintf("action %s is listed more than once", label))
+		}
+		if action.Resource != "" && resources[action.Resource] {
+			problems = append(problems, fmt.Sprintf("action resource %q is listed more than once", action.Resource))
+		}
+		names[action.Name], resources[action.Resource] = true, true
+		// LookupKind matches a kind in any case and a resource after lowercasing its
+		// input, so compare both identifiers of the action with both of every CRD the same way.
+		for _, kind := range c.Kinds {
+			for _, id := range []string{action.Name, action.Resource} {
+				if id != "" && (strings.EqualFold(id, kind.Name) || strings.EqualFold(id, kind.Resource)) {
+					problems = append(problems, fmt.Sprintf("action %s identifier %q collides with CRD kind %s", label, id, kind.Name))
+				}
+			}
+		}
+		if len(action.Verbs) == 0 {
+			problems = append(problems, fmt.Sprintf("action %s serves no verbs", label))
+		}
+		for _, verb := range action.Verbs {
+			if !actionVerbs[verb] {
+				problems = append(problems, fmt.Sprintf("action %s serves verb %q; the action API serves only create and get", label, verb))
+			}
+		}
+	}
+	if len(problems) == 0 {
+		return nil
+	}
+	sort.Strings(problems)
+	return errors.New("access catalog actions are inconsistent:\n  - " + strings.Join(problems, "\n  - "))
+}
+
+// grantActions returns the actions a grant names. It refuses a verb the action does not
+// serve, so a role can never hold a right that has no behavior behind it.
+func (c Catalog) grantActions(role Role, grant Grant) ([]Action, error) {
+	if len(grant.Classes) > 0 || len(grant.Kinds) > 0 || len(grant.Resources) > 0 || grant.Subresource != "" || len(grant.ResourceNames) > 0 || grant.APIGroup != "" {
+		return nil, fmt.Errorf("role %s mixes action resources with CRD kinds, classes, an API group, a subresource or resource names in one grant", role.Name)
+	}
+	if err := c.VerifyActions(); err != nil {
+		return nil, err
+	}
+	covered := make([]Action, 0, len(grant.Actions))
+	for _, name := range grant.Actions {
+		action, ok := c.action(name)
+		if !ok {
+			return nil, fmt.Errorf("role %s grants unknown action %q", role.Name, name)
+		}
+		for _, verb := range grant.Verbs {
+			if !hasString(action.Verbs, verb) {
+				return nil, fmt.Errorf("role %s grants verb %q on action %s, which the action API does not serve", role.Name, verb, action.Name)
+			}
+		}
+		covered = append(covered, action)
+	}
+	return covered, nil
 }
 
 // grantKinds returns the Kognition kinds a grant covers for a role. A role bound
@@ -117,12 +208,24 @@ func (c Catalog) PolicyRules(roleName string) ([]rbacv1.PolicyRule, error) {
 	for _, grant := range role.Grants {
 		group := APIGroup
 		var resources []string
-		if len(grant.Resources) > 0 {
+		if len(grant.Actions) > 0 {
+			actions, err := c.grantActions(role, grant)
+			if err != nil {
+				return nil, err
+			}
+			group = ActionAPIGroup
+			for _, action := range actions {
+				resources = append(resources, action.Resource)
+			}
+		} else if len(grant.Resources) > 0 {
 			if len(grant.Classes) > 0 || len(grant.Kinds) > 0 || grant.Subresource != "" {
 				return nil, fmt.Errorf("role %s mixes explicit resources with Kognition kinds in one grant", role.Name)
 			}
 			if grant.APIGroup == "" {
 				return nil, fmt.Errorf("role %s grants explicit resources without an API group", role.Name)
+			}
+			if grant.APIGroup == APIGroup || grant.APIGroup == ActionAPIGroup {
+				return nil, fmt.Errorf("role %s names resources in %s explicitly; use kinds or actions so the catalog can check them", role.Name, grant.APIGroup)
 			}
 			group, resources = grant.APIGroup, grant.Resources
 		} else {
@@ -193,7 +296,7 @@ func (c Catalog) Permits(roleName, kindName, subresource, verb string) bool {
 		return false
 	}
 	for _, grant := range role.Grants {
-		if len(grant.Resources) > 0 || grant.Subresource != subresource || !hasString(grant.Verbs, verb) {
+		if len(grant.Actions) > 0 || len(grant.Resources) > 0 || grant.Subresource != subresource || !hasString(grant.Verbs, verb) {
 			continue
 		}
 		kinds, err := c.grantKinds(role, grant)
@@ -204,6 +307,24 @@ func (c Catalog) Permits(roleName, kindName, subresource, verb string) bool {
 			if kind.Name == kindName {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// PermitsAction reports whether a role allows verb on an action resource, by the action's
+// kind name, according to the catalog's grants. Unknown roles and actions are denied.
+func (c Catalog) PermitsAction(roleName, actionName, verb string) bool {
+	role, ok := c.role(roleName)
+	if !ok {
+		return false
+	}
+	for _, grant := range role.Grants {
+		if len(grant.Actions) == 0 || !hasString(grant.Verbs, verb) || !hasString(grant.Actions, actionName) {
+			continue
+		}
+		if _, err := c.grantActions(role, grant); err == nil {
+			return true
 		}
 	}
 	return false

@@ -121,6 +121,9 @@ func allClasses(c Catalog) []Class {
 			out = append(out, kind.Class)
 		}
 	}
+	if len(c.Actions) > 0 && !seen[ClassAction] {
+		out = append(out, ClassAction)
+	}
 	return out
 }
 
