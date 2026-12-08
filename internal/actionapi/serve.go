@@ -80,7 +80,7 @@ func Serve(ctx context.Context, cfg ServeConfig) error {
 	if cfg.ListenSecure == nil || cfg.ProbeListener == nil || cfg.Guard == nil || cfg.Certificate == nil {
 		return errors.New("a server needs a main listener, a probe listener, a guard and a certificate source")
 	}
-	defer cfg.ProbeListener.Close()
+	defer func() { _ = cfg.ProbeListener.Close() }()
 	logger := cfg.Logger
 	if logger == nil {
 		logger = zap.NewNop()

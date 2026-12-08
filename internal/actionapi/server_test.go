@@ -55,7 +55,13 @@ func newServerFixture(t *testing.T, resources http.Handler) *serverFixture {
 	return &serverFixture{server: server, serverCA: serverCA, aggregator: proxy.clientCertificate(t, "front-proxy-client"), guard: guard, source: source, metrics: metrics, logs: logs}
 }
 
-func (f *serverFixture) do(t *testing.T, method, path string, authenticated bool, body string) (*http.Response, []byte) {
+// httpResult is the part of a response the tests look at, with the body already read and closed.
+type httpResult struct {
+	StatusCode int
+	Header     http.Header
+}
+
+func (f *serverFixture) do(t *testing.T, method, path string, authenticated bool, body string) (httpResult, []byte) {
 	t.Helper()
 	config := &tls.Config{RootCAs: f.serverCA.pool(), MinVersion: tls.VersionTLS12}
 	if authenticated {
@@ -82,7 +88,7 @@ func (f *serverFixture) do(t *testing.T, method, path string, authenticated bool
 	if err != nil {
 		t.Fatal(err)
 	}
-	return response, raw
+	return httpResult{StatusCode: response.StatusCode, Header: response.Header}, raw
 }
 
 func decodeStatus(t *testing.T, raw []byte) metav1.Status {

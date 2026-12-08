@@ -77,17 +77,6 @@ func (f *fakeConfigMaps) readCount() int {
 	return f.reads
 }
 
-// proxyRequest sends a request through a real TLS handshake, presenting cert (or none), and
-// returns the status the guard's authenticator produced and the identity it passed on.
-type probeResult struct {
-	code     int
-	username string
-	uid      string
-	groups   []string
-	extra    map[string][]string
-	headers  http.Header
-}
-
 // serveAuthenticated serves the guard's authenticator behind a TLS listener that requests,
 // but does not verify, a client certificate, as the action server does. The handler writes
 // 200 with the identity or 401.
