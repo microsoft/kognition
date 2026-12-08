@@ -1,0 +1,147 @@
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT License.
+
+package actionapi
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"time"
+
+	"go.uber.org/zap"
+)
+
+const (
+	defaultReadyTimeout = 2 * time.Minute
+	shutdownGrace       = 15 * time.Second
+)
+
+// NewProbeHandler returns the handler for the probe and metrics listener. It serves nothing
+// else: with every other way in disabled, a kubelet probe or a scrape cannot authenticate to
+// the main listener, so this second, cluster-internal listener exists for them. /livez does
+// not depend on the platform, so a refused platform never makes the kubelet restart the pod
+// in a loop; /readyz does, and says why.
+func NewProbeHandler(guard *Guard, metrics *Metrics) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = w.Write([]byte("ok"))
+	})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		if err := guard.Ready(); err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("not ready: " + err.Error()))
+			return
+		}
+		_, _ = w.Write([]byte("ok"))
+	})
+	if metrics != nil {
+		mux.Handle("GET /metrics", metrics.Handler())
+	}
+	return mux
+}
+
+// ServeConfig configures Serve.
+type ServeConfig struct {
+	// SecureListener and ProbeListener are the two listeners. Serve closes both.
+	SecureListener net.Listener
+	ProbeListener  net.Listener
+	// Certificate is called for every TLS handshake, so a renewed serving certificate is used
+	// without a restart.
+	Certificate func(*tls.ClientHelloInfo) (*tls.Certificate, error)
+	Guard       *Guard
+	Logger      *zap.Logger
+	Metrics     *Metrics
+	// Resources handles authenticated requests for the action resources; see ServerOptions.
+	Resources http.Handler
+	// ReadyTimeout is how long to wait for the platform's trust before refusing to start.
+	// Zero means two minutes.
+	ReadyTimeout time.Duration
+}
+
+// Serve runs the guard, the probe listener and the main listener until ctx is cancelled.
+// The probe listener comes first, so the kubelet sees the pod while it waits. The main
+// listener starts only once the platform is trusted, and Serve returns an error, which says
+// why, if that does not happen within ReadyTimeout: a server that carried on would have
+// nothing to authenticate against. After that the handler refuses requests whenever the
+// trust is lost.
+func Serve(ctx context.Context, cfg ServeConfig) error {
+	if cfg.SecureListener == nil || cfg.ProbeListener == nil || cfg.Guard == nil || cfg.Certificate == nil {
+		return errors.New("a server needs both listeners, a guard and a certificate source")
+	}
+	defer cfg.SecureListener.Close()
+	defer cfg.ProbeListener.Close()
+	logger := cfg.Logger
+	if logger == nil {
+		logger = zap.NewNop()
+	}
+	timeout := cfg.ReadyTimeout
+	if timeout == 0 {
+		timeout = defaultReadyTimeout
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go cfg.Guard.Run(runCtx)
+
+	probe := &http.Server{Handler: NewProbeHandler(cfg.Guard, cfg.Metrics), ReadHeaderTimeout: 5 * time.Second}
+	probeDone := serveAsync(func() error { return probe.Serve(cfg.ProbeListener) })
+	defer shutdown(probe)
+
+	waitCtx, waitCancel := context.WithTimeout(runCtx, timeout)
+	defer waitCancel()
+	if err := cfg.Guard.WaitReady(waitCtx); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return fmt.Errorf("refusing to start: %w", err)
+	}
+
+	secure := &http.Server{
+		Handler: NewHandler(ServerOptions{Guard: cfg.Guard, Logger: logger, Metrics: cfg.Metrics, Resources: cfg.Resources}),
+		TLSConfig: &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			// The certificate is requested and not verified here: the authenticator verifies it against
+			// the request-header CA the guard currently trusts, so a rotated CA needs no new listener.
+			ClientAuth:     tls.RequestClientCert,
+			GetCertificate: cfg.Certificate,
+		},
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    64 << 10,
+	}
+	secureDone := serveAsync(func() error { return secure.ServeTLS(cfg.SecureListener, "", "") })
+	defer shutdown(secure)
+	logger.Info("the action API is serving", zap.String("address", cfg.SecureListener.Addr().String()))
+
+	select {
+	case <-ctx.Done():
+		return nil
+	case err := <-secureDone:
+		return fmt.Errorf("the main listener stopped: %w", err)
+	case err := <-probeDone:
+		return fmt.Errorf("the probe listener stopped: %w", err)
+	}
+}
+
+// serveAsync runs serve and reports its error unless it is a normal shutdown.
+func serveAsync(serve func() error) <-chan error {
+	done := make(chan error, 1)
+	go func() {
+		if err := serve(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			done <- err
+		}
+	}()
+	return done
+}
+
+func shutdown(server *http.Server) {
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+	defer cancel()
+	_ = server.Shutdown(ctx)
+}
