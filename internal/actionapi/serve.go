@@ -46,6 +46,18 @@ func NewProbeHandler(guard *Guard, metrics *Metrics) http.Handler {
 	return mux
 }
 
+// newProbeServer builds the probe server. It has no authentication, so it bounds what a host with
+// a network path can hold open: headers, a request, and an idle connection.
+func newProbeServer(guard *Guard, metrics *Metrics) *http.Server {
+	return &http.Server{
+		Handler:           NewProbeHandler(guard, metrics),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		IdleTimeout:       30 * time.Second,
+		MaxHeaderBytes:    16 << 10,
+	}
+}
+
 // ServeConfig configures Serve.
 type ServeConfig struct {
 	// ListenSecure binds the main listener. Serve calls it only once the platform is trusted, so
@@ -78,6 +90,9 @@ type ServeConfig struct {
 // shutdown is judged on a current trust, and a poll cut short by the shutdown cannot refuse it.
 func Serve(ctx context.Context, cfg ServeConfig) error {
 	if cfg.ListenSecure == nil || cfg.ProbeListener == nil || cfg.Guard == nil || cfg.Certificate == nil {
+		if cfg.ProbeListener != nil {
+			_ = cfg.ProbeListener.Close() // Serve owns the probe listener from the moment it is handed over
+		}
 		return errors.New("a server needs a main listener, a probe listener, a guard and a certificate source")
 	}
 	defer func() { _ = cfg.ProbeListener.Close() }()
@@ -103,7 +118,7 @@ func Serve(ctx context.Context, cfg ServeConfig) error {
 		<-guardDone
 	}()
 
-	probe := &http.Server{Handler: NewProbeHandler(cfg.Guard, cfg.Metrics), ReadHeaderTimeout: 5 * time.Second}
+	probe := newProbeServer(cfg.Guard, cfg.Metrics)
 	probeDone := serveAsync(func() error { return probe.Serve(cfg.ProbeListener) })
 	defer shutdown(probe)
 

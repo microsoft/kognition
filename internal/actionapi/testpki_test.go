@@ -38,6 +38,43 @@ func newTestCA(t *testing.T, commonName string) *testCA {
 // re-issued CA looks like: a different certificate with the same signing key.
 func newTestCAWithKey(t *testing.T, commonName string, key *ecdsa.PrivateKey) *testCA {
 	t.Helper()
+	return newTestCAValid(t, commonName, key, time.Now().Add(-time.Hour), time.Now().Add(24*time.Hour))
+}
+
+// newTestCAValid issues a self-signed CA certificate with an explicit validity period.
+func newTestCAValid(t *testing.T, commonName string, key *ecdsa.PrivateKey, notBefore, notAfter time.Time) *testCA {
+	t.Helper()
+	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: commonName},
+		NotBefore:             notBefore,
+		NotAfter:              notAfter,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &testCA{cert: cert, key: key, pem: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
+}
+
+// subCA issues an intermediate CA signed by ca, with a key of its own.
+func (ca *testCA) subCA(t *testing.T, commonName string) *testCA {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
 	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
 	if err != nil {
 		t.Fatal(err)
@@ -51,7 +88,7 @@ func newTestCAWithKey(t *testing.T, commonName string, key *ecdsa.PrivateKey) *t
 		BasicConstraintsValid: true,
 		IsCA:                  true,
 	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	der, err := x509.CreateCertificate(rand.Reader, template, ca.cert, &key.PublicKey, ca.key)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -20,7 +20,10 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 )
@@ -160,11 +163,27 @@ func EvaluateTrust(cm *corev1.ConfigMap, settings Settings) (*Trust, error) {
 
 	roots := x509.NewCertPool()
 	var bundle []byte
+	var raws []string
+	now := time.Now()
+	valid := false
+	for _, cert := range requestHeaderCAs {
+		valid = valid || (!now.Before(cert.NotBefore) && !now.After(cert.NotAfter))
+		raws = append(raws, string(cert.Raw))
+	}
+	if !valid {
+		return nil, fmt.Errorf("none of the %d certificates in %s is valid now (the latest expires %s, the earliest starts %s): no aggregator certificate can verify against it", len(requestHeaderCAs), keyRequestHeaderCA, latestExpiry(requestHeaderCAs).Format(time.RFC3339), earliestStart(requestHeaderCAs).Format(time.RFC3339))
+	}
+	// The fingerprint names the set of CAs, not how the bundle was written, so a re-ordered or
+	// de-duplicated bundle is not logged as a rotation.
+	sort.Strings(raws)
+	raws = slices.Compact(raws)
 	hash := sha256.New()
+	for _, raw := range raws {
+		hash.Write([]byte(raw))
+	}
 	for _, cert := range requestHeaderCAs {
 		roots.AddCert(cert)
 		bundle = append(bundle, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})...)
-		hash.Write(cert.Raw)
 	}
 	return &Trust{
 		Roots: roots, CABundle: bundle, CAFingerprint: hex.EncodeToString(hash.Sum(nil)),
@@ -213,10 +232,35 @@ func refuseSharedCA(requestHeader, client []*x509.Certificate) error {
 				return errors.New("the request-header CA is the same certificate as the client CA: anyone who can obtain a client certificate could present the aggregator's name, so the action API is not installed on this platform")
 			case bytes.Equal(a.RawSubjectPublicKeyInfo, b.RawSubjectPublicKeyInfo):
 				return errors.New("the request-header CA signs with the same key as the client CA: anyone who can obtain a client certificate could present the aggregator's name, so the action API is not installed on this platform")
+			case b.CheckSignatureFrom(a) == nil:
+				// A client CA issued by the request-header CA: a certificate it signs chains to the
+				// request-header CA, and its holder can send this published intermediate with it.
+				// (A CA further down needs the one above it, which is itself published and refused here.)
+				return errors.New("a client CA is issued by the request-header CA: a certificate it signs chains to the request-header CA, so anyone who can obtain a client certificate could present the aggregator's name, and the action API is not installed on this platform")
 			}
 		}
 	}
 	return nil
+}
+
+func latestExpiry(certs []*x509.Certificate) time.Time {
+	var latest time.Time
+	for _, cert := range certs {
+		if cert.NotAfter.After(latest) {
+			latest = cert.NotAfter
+		}
+	}
+	return latest
+}
+
+func earliestStart(certs []*x509.Certificate) time.Time {
+	earliest := certs[0].NotBefore
+	for _, cert := range certs {
+		if cert.NotBefore.Before(earliest) {
+			earliest = cert.NotBefore
+		}
+	}
+	return earliest
 }
 
 func parseCertificates(data string) ([]*x509.Certificate, error) {

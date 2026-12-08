@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -530,6 +531,158 @@ func TestServeServesBothListenersAndStopsOnCancel(t *testing.T) {
 // Shutdown must not change what the guard trusts. A refresh cut short by SIGTERM says nothing
 // about the platform, and the requests still in flight during the drain are judged on the trust
 // they started with.
+// While the main server drains a request that is still in flight, the guard keeps polling: the
+// request is judged on a current trust, and a platform change during the drain still takes effect.
+// This fails if the guard is stopped with the shutdown signal instead of after the drain.
+func TestServeKeepsPollingWhileARequestIsInFlight(t *testing.T) {
+	proxy, client, serverCA := newTestCA(t, "front-proxy-ca"), newTestCA(t, "client-ca"), newTestCA(t, "serving-ca")
+	source := &fakeConfigMaps{cm: platformConfigMap(proxy, client, nil)}
+	guard, err := NewGuard(source, Settings{}, GuardOptions{PollInterval: 10 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverCert := serverCA.serverCertificate(t)
+	binder, probeListener := newSecureBinder(t, guard), listen(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	inFlight := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(started)
+		<-release
+		w.WriteHeader(http.StatusAccepted)
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- Serve(ctx, ServeConfig{
+			ListenSecure: binder.listen, ProbeListener: probeListener, Guard: guard, Resources: inFlight, ReadyTimeout: 5 * time.Second,
+			Certificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &serverCert, nil },
+		})
+	}()
+	address := binder.address(t)
+
+	aggregator := proxy.clientCertificate(t, "front-proxy-client")
+	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: serverCA.pool(), Certificates: []tls.Certificate{aggregator}, MinVersion: tls.VersionTLS12}}
+	defer transport.CloseIdleConnections()
+	status := make(chan int, 1)
+	go func() {
+		request, _ := http.NewRequest(http.MethodPost, "https://"+address+groupVersionPath+"/namespaces/team-a/agentinvocations", strings.NewReader("{}"))
+		request.Header.Set("X-Remote-User", "alice")
+		response, err := (&http.Client{Transport: transport, Timeout: 20 * time.Second}).Do(request)
+		if err != nil {
+			status <- -1
+			return
+		}
+		response.Body.Close()
+		status <- response.StatusCode
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request never reached the handler")
+	}
+
+	cancel() // the shutdown signal, with a request in flight
+	before := source.readCount()
+	deadline := time.Now().Add(5 * time.Second)
+	for source.readCount() < before+3 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if source.readCount() < before+3 {
+		t.Fatal("the guard stopped polling when the shutdown began, while a request was still being drained")
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("Serve returned (%v) before the in-flight request finished", err)
+	default:
+	}
+
+	close(release)
+	if got := <-status; got != http.StatusAccepted {
+		t.Fatalf("the in-flight request ended with %d: the drain cut it short", got)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("a clean shutdown returned %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Serve did not stop after the request finished")
+	}
+}
+
+func TestServeReportsAMainListenerThatCannotBind(t *testing.T) {
+	proxy, client, serverCA := newTestCA(t, "front-proxy-ca"), newTestCA(t, "client-ca"), newTestCA(t, "serving-ca")
+	guard, err := NewGuard(&fakeConfigMaps{cm: platformConfigMap(proxy, client, nil)}, Settings{}, GuardOptions{PollInterval: 10 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverCert := serverCA.serverCertificate(t)
+	probeListener := listen(t)
+	err = Serve(context.Background(), ServeConfig{
+		ListenSecure:  func() (net.Listener, error) { return nil, errors.New("address already in use") },
+		ProbeListener: probeListener, Guard: guard, ReadyTimeout: 5 * time.Second,
+		Certificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &serverCert, nil },
+	})
+	if err == nil || !strings.Contains(err.Error(), "address already in use") {
+		t.Fatalf("Serve must report why the main listener could not bind, got %v", err)
+	}
+	if conn, dialErr := net.DialTimeout("tcp", probeListener.Addr().String(), 200*time.Millisecond); dialErr == nil {
+		conn.Close()
+		t.Fatal("the probe listener is still open after Serve returned")
+	}
+}
+
+func TestServeStopsWhenTheProbeListenerDies(t *testing.T) {
+	proxy, client, serverCA := newTestCA(t, "front-proxy-ca"), newTestCA(t, "client-ca"), newTestCA(t, "serving-ca")
+	guard, err := NewGuard(&fakeConfigMaps{cm: platformConfigMap(proxy, client, nil)}, Settings{}, GuardOptions{PollInterval: 10 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverCert := serverCA.serverCertificate(t)
+	binder, probeListener := newSecureBinder(t, guard), listen(t)
+	done := make(chan error, 1)
+	go func() {
+		done <- Serve(context.Background(), ServeConfig{
+			ListenSecure: binder.listen, ProbeListener: probeListener, Guard: guard, ReadyTimeout: 5 * time.Second,
+			Certificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &serverCert, nil },
+		})
+	}()
+	binder.address(t)
+	_ = probeListener.Close() // the probe listener fails underneath the server
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "probe listener") {
+			t.Fatalf("want an error naming the probe listener, got %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Serve kept running without its probe listener: the kubelet could no longer see it")
+	}
+}
+
+func TestServeClosesTheProbeListenerItIsHandedWhenTheConfigIsInvalid(t *testing.T) {
+	probeListener := listen(t)
+	if err := Serve(context.Background(), ServeConfig{ProbeListener: probeListener}); err == nil {
+		t.Fatal("an incomplete configuration must be refused")
+	}
+	if conn, err := net.DialTimeout("tcp", probeListener.Addr().String(), 200*time.Millisecond); err == nil {
+		conn.Close()
+		t.Fatal("the probe listener was left open")
+	}
+}
+
+// The probe listener has no authentication, so a host with a network path must not be able to
+// hold idle connections open for ever.
+func TestProbeServerClosesIdleConnections(t *testing.T) {
+	proxy, client := newTestCA(t, "front-proxy-ca"), newTestCA(t, "client-ca")
+	guard, err := NewGuard(&fakeConfigMaps{cm: platformConfigMap(proxy, client, nil)}, Settings{}, GuardOptions{PollInterval: 10 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := newProbeServer(guard, nil)
+	if server.IdleTimeout <= 0 || server.ReadTimeout <= 0 || server.ReadHeaderTimeout <= 0 {
+		t.Fatalf("the probe server has no timeouts: %+v", server)
+	}
+}
+
 func TestServeKeepsTheTrustWhileItDrains(t *testing.T) {
 	proxy, client, serverCA := newTestCA(t, "front-proxy-ca"), newTestCA(t, "client-ca"), newTestCA(t, "serving-ca")
 	source := &fakeConfigMaps{cm: platformConfigMap(proxy, client, nil), hanging: make(chan struct{}, 1)}

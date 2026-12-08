@@ -148,8 +148,13 @@ for a server that stores nothing.
      default API server: the aggregation layer is off, and a server that carried on
      would have nothing to authenticate against;
    - the allowed-name list is empty and neither of the two settings below applies;
-   - the request-header CA is the same certificate as the cluster's client CA, or uses the
-     same signing key in a different certificate (a re-issued CA). This case
+   - the request-header CA holds no certificate that is valid now (all expired or not yet valid),
+     which would leave the server ready while every request is refused without a word;
+   - the request-header CA is the same certificate as the cluster's client CA, uses the
+     same signing key in a different certificate (a re-issued CA), or has issued a client CA
+     (an intermediate in `client-ca-file` signed by it: a certificate that intermediate signs
+     chains to the request-header CA, and its holder can send the published intermediate
+     along). This case
      has no opt-out, and a configured common name does not lift it: the name check would
      be the only control, and anyone who can obtain a client certificate from that CA (for
      example through a certificate signing request) can ask for the aggregator's name, so
