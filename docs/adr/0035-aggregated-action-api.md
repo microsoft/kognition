@@ -156,7 +156,10 @@ for a server that stores nothing.
      a pinned name is no more protection than the published list. The server also cannot
      verify an operator's statement about the CA's signing policy. On such a platform the
      action API is not installed and clients stay on the CRD path (ADR-0031). `kubeadm`
-     by default and AKS 1.35.9 (verified, decision 11) use separate CAs.
+     by default and AKS 1.35.9 (verified, decision 11) use separate CAs;
+   - the ConfigMap does not publish `client-ca-file`, so the request-header CA cannot be shown
+     to differ from the client CA. The read-only preflight (decision 11) reports the same
+     finding ("separation cannot be proven"), and the design does not assume it.
    It ignores identity headers on any connection that did not present a verified
    certificate. The operator may configure the expected common names (the chart value
    `actionAPI.aggregatorCommonNames`, for example `front-proxy-client`). The rule is
@@ -182,7 +185,8 @@ for a server that stores nothing.
    only starts in `Run`), so the library fails closed with an empty CA but never refuses
    to start; the refusals above are the server's own and are not redundant. So the server
    waits for the CA to load, polls the ConfigMap itself, reports not-ready and refuses
-   requests if it disappears or loses its request-header CA, and a test deletes it.
+   requests if it disappears, loses its request-header CA or cannot be read within a deadline
+   (a stalled connection must not leave the last trust in place), and a test deletes it.
    Verified on AKS by revoking the server's read access: within seconds the pod went
    not-ready, requests were refused with `503`, and the `APIService` reported
    `MissingEndpoints`; restoring the access recovered in about five seconds. What each

@@ -22,16 +22,31 @@ import (
 
 // fakeConfigMaps serves a scripted ConfigMap, or an error, and counts reads.
 type fakeConfigMaps struct {
-	mu    sync.Mutex
-	cm    *corev1.ConfigMap
-	err   error
-	reads int
+	mu      sync.Mutex
+	cm      *corev1.ConfigMap
+	err     error
+	reads   int
+	hang    bool          // a read blocks until its context ends, as a stalled connection does
+	hanging chan struct{} // receives a value each time a read starts hanging
 }
 
-func (f *fakeConfigMaps) Get(_ context.Context, namespace, name string) (*corev1.ConfigMap, error) {
+func (f *fakeConfigMaps) Get(ctx context.Context, namespace, name string) (*corev1.ConfigMap, error) {
+	f.mu.Lock()
+	f.reads++
+	hang, hanging := f.hang, f.hanging
+	f.mu.Unlock()
+	if hang {
+		if hanging != nil {
+			select {
+			case hanging <- struct{}{}:
+			default:
+			}
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.reads++
 	if namespace != AuthenticationConfigMapNamespace || name != AuthenticationConfigMapName {
 		return nil, errors.New("the guard read something other than the authentication ConfigMap")
 	}
@@ -42,6 +57,12 @@ func (f *fakeConfigMaps) Get(_ context.Context, namespace, name string) (*corev1
 		return nil, apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, name)
 	}
 	return f.cm.DeepCopy(), nil
+}
+
+func (f *fakeConfigMaps) setHang(hang bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.hang = hang
 }
 
 func (f *fakeConfigMaps) set(cm *corev1.ConfigMap, err error) {
@@ -272,6 +293,10 @@ func TestWaitReadyReportsTheRefusal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Read once first, so the cause is in place however slowly the poll loop is scheduled.
+	if err := guard.Refresh(context.Background()); err == nil {
+		t.Fatal("the platform must be refused")
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go guard.Run(ctx)
@@ -280,6 +305,80 @@ func TestWaitReadyReportsTheRefusal(t *testing.T) {
 	err = guard.WaitReady(waitCtx)
 	if err == nil || !strings.Contains(err.Error(), keyRequestHeaderCA) {
 		t.Fatalf("WaitReady must report the refusal, got %v", err)
+	}
+}
+
+// Identity headers are read from a verified aggregator request and then removed, and so is every
+// other X-Remote-* header: a forged UID header the platform neither publishes nor the operator
+// names is never read, and no later handler can mistake it for an identity.
+func TestGuardRemovesEveryRemoteHeaderFromAnAuthenticatedRequest(t *testing.T) {
+	proxy, client, serverCA := newTestCA(t, "front-proxy-ca"), newTestCA(t, "client-ca"), newTestCA(t, "serving-ca")
+	guard, _ := newReadyGuard(t, platformConfigMap(proxy, client, map[string]string{keyUIDHeaders: "-"}), Settings{})
+	server := serveAuthenticated(t, guard, serverCA)
+	aggregator := proxy.clientCertificate(t, "front-proxy-client")
+
+	code, headers := call(t, server, serverCA, &aggregator, map[string]string{
+		"X-Remote-User": "alice", "X-Remote-Uid": "forged-uid", "X-Remote-Anything": "x", "X-Remote-Extra-Scope": "read",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("status = %d", code)
+	}
+	if got := headers.Get("X-Seen-UID"); got != "" {
+		t.Errorf("the UID = %q: an unpublished, unconfigured header must never be read", got)
+	}
+	if remaining := headers.Get("X-Seen-Remaining-Remote-Headers"); remaining != "" {
+		t.Errorf("X-Remote-* headers survive authentication: %s", remaining)
+	}
+}
+
+// A refresh that is cut short because the server is shutting down says nothing about the
+// platform, so it must not change what the guard trusts.
+func TestRefreshLeavesTheStateAloneWhenItsContextIsCancelled(t *testing.T) {
+	proxy, client := newTestCA(t, "front-proxy-ca"), newTestCA(t, "client-ca")
+	guard, source := newReadyGuard(t, platformConfigMap(proxy, client, nil), Settings{})
+	source.setHang(true)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := guard.Refresh(ctx); err == nil {
+		t.Fatal("a cancelled refresh must say it did not complete")
+	}
+	if err := guard.Ready(); err != nil {
+		t.Fatalf("a cancelled refresh made the guard not-ready: %v", err)
+	}
+}
+
+// A stalled connection to the API server must not leave a stale trust in place: each read has a
+// deadline, and a read that misses it is a failure like any other.
+func TestGuardFailsClosedWhenTheReadStalls(t *testing.T) {
+	proxy, client, serverCA := newTestCA(t, "front-proxy-ca"), newTestCA(t, "client-ca"), newTestCA(t, "serving-ca")
+	source := &fakeConfigMaps{cm: platformConfigMap(proxy, client, nil)}
+	guard, err := NewGuard(source, Settings{}, GuardOptions{PollInterval: 20 * time.Millisecond, ReadTimeout: 50 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := guard.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	server := serveAuthenticated(t, guard, serverCA)
+	aggregator := proxy.clientCertificate(t, "front-proxy-client")
+
+	source.setHang(true)
+	started := time.Now()
+	if err := guard.Refresh(context.Background()); err == nil {
+		t.Fatal("a stalled read must fail")
+	}
+	if elapsed := time.Since(started); elapsed > 5*time.Second {
+		t.Fatalf("the read took %s: it has no deadline", elapsed)
+	}
+	if guard.Ready() == nil {
+		t.Fatal("the guard stayed ready on a trust it could not refresh")
+	}
+	if code, _ := call(t, server, serverCA, &aggregator, validIdentity); code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401 while the platform cannot be read", code)
+	}
+	source.setHang(false)
+	if err := guard.Refresh(context.Background()); err != nil {
+		t.Fatalf("recovery: %v", err)
 	}
 }
 
@@ -377,6 +476,36 @@ func TestGuardFollowsARotationOfTheRequestHeaderCA(t *testing.T) {
 	}
 	if code, _ := call(t, server, serverCA, &oldCert, validIdentity); code != http.StatusUnauthorized {
 		t.Fatalf("old CA after rotation: %d, a withdrawn CA must stop working", code)
+	}
+}
+
+// The CA and the names the platform publishes change together, and a request is judged against
+// one snapshot of both: a certificate from the new CA with an old name, or from the old CA with
+// a new name, is neither.
+func TestGuardJudgesACertificateAgainstOneSnapshotOfCAAndNames(t *testing.T) {
+	oldProxy, newProxy, client, serverCA := newTestCA(t, "old-proxy-ca"), newTestCA(t, "new-proxy-ca"), newTestCA(t, "client-ca"), newTestCA(t, "serving-ca")
+	guard, source := newReadyGuard(t, platformConfigMap(oldProxy, client, map[string]string{keyAllowedNames: `["old-name"]`}), Settings{})
+	server := serveAuthenticated(t, guard, serverCA)
+	source.set(platformConfigMap(newProxy, client, map[string]string{keyAllowedNames: `["new-name"]`}), nil)
+	if err := guard.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		ca   *testCA
+		cn   string
+		want int
+	}{
+		"the new CA with the new name": {newProxy, "new-name", http.StatusOK},
+		"the new CA with the old name": {newProxy, "old-name", http.StatusUnauthorized},
+		"the old CA with the new name": {oldProxy, "new-name", http.StatusUnauthorized},
+		"the old CA with the old name": {oldProxy, "old-name", http.StatusUnauthorized},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cert := tc.ca.clientCertificate(t, tc.cn)
+			if code, _ := call(t, server, serverCA, &cert, validIdentity); code != tc.want {
+				t.Fatalf("status = %d, want %d", code, tc.want)
+			}
+		})
 	}
 }
 

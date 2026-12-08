@@ -60,20 +60,18 @@ func run(logger *zap.Logger) error {
 	if err != nil {
 		return fmt.Errorf("serving certificate: %w", err)
 	}
-	secure, err := net.Listen("tcp", cfg.secureAddress)
-	if err != nil {
-		return fmt.Errorf("listen on %s: %w", cfg.secureAddress, err)
-	}
+	// The probe port is bound at once so the kubelet can see the pod. The main port is bound by
+	// Serve only once the platform is trusted.
 	probe, err := net.Listen("tcp", cfg.probeAddress)
 	if err != nil {
-		_ = secure.Close()
 		return fmt.Errorf("listen on %s: %w", cfg.probeAddress, err)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	return actionapi.Serve(ctx, actionapi.ServeConfig{
-		SecureListener: secure, ProbeListener: probe, Certificate: certificate,
+		ListenSecure:  func() (net.Listener, error) { return net.Listen("tcp", cfg.secureAddress) },
+		ProbeListener: probe, Certificate: certificate,
 		Guard: guard, Logger: logger, Metrics: actionapi.NewMetrics(), ReadyTimeout: cfg.readyTimeout,
 	})
 }

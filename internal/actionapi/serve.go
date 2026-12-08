@@ -48,9 +48,12 @@ func NewProbeHandler(guard *Guard, metrics *Metrics) http.Handler {
 
 // ServeConfig configures Serve.
 type ServeConfig struct {
-	// SecureListener and ProbeListener are the two listeners. Serve closes both.
-	SecureListener net.Listener
-	ProbeListener  net.Listener
+	// ListenSecure binds the main listener. Serve calls it only once the platform is trusted, so
+	// until then the main port is closed and a connection to it is refused.
+	ListenSecure func() (net.Listener, error)
+	// ProbeListener serves the probes and metrics. It is bound at once, so the kubelet can see the
+	// pod while it waits for the platform. Serve closes it.
+	ProbeListener net.Listener
 	// Certificate is called for every TLS handshake, so a renewed serving certificate is used
 	// without a restart.
 	Certificate func(*tls.ClientHelloInfo) (*tls.Certificate, error)
@@ -66,15 +69,17 @@ type ServeConfig struct {
 
 // Serve runs the guard, the probe listener and the main listener until ctx is cancelled.
 // The probe listener comes first, so the kubelet sees the pod while it waits. The main
-// listener starts only once the platform is trusted, and Serve returns an error, which says
+// listener is bound only once the platform is trusted, and Serve returns an error, which says
 // why, if that does not happen within ReadyTimeout: a server that carried on would have
 // nothing to authenticate against. After that the handler refuses requests whenever the
 // trust is lost.
+//
+// The guard keeps polling until the main server has drained, so a request still in flight during
+// shutdown is judged on a current trust, and a poll cut short by the shutdown cannot refuse it.
 func Serve(ctx context.Context, cfg ServeConfig) error {
-	if cfg.SecureListener == nil || cfg.ProbeListener == nil || cfg.Guard == nil || cfg.Certificate == nil {
-		return errors.New("a server needs both listeners, a guard and a certificate source")
+	if cfg.ListenSecure == nil || cfg.ProbeListener == nil || cfg.Guard == nil || cfg.Certificate == nil {
+		return errors.New("a server needs a main listener, a probe listener, a guard and a certificate source")
 	}
-	defer cfg.SecureListener.Close()
 	defer cfg.ProbeListener.Close()
 	logger := cfg.Logger
 	if logger == nil {
@@ -85,15 +90,24 @@ func Serve(ctx context.Context, cfg ServeConfig) error {
 		timeout = defaultReadyTimeout
 	}
 
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	go cfg.Guard.Run(runCtx)
+	// Registered first, so it runs last: after both servers have shut down. Serve waits for the
+	// guard to stop, so nothing it started outlives it.
+	guardCtx, stopGuard := context.WithCancel(context.WithoutCancel(ctx))
+	guardDone := make(chan struct{})
+	go func() {
+		cfg.Guard.Run(guardCtx)
+		close(guardDone)
+	}()
+	defer func() {
+		stopGuard()
+		<-guardDone
+	}()
 
 	probe := &http.Server{Handler: NewProbeHandler(cfg.Guard, cfg.Metrics), ReadHeaderTimeout: 5 * time.Second}
 	probeDone := serveAsync(func() error { return probe.Serve(cfg.ProbeListener) })
 	defer shutdown(probe)
 
-	waitCtx, waitCancel := context.WithTimeout(runCtx, timeout)
+	waitCtx, waitCancel := context.WithTimeout(ctx, timeout)
 	defer waitCancel()
 	if err := cfg.Guard.WaitReady(waitCtx); err != nil {
 		if ctx.Err() != nil {
@@ -102,6 +116,10 @@ func Serve(ctx context.Context, cfg ServeConfig) error {
 		return fmt.Errorf("refusing to start: %w", err)
 	}
 
+	listener, err := cfg.ListenSecure()
+	if err != nil {
+		return fmt.Errorf("listen for the action API: %w", err)
+	}
 	secure := &http.Server{
 		Handler: NewHandler(ServerOptions{Guard: cfg.Guard, Logger: logger, Metrics: cfg.Metrics, Resources: cfg.Resources}),
 		TLSConfig: &tls.Config{
@@ -112,12 +130,13 @@ func Serve(ctx context.Context, cfg ServeConfig) error {
 			GetCertificate: cfg.Certificate,
 		},
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    64 << 10,
 	}
-	secureDone := serveAsync(func() error { return secure.ServeTLS(cfg.SecureListener, "", "") })
+	secureDone := serveAsync(func() error { return secure.ServeTLS(listener, "", "") })
 	defer shutdown(secure)
-	logger.Info("the action API is serving", zap.String("address", cfg.SecureListener.Addr().String()))
+	logger.Info("the action API is serving", zap.String("address", listener.Addr().String()))
 
 	select {
 	case <-ctx.Done():

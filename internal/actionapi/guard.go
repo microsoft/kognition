@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,7 +24,10 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
-const defaultPollInterval = 10 * time.Second
+const (
+	defaultPollInterval = 10 * time.Second
+	defaultReadTimeout  = 10 * time.Second
+)
 
 // ConfigMapSource reads the ConfigMap in which the platform publishes the aggregation layer's trust.
 type ConfigMapSource interface {
@@ -45,12 +49,19 @@ func (c clientConfigMaps) Get(ctx context.Context, namespace, name string) (*cor
 type GuardOptions struct {
 	// PollInterval is how often the ConfigMap is read. Zero means ten seconds.
 	PollInterval time.Duration
+	// ReadTimeout bounds each read of the ConfigMap, so a stalled connection to the API server
+	// fails the guard closed instead of leaving the last trust in place. Zero means ten seconds.
+	ReadTimeout time.Duration
 	// Logger receives the guard's own messages. Nil logs nothing.
 	Logger *zap.Logger
 }
 
+// guardState is one immutable answer: either a trust with the authenticator built for exactly
+// that trust, or the reason there is none. A request is judged against a single state, loaded
+// once, so it never sees the CA of one platform answer and the names of another.
 type guardState struct {
 	trust *Trust
+	auth  authenticator.Request
 	err   error
 }
 
@@ -61,10 +72,11 @@ type guardState struct {
 // ConfigMap is deleted (kubernetes/kubernetes#140130). The library still does what it does
 // well: it verifies the certificate chain and the name, and reads the forwarded headers.
 type Guard struct {
-	source   ConfigMapSource
-	settings Settings
-	interval time.Duration
-	logger   *zap.Logger
+	source      ConfigMapSource
+	settings    Settings
+	interval    time.Duration
+	readTimeout time.Duration
+	logger      *zap.Logger
 
 	state         atomic.Pointer[guardState]
 	authenticator authenticator.Request
@@ -79,55 +91,69 @@ func NewGuard(source ConfigMapSource, settings Settings, options GuardOptions) (
 	if err := settings.Validate(); err != nil {
 		return nil, err
 	}
-	if options.PollInterval < 0 {
-		return nil, fmt.Errorf("the poll interval %s is negative", options.PollInterval)
+	if options.PollInterval < 0 || options.ReadTimeout < 0 {
+		return nil, fmt.Errorf("the poll interval %s and the read timeout %s must not be negative", options.PollInterval, options.ReadTimeout)
 	}
 	if options.PollInterval == 0 {
 		options.PollInterval = defaultPollInterval
 	}
+	if options.ReadTimeout == 0 {
+		options.ReadTimeout = defaultReadTimeout
+	}
 	if options.Logger == nil {
 		options.Logger = zap.NewNop()
 	}
-	guard := &Guard{source: source, settings: settings, interval: options.PollInterval, logger: options.Logger}
+	guard := &Guard{source: source, settings: settings, interval: options.PollInterval, readTimeout: options.ReadTimeout, logger: options.Logger}
 	guard.state.Store(&guardState{err: errors.New("the platform authentication ConfigMap is not loaded yet")})
+	guard.authenticator = authenticator.RequestFunc(guard.authenticate)
+	return guard, nil
+}
 
-	// The configuration is the library's delegating authenticator reduced to request-header
-	// authentication: no token review client, no client-certificate CA and no anonymous setting,
-	// so there is exactly one way in. With nothing configured the library returns an error and
-	// not an open server.
+// authenticate judges a request against one state. It reads identity headers only from a request
+// whose client certificate chains to the request-header CA with an allowed name, and it removes
+// every X-Remote-* header from a request it authenticates, so nothing later in the request's
+// life can mistake a forwarded or forged header for an identity.
+func (g *Guard) authenticate(req *http.Request) (*authenticator.Response, bool, error) {
+	state := g.state.Load()
+	if state.err != nil {
+		return nil, false, state.err
+	}
+	response, ok, err := state.auth.AuthenticateRequest(req)
+	if err != nil || !ok {
+		return response, ok, err
+	}
+	g.noteAggregatorName(req, state.trust)
+	removeRemoteHeaders(req.Header)
+	return response, true, nil
+}
+
+func removeRemoteHeaders(header http.Header) {
+	for name := range header {
+		if strings.HasPrefix(strings.ToLower(name), "x-remote-") {
+			delete(header, name)
+		}
+	}
+}
+
+// newTrustAuthenticator builds the library's delegating authenticator for one trust, reduced to
+// request-header authentication: no token review client, no client-certificate CA and no
+// anonymous setting, so there is exactly one way in. With nothing configured the library returns
+// an error and not an open server. Every provider is static, so the authenticator cannot drift
+// from the trust it was built for.
+func newTrustAuthenticator(trust *Trust) (authenticator.Request, error) {
 	config := authenticatorfactory.DelegatingAuthenticatorConfig{RequestHeaderConfig: &authenticatorfactory.RequestHeaderConfig{
-		CAContentProvider:   guardCA{guard},
-		AllowedClientNames:  guard.provide(func(t *Trust) []string { return t.AllowedNames }),
-		UsernameHeaders:     guard.provide(func(t *Trust) []string { return t.UsernameHeaders }),
-		UIDHeaders:          guard.provide(func(t *Trust) []string { return t.UIDHeaders }),
-		GroupHeaders:        guard.provide(func(t *Trust) []string { return t.GroupHeaders }),
-		ExtraHeaderPrefixes: guard.provide(func(t *Trust) []string { return t.ExtraHeaderPrefixes }),
+		CAContentProvider:   trustCA{trust},
+		AllowedClientNames:  headerrequest.StaticStringSlice(trust.AllowedNames),
+		UsernameHeaders:     headerrequest.StaticStringSlice(trust.UsernameHeaders),
+		UIDHeaders:          headerrequest.StaticStringSlice(trust.UIDHeaders),
+		GroupHeaders:        headerrequest.StaticStringSlice(trust.GroupHeaders),
+		ExtraHeaderPrefixes: headerrequest.StaticStringSlice(trust.ExtraHeaderPrefixes),
 	}}
 	delegated, _, err := config.New()
 	if err != nil {
 		return nil, fmt.Errorf("build the request-header authenticator: %w", err)
 	}
-	guard.authenticator = authenticator.RequestFunc(func(req *http.Request) (*authenticator.Response, bool, error) {
-		if err := guard.Ready(); err != nil {
-			return nil, false, err
-		}
-		response, ok, err := delegated.AuthenticateRequest(req)
-		if ok && err == nil {
-			guard.noteAggregatorName(req)
-		}
-		return response, ok, err
-	})
-	return guard, nil
-}
-
-// provide returns a StringSliceProvider that reads the current trust, or nothing when there is none.
-func (g *Guard) provide(read func(*Trust) []string) headerrequest.StringSliceProvider {
-	return headerrequest.StringSliceProviderFunc(func() []string {
-		if trust := g.state.Load().trust; trust != nil {
-			return read(trust)
-		}
-		return nil
-	})
+	return delegated, nil
 }
 
 // Authenticator returns the request authenticator. It authenticates only a request whose
@@ -140,14 +166,25 @@ func (g *Guard) Ready() error { return g.state.Load().err }
 
 // Refresh reads the ConfigMap once and replaces the guard's state with what it finds. It
 // returns the refusal when the platform may not be trusted, and the guard is then not ready.
+// The read has a deadline, and a read that misses it is a failure like any other. A refresh
+// that is cut short because ctx ended (the server is shutting down) says nothing about the
+// platform and leaves the state as it was.
 func (g *Guard) Refresh(ctx context.Context) error {
-	cm, err := g.source.Get(ctx, AuthenticationConfigMapNamespace, AuthenticationConfigMapName)
+	readCtx, cancel := context.WithTimeout(ctx, g.readTimeout)
+	defer cancel()
+	cm, err := g.source.Get(readCtx, AuthenticationConfigMapNamespace, AuthenticationConfigMapName)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	var trust *Trust
+	var auth authenticator.Request
 	switch {
 	case err != nil:
 		err = fmt.Errorf("read the %s/%s ConfigMap: %w", AuthenticationConfigMapNamespace, AuthenticationConfigMapName, err)
 	default:
-		trust, err = EvaluateTrust(cm, g.settings)
+		if trust, err = EvaluateTrust(cm, g.settings); err == nil {
+			auth, err = newTrustAuthenticator(trust)
+		}
 	}
 	previous := g.state.Load()
 	if err != nil {
@@ -157,7 +194,7 @@ func (g *Guard) Refresh(ctx context.Context) error {
 		}
 		return err
 	}
-	g.state.Store(&guardState{trust: trust})
+	g.state.Store(&guardState{trust: trust, auth: auth})
 	switch {
 	case previous.err != nil:
 		g.logger.Info("the action API trusts the platform's aggregation layer", zap.String("requestHeaderCAFingerprint", trust.CAFingerprint))
@@ -202,8 +239,7 @@ func (g *Guard) WaitReady(ctx context.Context) error {
 // noteAggregatorName logs, once, the certificate name of the first verified aggregator
 // connection when any name is accepted, so the operator can pin it and turn that setting off.
 // It logs the name of a certificate, never a value from an identity header.
-func (g *Guard) noteAggregatorName(req *http.Request) {
-	trust := g.state.Load().trust
+func (g *Guard) noteAggregatorName(req *http.Request, trust *Trust) {
 	if trust == nil || !trust.AcceptAnyName || req.TLS == nil || len(req.TLS.PeerCertificates) == 0 {
 		return
 	}
@@ -214,28 +250,18 @@ func (g *Guard) noteAggregatorName(req *http.Request) {
 	})
 }
 
-// guardCA gives the library the request-header CA the guard currently trusts.
-type guardCA struct{ guard *Guard }
+// trustCA gives the library the request-header CA of one trust.
+type trustCA struct{ trust *Trust }
 
-var _ dynamiccertificates.CAContentProvider = guardCA{}
+var _ dynamiccertificates.CAContentProvider = trustCA{}
 
-func (guardCA) Name() string { return "action-api-request-header-ca" }
+func (trustCA) Name() string { return "action-api-request-header-ca" }
 
-func (c guardCA) CurrentCABundleContent() []byte {
-	if trust := c.guard.state.Load().trust; trust != nil {
-		return trust.CABundle
-	}
-	return nil
+func (c trustCA) CurrentCABundleContent() []byte { return c.trust.CABundle }
+
+// VerifyOptions accepts only a client certificate that chains to the trust's CA.
+func (c trustCA) VerifyOptions() (x509.VerifyOptions, bool) {
+	return x509.VerifyOptions{Roots: c.trust.Roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, true
 }
 
-// VerifyOptions refuses to verify anything when the guard has no trust: the library then
-// cannot authenticate the request, even if its caller presented a certificate.
-func (c guardCA) VerifyOptions() (x509.VerifyOptions, bool) {
-	trust := c.guard.state.Load().trust
-	if trust == nil {
-		return x509.VerifyOptions{}, false
-	}
-	return x509.VerifyOptions{Roots: trust.Roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, true
-}
-
-func (guardCA) AddListener(dynamiccertificates.Listener) {}
+func (trustCA) AddListener(dynamiccertificates.Listener) {}

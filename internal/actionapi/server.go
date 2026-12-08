@@ -64,8 +64,9 @@ func NewHandler(options ServerOptions) http.Handler {
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := h.guard.Ready(); err != nil {
+		// The cause is logged when the trust changes (Guard.Refresh) and is on /readyz. It is not
+		// logged per request: anyone with a network path could otherwise fill the logs.
 		h.metrics.refuse(refusedNotReady)
-		h.logger.Warn("refusing a request: the platform's aggregation layer is not trusted", zap.Error(err))
 		writeStatus(w, http.StatusServiceUnavailable, metav1.StatusReasonServiceUnavailable, "the action API is not ready")
 		return
 	}

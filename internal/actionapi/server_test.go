@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -390,9 +391,53 @@ func listen(t *testing.T) net.Listener {
 	return listener
 }
 
+// secureBinder stands in for binding the main port. Serve must call it only once the platform is
+// trusted, so what it records is what the main listener's existence says about the server.
+type secureBinder struct {
+	t        *testing.T
+	guard    *Guard
+	mu       sync.Mutex
+	calls    int
+	trusted  bool
+	listener net.Listener
+	bound    chan struct{}
+}
+
+func newSecureBinder(t *testing.T, guard *Guard) *secureBinder {
+	return &secureBinder{t: t, guard: guard, bound: make(chan struct{})}
+}
+
+func (b *secureBinder) listen() (net.Listener, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.calls++
+	b.trusted = b.guard.Ready() == nil
+	b.listener = listen(b.t)
+	close(b.bound)
+	return b.listener, nil
+}
+
+func (b *secureBinder) callCount() (int, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.calls, b.trusted
+}
+
+func (b *secureBinder) address(t *testing.T) string {
+	select {
+	case <-b.bound:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the main listener was never bound")
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.listener.Addr().String()
+}
+
 // Serve starts the probe listener first, so the kubelet can see the pod while it waits for the
-// platform, and the main listener only once the platform is trusted. It refuses to start,
-// and says why, when the platform is never trusted.
+// platform, and binds the main port only once the platform is trusted: until then a connection
+// to it is refused and does not sit in a backlog. It refuses to start, and says why, when the
+// platform is never trusted.
 func TestServeRefusesToStartWithoutATrustedPlatform(t *testing.T) {
 	proxy, client, serverCA := newTestCA(t, "front-proxy-ca"), newTestCA(t, "client-ca"), newTestCA(t, "serving-ca")
 	source := &fakeConfigMaps{cm: platformConfigMap(proxy, client, map[string]string{keyRequestHeaderCA: "-"})}
@@ -401,17 +446,16 @@ func TestServeRefusesToStartWithoutATrustedPlatform(t *testing.T) {
 		t.Fatal(err)
 	}
 	serverCert := serverCA.serverCertificate(t)
-	secure, probeListener := listen(t), listen(t)
+	binder := newSecureBinder(t, guard)
 	err = Serve(context.Background(), ServeConfig{
-		SecureListener: secure, ProbeListener: probeListener, Guard: guard, ReadyTimeout: 300 * time.Millisecond,
+		ListenSecure: binder.listen, ProbeListener: listen(t), Guard: guard, ReadyTimeout: 1500 * time.Millisecond,
 		Certificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &serverCert, nil },
 	})
 	if err == nil || !strings.Contains(err.Error(), keyRequestHeaderCA) {
 		t.Fatalf("Serve must refuse to start and name the missing key, got %v", err)
 	}
-	if conn, err := net.DialTimeout("tcp", secure.Addr().String(), 200*time.Millisecond); err == nil {
-		conn.Close()
-		t.Fatal("the main listener accepted a connection although the platform was never trusted")
+	if calls, _ := binder.callCount(); calls != 0 {
+		t.Fatalf("the main port was bound %d times although the platform was never trusted", calls)
 	}
 }
 
@@ -423,12 +467,12 @@ func TestServeServesBothListenersAndStopsOnCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	serverCert := serverCA.serverCertificate(t)
-	secure, probeListener := listen(t), listen(t)
+	binder, probeListener := newSecureBinder(t, guard), listen(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
 		done <- Serve(ctx, ServeConfig{
-			SecureListener: secure, ProbeListener: probeListener, Guard: guard, ReadyTimeout: 5 * time.Second,
+			ListenSecure: binder.listen, ProbeListener: probeListener, Guard: guard, ReadyTimeout: 5 * time.Second,
 			Certificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &serverCert, nil },
 		})
 	}()
@@ -451,7 +495,7 @@ func TestServeServesBothListenersAndStopsOnCancel(t *testing.T) {
 	aggregator := proxy.clientCertificate(t, "front-proxy-client")
 	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: serverCA.pool(), Certificates: []tls.Certificate{aggregator}, MinVersion: tls.VersionTLS12}}
 	defer transport.CloseIdleConnections()
-	request, _ := http.NewRequest(http.MethodGet, "https://"+secure.Addr().String()+groupVersionPath, nil)
+	request, _ := http.NewRequest(http.MethodGet, "https://"+binder.address(t)+groupVersionPath, nil)
 	request.Header.Set("X-Remote-User", "alice")
 	response, err := (&http.Client{Transport: transport, Timeout: 5 * time.Second}).Do(request)
 	if err != nil {
@@ -462,6 +506,10 @@ func TestServeServesBothListenersAndStopsOnCancel(t *testing.T) {
 		t.Fatalf("discovery through the real listener = %d", response.StatusCode)
 	}
 
+	if calls, trusted := binder.callCount(); calls != 1 || !trusted {
+		t.Fatalf("the main port must be bound once, after the platform is trusted: calls=%d trusted=%v", calls, trusted)
+	}
+
 	cancel()
 	select {
 	case err := <-done:
@@ -470,6 +518,63 @@ func TestServeServesBothListenersAndStopsOnCancel(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Serve did not stop after cancellation")
+	}
+}
+
+// Shutdown must not change what the guard trusts. A refresh cut short by SIGTERM says nothing
+// about the platform, and the requests still in flight during the drain are judged on the trust
+// they started with.
+func TestServeKeepsTheTrustWhileItDrains(t *testing.T) {
+	proxy, client, serverCA := newTestCA(t, "front-proxy-ca"), newTestCA(t, "client-ca"), newTestCA(t, "serving-ca")
+	source := &fakeConfigMaps{cm: platformConfigMap(proxy, client, nil), hanging: make(chan struct{}, 1)}
+	guard, err := NewGuard(source, Settings{}, GuardOptions{PollInterval: 10 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverCert := serverCA.serverCertificate(t)
+	binder, probeListener := newSecureBinder(t, guard), listen(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- Serve(ctx, ServeConfig{
+			ListenSecure: binder.listen, ProbeListener: probeListener, Guard: guard, ReadyTimeout: 5 * time.Second,
+			Certificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &serverCert, nil },
+		})
+	}()
+	binder.address(t) // the platform is trusted and the main listener is up
+
+	source.setHang(true) // the next poll is in flight, as it would be at the moment of a SIGTERM
+	select {
+	case <-source.hanging:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the guard never polled")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("a clean shutdown returned %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Serve did not stop after cancellation")
+	}
+	if err := guard.Ready(); err != nil {
+		t.Fatalf("shutdown made the guard not-ready: %v", err)
+	}
+}
+
+// While the platform is not trusted every request is refused, and the cause is logged when the
+// trust changes, not once per request: anyone with a network path could otherwise fill the logs.
+func TestHandlerDoesNotLogOncePerRefusedRequest(t *testing.T) {
+	f := newServerFixture(t, nil)
+	f.source.set(nil, nil)
+	_ = f.guard.Refresh(context.Background())
+	before := len(f.logs.all())
+	for i := 0; i < 25; i++ {
+		f.do(t, http.MethodGet, groupVersionPath, false, "")
+	}
+	if got := len(f.logs.all()) - before; got != 0 {
+		t.Fatalf("25 refused requests wrote %d log entries: %v", got, f.logs.all()[before:])
 	}
 }
 
@@ -486,19 +591,20 @@ func TestServeReadsTheServingCertificateForEveryHandshake(t *testing.T) {
 	var current atomic.Pointer[tls.Certificate]
 	var calls atomic.Int32
 	current.Store(&first)
-	secure, probeListener := listen(t), listen(t)
+	binder, probeListener := newSecureBinder(t, guard), listen(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
 		_ = Serve(ctx, ServeConfig{
-			SecureListener: secure, ProbeListener: probeListener, Guard: guard, ReadyTimeout: 5 * time.Second,
+			ListenSecure: binder.listen, ProbeListener: probeListener, Guard: guard, ReadyTimeout: 5 * time.Second,
 			Certificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { calls.Add(1); return current.Load(), nil },
 		})
 	}()
 	served := func() []byte {
+		address := binder.address(t)
 		deadline := time.Now().Add(5 * time.Second)
 		for {
-			conn, err := tls.Dial("tcp", secure.Addr().String(), &tls.Config{RootCAs: serverCA.pool(), ServerName: "localhost", MinVersion: tls.VersionTLS12})
+			conn, err := tls.Dial("tcp", address, &tls.Config{RootCAs: serverCA.pool(), ServerName: "localhost", MinVersion: tls.VersionTLS12})
 			if err == nil {
 				defer conn.Close()
 				return conn.ConnectionState().PeerCertificates[0].Raw
