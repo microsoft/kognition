@@ -406,11 +406,17 @@ it holds only sample data.
 #### Renewing the certificates
 
 cert-manager issues the three leaf certificates for 90 days and renews them 15 days
-before they expire; the CA lasts a year. The controller reads its client
-certificate from the Secret on each call, but the Knowledge Gateway and the
-pgvector adapter read their certificates once, at startup. After a renewal they
-keep serving the old certificate until it expires, and then TLS connections to
-them fail. Restart them between the renewal and the expiry:
+before they expire; the CA lasts a year. The Knowledge Gateway, the pgvector adapter
+and the Azure AI Search adapter read their certificate and trust bundle from the
+mounted Secret for each new connection, so a renewal needs no action: the renewed
+certificate is served as soon as Kubernetes refreshes the mounted files (within a
+minute or two). If a renewed file cannot be loaded, the process keeps the previous
+certificate and logs `knowledge TLS reload failed`; watch for that message.
+
+Images built before [#105](https://github.com/microsoft/kognition/issues/105) read
+their certificates once, at startup. They keep serving the old certificate after a
+renewal, and TLS connections to them fail once it expires. For those images, restart
+the Pods between the renewal and the expiry:
 
 ```powershell
 .\deploy\aks\Initialize-KnowledgeProviderTls.ps1 -Kubeconfig $Kubeconfig -Context $Context -RestartConsumers
