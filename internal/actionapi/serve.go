@@ -77,6 +77,9 @@ type ServeConfig struct {
 	// ReadyTimeout is how long to wait for the platform's trust before refusing to start.
 	// Zero means two minutes.
 	ReadyTimeout time.Duration
+	// ShutdownGrace is how long in-flight requests may take to finish after the shutdown signal
+	// before their connections are closed. Zero means fifteen seconds.
+	ShutdownGrace time.Duration
 }
 
 // Serve runs the guard, the probe listener and the main listener until ctx is cancelled.
@@ -104,6 +107,10 @@ func Serve(ctx context.Context, cfg ServeConfig) error {
 	if timeout == 0 {
 		timeout = defaultReadyTimeout
 	}
+	grace := cfg.ShutdownGrace
+	if grace == 0 {
+		grace = shutdownGrace
+	}
 
 	// Registered first, so it runs last: after both servers have shut down. Serve waits for the
 	// guard to stop, so nothing it started outlives it.
@@ -120,7 +127,7 @@ func Serve(ctx context.Context, cfg ServeConfig) error {
 
 	probe := newProbeServer(cfg.Guard, cfg.Metrics)
 	probeDone := serveAsync(func() error { return probe.Serve(cfg.ProbeListener) })
-	defer shutdown(probe)
+	defer shutdown(probe, grace)
 
 	waitCtx, waitCancel := context.WithTimeout(ctx, timeout)
 	defer waitCancel()
@@ -150,7 +157,7 @@ func Serve(ctx context.Context, cfg ServeConfig) error {
 		MaxHeaderBytes:    64 << 10,
 	}
 	secureDone := serveAsync(func() error { return secure.ServeTLS(listener, "", "") })
-	defer shutdown(secure)
+	defer shutdown(secure, grace)
 	logger.Info("the action API is serving", zap.String("address", listener.Addr().String()))
 
 	select {
@@ -174,8 +181,14 @@ func serveAsync(serve func() error) <-chan error {
 	return done
 }
 
-func shutdown(server *http.Server) {
-	ctx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+// shutdown drains the server for up to grace. A request that outlasts it (a slow client can hold
+// one for the whole read timeout) makes Shutdown return an error and leaves the connection open, so
+// the server is then closed, which ends the connections and cancels their requests. Nothing is
+// left running behind a Serve that has returned.
+func shutdown(server *http.Server, grace time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), grace)
 	defer cancel()
-	_ = server.Shutdown(ctx)
+	if err := server.Shutdown(ctx); err != nil {
+		_ = server.Close()
+	}
 }

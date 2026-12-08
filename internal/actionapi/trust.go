@@ -86,6 +86,43 @@ type Trust struct {
 	UIDHeaders          []string
 	GroupHeaders        []string
 	ExtraHeaderPrefixes []string
+
+	// ClientCAs are the certificates of the platform's client CA. No verified chain may pass
+	// through one of them (see RefuseClientCAChain).
+	ClientCAs []*x509.Certificate
+}
+
+// RefuseClientCAChain refuses a client certificate whose chain to the request-header CA passes
+// through a certificate of the client CA, by identity or by key. The ConfigMap alone cannot show
+// every such hierarchy: with the request-header CA R, an intermediate I that is not published,
+// and the client CA C below it, publishing R and C looks separate. But I is a public certificate,
+// the verifier accepts intermediates the client sends, and a holder of a certificate from C
+// can send I, so the chain R, I, C, leaf verifies and the aggregator's name is one certificate
+// request away. Judging the verified chain closes every shape of that, whatever the depth.
+// peer is the certificate chain the client presented, leaf first. A chain that does not verify
+// is left to the library, which refuses it.
+func (t *Trust) RefuseClientCAChain(peer []*x509.Certificate) error {
+	if len(peer) == 0 {
+		return nil
+	}
+	intermediates := x509.NewCertPool()
+	for _, cert := range peer[1:] {
+		intermediates.AddCert(cert)
+	}
+	chains, err := peer[0].Verify(x509.VerifyOptions{Roots: t.Roots, Intermediates: intermediates, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
+	if err != nil {
+		return nil
+	}
+	for _, chain := range chains {
+		for _, cert := range chain {
+			for _, client := range t.ClientCAs {
+				if bytes.Equal(cert.Raw, client.Raw) || bytes.Equal(cert.RawSubjectPublicKeyInfo, client.RawSubjectPublicKeyInfo) {
+					return errors.New("the client certificate chains to the request-header CA through a client CA")
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // EvaluateTrust turns the platform's ConfigMap into a Trust, or refuses and says why. It
@@ -189,6 +226,7 @@ func EvaluateTrust(cm *corev1.ConfigMap, settings Settings) (*Trust, error) {
 		Roots: roots, CABundle: bundle, CAFingerprint: hex.EncodeToString(hash.Sum(nil)),
 		AllowedNames: names, AcceptAnyName: acceptAny,
 		UsernameHeaders: usernameHeaders, UIDHeaders: uidHeaders, GroupHeaders: groupHeaders, ExtraHeaderPrefixes: extraPrefixes,
+		ClientCAs: clientCAs,
 	}, nil
 }
 

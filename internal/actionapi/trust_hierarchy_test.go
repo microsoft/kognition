@@ -42,21 +42,58 @@ func TestEvaluateTrustRefusesAClientCASubordinateToTheRequestHeaderCA(t *testing
 		}
 	}
 
-	t.Run("a client CA two levels down is safe while the middle CA is not published", func(t *testing.T) {
-		// A certificate from subsub chains to the root only through sub, which no one can obtain
-		// from the ConfigMap. Refusing it would turn away platforms that are not exposed.
-		cm := platformConfigMap(root, other, map[string]string{keyRequestHeaderCA: joinPEM(root), keyClientCA: joinPEM(subsub)})
-		if _, err := EvaluateTrust(cm, Settings{}); err != nil {
-			t.Fatalf("a client CA that cannot reach the request-header CA was refused: %v", err)
-		}
-	})
-
 	t.Run("the reverse is safe: a client root over a request-header sub-CA", func(t *testing.T) {
 		// A certificate from the request-header sub-CA does not chain to the client root's
 		// pool in the direction that matters, and the request-header trust is only the sub-CA.
 		cm := platformConfigMap(root, other, map[string]string{keyRequestHeaderCA: joinPEM(sub), keyClientCA: joinPEM(other)})
 		if _, err := EvaluateTrust(cm, Settings{}); err != nil {
 			t.Fatalf("unrelated CAs were refused: %v", err)
+		}
+	})
+}
+
+// A client CA that sits further down the request-header CA's hierarchy (R, then an intermediate
+// I, then the client CA C) cannot be told from the ConfigMap alone: the platform publishes R and C
+// and not I. But I is a public certificate, and a holder of a certificate from C can send I along
+// with it, so the verifier builds R, I, C, leaf. The request is therefore judged on its verified
+// chain: any chain that passes through a client CA is refused, wherever that CA sits.
+func TestAClientCAReachedThroughAnUnpublishedIntermediateGivesNoIdentity(t *testing.T) {
+	root, other, serverCA := newTestCA(t, "root"), newTestCA(t, "other"), newTestCA(t, "serving-ca")
+	intermediate := root.subCA(t, "intermediate")
+	clientCA := intermediate.subCA(t, "client-ca")
+	cm := platformConfigMap(root, other, map[string]string{keyClientCA: joinPEM(clientCA), keyAllowedNames: `[]`})
+
+	guard, err := NewGuard(&fakeConfigMaps{cm: cm}, Settings{AcceptAnyName: true}, GuardOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := guard.Refresh(context.Background()); err != nil {
+		t.Fatalf("the ConfigMap alone cannot show this hierarchy, so the platform loads: %v", err)
+	}
+	server := serveAuthenticated(t, guard, serverCA)
+
+	for name, cn := range map[string]string{"the aggregator's name": "front-proxy-client", "any name": "whoever"} {
+		t.Run(name, func(t *testing.T) {
+			forged := clientCA.clientCertificate(t, cn)
+			forged.Certificate = append(forged.Certificate, clientCA.cert.Raw, intermediate.cert.Raw)
+			if code, _ := call(t, server, serverCA, &forged, validIdentity); code != http.StatusUnauthorized {
+				t.Fatalf("status = %d: a certificate from a client CA, with the public intermediates, obtained an identity", code)
+			}
+		})
+	}
+
+	t.Run("a genuine aggregator certificate issued through its own intermediate still works", func(t *testing.T) {
+		own := root.subCA(t, "aggregator-intermediate")
+		genuine := own.clientCertificate(t, "kube-aggregator")
+		genuine.Certificate = append(genuine.Certificate, own.cert.Raw)
+		if code, _ := call(t, server, serverCA, &genuine, validIdentity); code != http.StatusOK {
+			t.Fatalf("status = %d: the check blocks a legitimate chain", code)
+		}
+	})
+	t.Run("a genuine aggregator certificate issued by the root still works", func(t *testing.T) {
+		genuine := root.clientCertificate(t, "kube-aggregator")
+		if code, _ := call(t, server, serverCA, &genuine, validIdentity); code != http.StatusOK {
+			t.Fatalf("status = %d", code)
 		}
 	})
 }

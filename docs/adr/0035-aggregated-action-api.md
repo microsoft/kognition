@@ -165,6 +165,13 @@ for a server that stores nothing.
    - the ConfigMap does not publish `client-ca-file`, so the request-header CA cannot be shown
      to differ from the client CA. The read-only preflight (decision 11) reports the same
      finding ("separation cannot be proven"), and the design does not assume it.
+   The ConfigMap alone cannot show every hierarchy: with the request-header root R, an
+   intermediate I that is not published, and the client CA C below it, publishing R and C looks
+   separate. I is a public certificate, the verifier accepts the intermediates a client sends,
+   and a holder of a certificate from C can send I, so the chain R, I, C, leaf verifies. The
+   server therefore also judges each request on its verified chain and refuses a client
+   certificate whose chain passes through a client CA certificate, by identity or by key,
+   whatever the depth (a regression test builds exactly that handshake).
    It ignores identity headers on any connection that did not present a verified
    certificate. The operator may configure the expected common names (the chart value
    `actionAPI.aggregatorCommonNames`, for example `front-proxy-client`). The rule is

@@ -118,6 +118,11 @@ func (g *Guard) authenticate(req *http.Request) (*authenticator.Response, bool, 
 	if state.err != nil {
 		return nil, false, state.err
 	}
+	if req.TLS != nil {
+		if err := state.trust.RefuseClientCAChain(req.TLS.PeerCertificates); err != nil {
+			return nil, false, err
+		}
+	}
 	response, ok, err := state.auth.AuthenticateRequest(req)
 	if err != nil || !ok {
 		return response, ok, err

@@ -609,6 +609,78 @@ func TestServeKeepsPollingWhileARequestIsInFlight(t *testing.T) {
 	}
 }
 
+// A request that outlasts the shutdown grace period must not keep the process alive or the
+// connection open after Serve returns: the graceful drain gives up, the server is closed, and the
+// request's context ends.
+func TestServeClosesConnectionsThatOutlastTheGracePeriod(t *testing.T) {
+	proxy, client, serverCA := newTestCA(t, "front-proxy-ca"), newTestCA(t, "client-ca"), newTestCA(t, "serving-ca")
+	guard, err := NewGuard(&fakeConfigMaps{cm: platformConfigMap(proxy, client, nil)}, Settings{}, GuardOptions{PollInterval: 10 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverCert := serverCA.serverCertificate(t)
+	binder, probeListener := newSecureBinder(t, guard), listen(t)
+	started, handlerEnded := make(chan struct{}), make(chan struct{})
+	stuck := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body) // a handler reads its body, which is also what lets net/http notice a closed connection
+		close(started)
+		<-r.Context().Done() // a slow client: the request never completes by itself
+		close(handlerEnded)
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- Serve(ctx, ServeConfig{
+			ListenSecure: binder.listen, ProbeListener: probeListener, Guard: guard, Resources: stuck, ReadyTimeout: 5 * time.Second,
+			ShutdownGrace: 200 * time.Millisecond,
+			Certificate:   func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &serverCert, nil },
+		})
+	}()
+	address := binder.address(t)
+
+	aggregator := proxy.clientCertificate(t, "front-proxy-client")
+	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: serverCA.pool(), Certificates: []tls.Certificate{aggregator}, MinVersion: tls.VersionTLS12}}
+	defer transport.CloseIdleConnections()
+	clientDone := make(chan error, 1)
+	go func() {
+		request, _ := http.NewRequest(http.MethodPost, "https://"+address+groupVersionPath+"/namespaces/team-a/agentinvocations", strings.NewReader("{}"))
+		request.Header.Set("X-Remote-User", "alice")
+		response, err := (&http.Client{Transport: transport, Timeout: 30 * time.Second}).Do(request)
+		if err == nil {
+			response.Body.Close()
+		}
+		clientDone <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request never reached the handler")
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("a shutdown returned %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Serve did not return after the grace period")
+	}
+	select {
+	case <-handlerEnded:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request outlived Serve: the connection was not closed when the grace period ran out")
+	}
+	select {
+	case err := <-clientDone:
+		if err == nil {
+			t.Fatal("the client got a response from a request that should have been cut off")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the client connection is still open after Serve returned")
+	}
+}
+
 func TestServeReportsAMainListenerThatCannotBind(t *testing.T) {
 	proxy, client, serverCA := newTestCA(t, "front-proxy-ca"), newTestCA(t, "client-ca"), newTestCA(t, "serving-ca")
 	guard, err := NewGuard(&fakeConfigMaps{cm: platformConfigMap(proxy, client, nil)}, Settings{}, GuardOptions{PollInterval: 10 * time.Millisecond})
