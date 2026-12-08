@@ -45,7 +45,7 @@ func TestRunFailsWhenLoadTLSMaterialFails(t *testing.T) {
 	if err == nil {
 		t.Fatal("run should fail when TLS material is missing")
 	}
-	if !strings.Contains(err.Error(), "load knowledge server certificate") {
+	if !strings.Contains(err.Error(), "load knowledge certificate") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }

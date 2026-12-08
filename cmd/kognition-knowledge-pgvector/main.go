@@ -11,8 +11,6 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -101,24 +99,14 @@ func loadConfig() (runtimeConfig, error) {
 	return config, nil
 }
 
-func loadTLSMaterial(config runtimeConfig) (pluginsdk.KnowledgeTLSConfig, error) {
-	certificate, err := tls.LoadX509KeyPair(config.certificateFile, config.privateKeyFile)
+// loadTLSMaterial returns a configuration that reads the certificate and trust bundle from their files
+// for each new connection, so a renewed Secret is used without a restart. The files must be usable now.
+func loadTLSMaterial(config runtimeConfig, onError func(error)) (pluginsdk.KnowledgeTLSConfig, error) {
+	source, err := pluginsdk.NewFileKnowledgeTLSSource(config.certificateFile, config.privateKeyFile, config.trustBundleFile, onError)
 	if err != nil {
-		return pluginsdk.KnowledgeTLSConfig{}, fmt.Errorf("load knowledge server certificate: %w", err)
+		return pluginsdk.KnowledgeTLSConfig{}, fmt.Errorf("knowledge server TLS: %w", err)
 	}
-	trustBundle, err := os.ReadFile(config.trustBundleFile)
-	if err != nil {
-		return pluginsdk.KnowledgeTLSConfig{}, fmt.Errorf("load knowledge trust bundle: %w", err)
-	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(trustBundle) {
-		return pluginsdk.KnowledgeTLSConfig{}, errors.New("knowledge trust bundle contains no usable certificates")
-	}
-	return pluginsdk.KnowledgeTLSConfig{
-		Certificate: certificate,
-		Roots:       roots,
-		PeerURI:     config.clientPeerURI,
-	}, nil
+	return pluginsdk.KnowledgeTLSConfig{Source: source, PeerURI: config.clientPeerURI}, nil
 }
 
 func setupScheme() *runtime.Scheme {
@@ -156,7 +144,9 @@ func run(logger *zap.Logger) error {
 	if err != nil {
 		return err
 	}
-	tlsConfig, err := loadTLSMaterial(config)
+	tlsConfig, err := loadTLSMaterial(config, func(err error) {
+		logger.Error("knowledge TLS reload failed; keeping the previous certificate", zap.Error(err))
+	})
 	if err != nil {
 		return err
 	}

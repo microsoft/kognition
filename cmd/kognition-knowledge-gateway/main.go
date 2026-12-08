@@ -8,7 +8,6 @@ package main
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -128,7 +127,9 @@ func run(logger *zap.Logger) error {
 	if err != nil {
 		return fmt.Errorf("configure knowledge capability verification: %w", err)
 	}
-	tlsConfig, err := loadTLSMaterial(config)
+	tlsConfig, err := loadTLSMaterial(config, func(err error) {
+		logger.Error("knowledge provider TLS reload failed; keeping the previous certificate", zap.Error(err))
+	})
 	if err != nil {
 		return err
 	}
@@ -222,12 +223,20 @@ func run(logger *zap.Logger) error {
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.HandlerFor(ctrlmetrics.Registry, promhttp.HandlerOpts{}))
 	mux.Handle("/", server)
-	httpServer := &http.Server{Addr: config.listenAddress, Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 35 * time.Second, WriteTimeout: 35 * time.Second}
+	// The runtime-facing certificate is read for each new connection too, so a renewed Secret needs no restart.
+	runtimeCertificate, err := pluginsdk.NewFileCertificateGetter(config.runtimeCertificateFile, config.runtimePrivateKeyFile, func(err error) {
+		logger.Error("knowledge runtime TLS reload failed; keeping the previous certificate", zap.Error(err))
+	})
+	if err != nil {
+		return fmt.Errorf("load knowledge runtime certificate: %w", err)
+	}
+	httpServer := &http.Server{Addr: config.listenAddress, Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 35 * time.Second, WriteTimeout: 35 * time.Second,
+		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: runtimeCertificate}}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	return serveKnowledgeGateway(ctx, httpServer, healthReporter, func() error {
 		logger.Info("Knowledge Gateway starting", zap.String("address", httpServer.Addr), zap.String("provider", config.providerName))
-		return httpServer.ListenAndServeTLS(config.runtimeCertificateFile, config.runtimePrivateKeyFile)
+		return httpServer.ListenAndServeTLS("", "")
 	})
 }
 
@@ -267,20 +276,14 @@ func serveKnowledgeGateway(ctx context.Context, httpServer *http.Server, reporte
 	}
 }
 
-func loadTLSMaterial(config runtimeConfig) (pluginsdk.KnowledgeTLSConfig, error) {
-	certificate, err := tls.LoadX509KeyPair(config.certificateFile, config.privateKeyFile)
+// loadTLSMaterial returns a configuration that reads the client certificate and trust bundle from their
+// files for each new connection, so a renewed Secret is used without a restart. The files must be usable now.
+func loadTLSMaterial(config runtimeConfig, onError func(error)) (pluginsdk.KnowledgeTLSConfig, error) {
+	source, err := pluginsdk.NewFileKnowledgeTLSSource(config.certificateFile, config.privateKeyFile, config.trustBundleFile, onError)
 	if err != nil {
-		return pluginsdk.KnowledgeTLSConfig{}, fmt.Errorf("load knowledge client certificate: %w", err)
+		return pluginsdk.KnowledgeTLSConfig{}, fmt.Errorf("knowledge client TLS: %w", err)
 	}
-	bundle, err := os.ReadFile(config.trustBundleFile)
-	if err != nil {
-		return pluginsdk.KnowledgeTLSConfig{}, fmt.Errorf("load knowledge trust bundle: %w", err)
-	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(bundle) {
-		return pluginsdk.KnowledgeTLSConfig{}, errors.New("knowledge trust bundle contains no usable certificates")
-	}
-	return pluginsdk.KnowledgeTLSConfig{Certificate: certificate, Roots: roots, PeerURI: config.providerPeerURI, ServerName: config.providerServerName}, nil
+	return pluginsdk.KnowledgeTLSConfig{Source: source, PeerURI: config.providerPeerURI, ServerName: config.providerServerName}, nil
 }
 
 func envOrDefault(name, fallback string) string {

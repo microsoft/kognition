@@ -231,18 +231,54 @@ func TestLoadTLSMaterialReturnsCertificateAndTrustRoots(t *testing.T) {
 		privateKeyFile:  keyPath,
 		trustBundleFile: caPath,
 		clientPeerURI:   "spiffe://kognition.test/core/knowledge",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("loadTLSMaterial: %v", err)
 	}
-	if len(tlsMaterial.Certificate.Certificate) == 0 {
+	if tlsMaterial.Source == nil {
+		t.Fatalf("the adapter must read its certificate for each connection, not once at startup")
+	}
+	current, err := tlsMaterial.Source()
+	if err != nil {
+		t.Fatalf("source: %v", err)
+	}
+	if len(current.Certificate.Certificate) == 0 {
 		t.Fatalf("no certificate chain returned")
 	}
-	if tlsMaterial.Roots == nil {
+	if current.Roots == nil {
 		t.Fatalf("no trust roots returned")
 	}
 	if tlsMaterial.PeerURI != "spiffe://kognition.test/core/knowledge" {
 		t.Fatalf("PeerURI = %q", tlsMaterial.PeerURI)
+	}
+}
+
+func TestLoadTLSMaterialAdoptsRotatedFilesWithoutRestart(t *testing.T) {
+	dir := t.TempDir()
+	certPath, keyPath, caPath := writeCertificateMaterial(t, dir)
+	tlsMaterial, err := loadTLSMaterial(runtimeConfig{certificateFile: certPath, privateKeyFile: keyPath, trustBundleFile: caPath}, nil)
+	if err != nil {
+		t.Fatalf("loadTLSMaterial: %v", err)
+	}
+	before, err := tlsMaterial.Source()
+	if err != nil {
+		t.Fatalf("source: %v", err)
+	}
+
+	// cert-manager renews the Secret: the mounted files get new content and a new modification time.
+	writeCertificateMaterial(t, dir)
+	later := time.Now().Add(time.Minute)
+	for _, path := range []string{certPath, keyPath, caPath} {
+		if err := os.Chtimes(path, later, later); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after, err := tlsMaterial.Source()
+	if err != nil {
+		t.Fatalf("source after rotation: %v", err)
+	}
+	if string(before.Certificate.Certificate[0]) == string(after.Certificate.Certificate[0]) {
+		t.Fatalf("the renewed certificate was not adopted; the adapter would keep serving the old one until it expires")
 	}
 }
 
@@ -254,8 +290,8 @@ func TestLoadTLSMaterialFailsOnMissingCertificateFile(t *testing.T) {
 		certificateFile: filepath.Join(dir, "does-not-exist.crt"),
 		privateKeyFile:  keyPath,
 		trustBundleFile: caPath,
-	})
-	if err == nil || !strings.Contains(err.Error(), "load knowledge server certificate") {
+	}, nil)
+	if err == nil || !strings.Contains(err.Error(), "load knowledge certificate") {
 		t.Fatalf("expected certificate load error, got %v", err)
 	}
 }
@@ -268,7 +304,7 @@ func TestLoadTLSMaterialFailsOnMissingTrustBundleFile(t *testing.T) {
 		certificateFile: certPath,
 		privateKeyFile:  keyPath,
 		trustBundleFile: filepath.Join(dir, "does-not-exist.pem"),
-	})
+	}, nil)
 	if err == nil || !strings.Contains(err.Error(), "load knowledge trust bundle") {
 		t.Fatalf("expected trust bundle load error, got %v", err)
 	}
@@ -287,7 +323,7 @@ func TestLoadTLSMaterialRejectsUnusableTrustBundle(t *testing.T) {
 		certificateFile: certPath,
 		privateKeyFile:  keyPath,
 		trustBundleFile: unusablePath,
-	})
+	}, nil)
 	if err == nil || !strings.Contains(err.Error(), "knowledge trust bundle contains no usable certificates") {
 		t.Fatalf("expected trust bundle rejection, got %v", err)
 	}
@@ -316,8 +352,8 @@ func TestLoadTLSMaterialRejectsMismatchedKeyPair(t *testing.T) {
 		certificateFile: certPath,
 		privateKeyFile:  mismatchKeyPath,
 		trustBundleFile: caPath,
-	})
-	if err == nil || !strings.Contains(err.Error(), "load knowledge server certificate") {
+	}, nil)
+	if err == nil || !strings.Contains(err.Error(), "load knowledge certificate") {
 		t.Fatalf("expected key-pair mismatch error, got %v", err)
 	}
 }
