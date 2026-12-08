@@ -148,15 +148,30 @@ for a server that stores nothing.
      default API server: the aggregation layer is off, and a server that carried on
      would have nothing to authenticate against;
    - the allowed-name list is empty and neither of the two settings below applies;
-   - the request-header CA is the same certificate as the cluster's client CA, or uses the
-     same signing key in a different certificate (a re-issued CA). This case
+   - the request-header CA holds no certificate that is valid now (all expired or not yet valid),
+     which would leave the server ready while every request is refused without a word;
+   - the request-header CA is the same certificate as the cluster's client CA, uses the
+     same signing key in a different certificate (a re-issued CA), or has issued a client CA
+     (an intermediate in `client-ca-file` signed by it: a certificate that intermediate signs
+     chains to the request-header CA, and its holder can send the published intermediate
+     along). This case
      has no opt-out, and a configured common name does not lift it: the name check would
      be the only control, and anyone who can obtain a client certificate from that CA (for
      example through a certificate signing request) can ask for the aggregator's name, so
      a pinned name is no more protection than the published list. The server also cannot
      verify an operator's statement about the CA's signing policy. On such a platform the
      action API is not installed and clients stay on the CRD path (ADR-0031). `kubeadm`
-     by default and AKS 1.35.9 (verified, decision 11) use separate CAs.
+     by default and AKS 1.35.9 (verified, decision 11) use separate CAs;
+   - the ConfigMap does not publish `client-ca-file`, so the request-header CA cannot be shown
+     to differ from the client CA. The read-only preflight (decision 11) reports the same
+     finding ("separation cannot be proven"), and the design does not assume it.
+   The ConfigMap alone cannot show every hierarchy: with the request-header root R, an
+   intermediate I that is not published, and the client CA C below it, publishing R and C looks
+   separate. I is a public certificate, the verifier accepts the intermediates a client sends,
+   and a holder of a certificate from C can send I, so the chain R, I, C, leaf verifies. The
+   server therefore also judges each request on its verified chain and refuses a client
+   certificate whose chain passes through a client CA certificate, by identity or by key,
+   whatever the depth (a regression test builds exactly that handshake).
    It ignores identity headers on any connection that did not present a verified
    certificate. The operator may configure the expected common names (the chart value
    `actionAPI.aggregatorCommonNames`, for example `front-proxy-client`). The rule is
@@ -182,7 +197,8 @@ for a server that stores nothing.
    only starts in `Run`), so the library fails closed with an empty CA but never refuses
    to start; the refusals above are the server's own and are not redundant. So the server
    waits for the CA to load, polls the ConfigMap itself, reports not-ready and refuses
-   requests if it disappears or loses its request-header CA, and a test deletes it.
+   requests if it disappears, loses its request-header CA or cannot be read within a deadline
+   (a stalled connection must not leave the last trust in place), and a test deletes it.
    Verified on AKS by revoking the server's read access: within seconds the pod went
    not-ready, requests were refused with `503`, and the `APIService` reported
    `MissingEndpoints`; restoring the access recovered in about five seconds. What each
