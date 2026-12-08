@@ -231,14 +231,18 @@ Read these before you depend on the roles.
   chat command also reads the agent, so bind `kognition-viewer` (or `get` on
   `agents`) with it. Per-person isolation inside one namespace needs a later,
   separately approved design.
-- **Action API roles grant nothing yet.** The roles carry rights on the
+- **Action API rights grant nothing yet.** The roles carry rights on the
   `actions.kognition.dev` resources (`agentinvocations`,
   `runtimeapprovaldecisions` and `runtimeapprovalreconciliations`), which the
   aggregated action API will serve ([ADR-0035](../adr/0035-aggregated-action-api.md)).
-  Until that server is installed, nothing serves them and the rights do nothing.
-  `kognition-invoker` is an opt-in role for trusted automation that creates
-  instances directly; like `kognition-run-viewer`, it reads every result in its
-  namespace, so do not bind it to people.
+  Until that server is installed, nothing serves them and those rights do
+  nothing.
+- **`kognition-invoker` is active now.** It is an opt-in role for trusted
+  automation that creates `AgentInstance` objects directly, and it works without
+  the action API. Creating an instance still needs `invoke` on the target agent,
+  which admission checks. The role holds `get` but not `list` or `watch`, so it
+  reads an instance by name; like `kognition-chat`, it can read any instance in
+  its namespace whose name it knows, so do not bind it to people.
 - **Visibility is per namespace.** RBAC cannot scope reads to the creator.
   `kognition-run-viewer` shows every run and result in the namespace.
   `kognition-data-reader` shows stored memory content. Bind them narrowly and
@@ -323,7 +327,7 @@ Access shows what each role grants. `read` is `get`, `list` and `watch`. `manage
 | `kognition-curator` | RoleBinding | Manage knowledge bases and their indexing. | `knowledge`: manage |
 | `kognition-consumer` | RoleBinding | Submit workflow runs and agent jobs and use authorized workflows and agents. | `WorkflowRun`, `AgentJob`: create; `Workflow`: use; `Agent`: invoke |
 | `kognition-chat` | RoleBinding | Chat with agents the caller may invoke. Holders can read every chat result in the namespace until the clients use the action API. | `AgentInstance`: create, get; `AgentInvocation`: create, get |
-| `kognition-invoker` | RoleBinding | Create agent instances directly and read their results, for trusted automation. Holders can read every chat result in the namespace. | `AgentInstance`: create, get |
+| `kognition-invoker` | RoleBinding | Create agent instances directly, which still needs `invoke` on the Agent, and read any instance in the namespace by name, for trusted automation. | `AgentInstance`: create, get |
 | `kognition-operator` | RoleBinding | Inspect runs and reconcile runtime approvals. | `submit`, `runtime`, `decision`: read; `RuntimeApproval/reconcile`: reconcile; `RuntimeApprovalReconciliation`: create |
 | `kognition-approver` | RoleBinding | Approve or reject runtime approvals and vote on workflow approval gates. | `RuntimeApproval`: read; `ApprovalDecision`: get, list, watch, create; `RuntimeApproval/decision`: approve, reject; `RuntimeApprovalDecision`: create |
 | `kognition-autonomy-reviewer` | RoleBinding | Decide autonomy reviews. | `AutonomyReview`, `TrustProfile`: read; `AutonomyReview/status`: update, patch |

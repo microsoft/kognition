@@ -120,10 +120,13 @@ func (c Catalog) VerifyShippedCRDs(crds []ShippedCRD) error {
 	return errors.New("access catalog does not match the shipped CRDs:\n  - " + strings.Join(problems, "\n  - "))
 }
 
+// validClass reports whether class selects CRD kinds. ClassAction is not one: actions are
+// not kinds, and a grant selects them by name, so a class selector that carried it would
+// silently drop it from the generated rules.
 func validClass(class Class) bool {
 	switch class {
 	case ClassConfig, ClassKnowledge, ClassSubmit, ClassRuntime, ClassData, ClassGrant, ClassCredential,
-		ClassGovernance, ClassDecision, ClassPlatform, ClassClass, ClassSystem, ClassEvidence, ClassAction:
+		ClassGovernance, ClassDecision, ClassPlatform, ClassClass, ClassSystem, ClassEvidence:
 		return true
 	}
 	return false

@@ -69,6 +69,8 @@ func (c Catalog) VerifyActions() error {
 			problems = append(problems, fmt.Sprintf("action %s has no resource", label))
 		case strings.ContainsAny(action.Resource, "/* \t"):
 			problems = append(problems, fmt.Sprintf("action %s resource %q must be a plain plural name", label, action.Resource))
+		case action.Resource != strings.ToLower(action.Resource):
+			problems = append(problems, fmt.Sprintf("action %s resource %q must be lowercase", label, action.Resource))
 		}
 		if names[action.Name] {
 			problems = append(problems, fmt.Sprintf("action %s is listed more than once", label))
@@ -77,9 +79,13 @@ func (c Catalog) VerifyActions() error {
 			problems = append(problems, fmt.Sprintf("action resource %q is listed more than once", action.Resource))
 		}
 		names[action.Name], resources[action.Resource] = true, true
+		// LookupKind matches a kind in any case and a resource after lowercasing its
+		// input, so compare both identifiers of the action with both of every CRD the same way.
 		for _, kind := range c.Kinds {
-			if kind.Name == action.Name || kind.Resource == action.Resource {
-				problems = append(problems, fmt.Sprintf("action %s collides with CRD kind %s", label, kind.Name))
+			for _, id := range []string{action.Name, action.Resource} {
+				if id != "" && (strings.EqualFold(id, kind.Name) || strings.EqualFold(id, kind.Resource)) {
+					problems = append(problems, fmt.Sprintf("action %s identifier %q collides with CRD kind %s", label, id, kind.Name))
+				}
 			}
 		}
 		if len(action.Verbs) == 0 {
@@ -101,8 +107,8 @@ func (c Catalog) VerifyActions() error {
 // grantActions returns the actions a grant names. It refuses a verb the action does not
 // serve, so a role can never hold a right that has no behavior behind it.
 func (c Catalog) grantActions(role Role, grant Grant) ([]Action, error) {
-	if len(grant.Classes) > 0 || len(grant.Kinds) > 0 || len(grant.Resources) > 0 || grant.Subresource != "" || len(grant.ResourceNames) > 0 {
-		return nil, fmt.Errorf("role %s mixes action resources with CRD kinds, classes, a subresource or resource names in one grant", role.Name)
+	if len(grant.Classes) > 0 || len(grant.Kinds) > 0 || len(grant.Resources) > 0 || grant.Subresource != "" || len(grant.ResourceNames) > 0 || grant.APIGroup != "" {
+		return nil, fmt.Errorf("role %s mixes action resources with CRD kinds, classes, an API group, a subresource or resource names in one grant", role.Name)
 	}
 	if err := c.VerifyActions(); err != nil {
 		return nil, err
@@ -290,7 +296,7 @@ func (c Catalog) Permits(roleName, kindName, subresource, verb string) bool {
 		return false
 	}
 	for _, grant := range role.Grants {
-		if len(grant.Resources) > 0 || grant.Subresource != subresource || !hasString(grant.Verbs, verb) {
+		if len(grant.Actions) > 0 || len(grant.Resources) > 0 || grant.Subresource != subresource || !hasString(grant.Verbs, verb) {
 			continue
 		}
 		kinds, err := c.grantKinds(role, grant)

@@ -114,21 +114,24 @@ func TestPolicyRulesRejectsUnsafeOrInconsistentActionGrants(t *testing.T) {
 	}
 	role := func(grant Grant) Role { return Role{Name: "r", Binding: BindingNamespace, Grants: []Grant{grant}} }
 	cases := map[string]Role{
-		"a verb the action does not serve":  role(Grant{Actions: []string{"AgentInvocation"}, Verbs: []string{"list"}}),
-		"watch":                             role(Grant{Actions: []string{"AgentInvocation"}, Verbs: []string{"watch"}}),
-		"one served and one unserved verb":  role(Grant{Actions: []string{"AgentInvocation"}, Verbs: []string{"create", "delete"}}),
-		"unknown action":                    role(Grant{Actions: []string{"Nope"}, Verbs: []string{"create"}}),
-		"the resource name, not the kind":   role(Grant{Actions: []string{"agentinvocations"}, Verbs: []string{"create"}}),
-		"no verbs":                          role(Grant{Actions: []string{"AgentInvocation"}}),
-		"a subresource":                     role(Grant{Actions: []string{"AgentInvocation"}, Subresource: "status", Verbs: []string{"create"}}),
-		"mixed with a CRD kind":             role(Grant{Actions: []string{"AgentInvocation"}, Kinds: []string{"Agent"}, Verbs: []string{"create"}}),
-		"mixed with a class":                role(Grant{Actions: []string{"AgentInvocation"}, Classes: []Class{ClassConfig}, Verbs: []string{"create"}}),
-		"mixed with explicit resources":     role(Grant{Actions: []string{"AgentInvocation"}, Resources: []string{"roles"}, APIGroup: rbacGroup, Verbs: []string{"create"}}),
-		"the action class selects nothing":  role(Grant{Classes: []Class{ClassAction}, Verbs: []string{"create"}}),
-		"an explicit grant in the group":    role(Grant{Resources: []string{"agentinvocations"}, APIGroup: ActionAPIGroup, Verbs: []string{"create"}}),
-		"a never-shipped verb":              role(Grant{Actions: []string{"AgentInvocation"}, Verbs: []string{"impersonate"}}),
-		"a wildcard verb":                   role(Grant{Actions: []string{"AgentInvocation"}, Verbs: []string{"*"}}),
-		"resource names on a created thing": role(Grant{Actions: []string{"AgentInvocation"}, Verbs: []string{"create"}, ResourceNames: []string{"x"}}),
+		"the action class beside a CRD class": role(Grant{Classes: []Class{ClassConfig, ClassAction}, Verbs: []string{"get"}}),
+		"a conflicting API group":             role(Grant{Actions: []string{"AgentInvocation"}, APIGroup: APIGroup, Verbs: []string{"create"}}),
+		"the action group stated redundantly": role(Grant{Actions: []string{"AgentInvocation"}, APIGroup: ActionAPIGroup, Verbs: []string{"create"}}),
+		"a verb the action does not serve":    role(Grant{Actions: []string{"AgentInvocation"}, Verbs: []string{"list"}}),
+		"watch":                               role(Grant{Actions: []string{"AgentInvocation"}, Verbs: []string{"watch"}}),
+		"one served and one unserved verb":    role(Grant{Actions: []string{"AgentInvocation"}, Verbs: []string{"create", "delete"}}),
+		"unknown action":                      role(Grant{Actions: []string{"Nope"}, Verbs: []string{"create"}}),
+		"the resource name, not the kind":     role(Grant{Actions: []string{"agentinvocations"}, Verbs: []string{"create"}}),
+		"no verbs":                            role(Grant{Actions: []string{"AgentInvocation"}}),
+		"a subresource":                       role(Grant{Actions: []string{"AgentInvocation"}, Subresource: "status", Verbs: []string{"create"}}),
+		"mixed with a CRD kind":               role(Grant{Actions: []string{"AgentInvocation"}, Kinds: []string{"Agent"}, Verbs: []string{"create"}}),
+		"mixed with a class":                  role(Grant{Actions: []string{"AgentInvocation"}, Classes: []Class{ClassConfig}, Verbs: []string{"create"}}),
+		"mixed with explicit resources":       role(Grant{Actions: []string{"AgentInvocation"}, Resources: []string{"roles"}, APIGroup: rbacGroup, Verbs: []string{"create"}}),
+		"the action class selects nothing":    role(Grant{Classes: []Class{ClassAction}, Verbs: []string{"create"}}),
+		"an explicit grant in the group":      role(Grant{Resources: []string{"agentinvocations"}, APIGroup: ActionAPIGroup, Verbs: []string{"create"}}),
+		"a never-shipped verb":                role(Grant{Actions: []string{"AgentInvocation"}, Verbs: []string{"impersonate"}}),
+		"a wildcard verb":                     role(Grant{Actions: []string{"AgentInvocation"}, Verbs: []string{"*"}}),
+		"resource names on a created thing":   role(Grant{Actions: []string{"AgentInvocation"}, Verbs: []string{"create"}, ResourceNames: []string{"x"}}),
 	}
 	for name, r := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -151,6 +154,72 @@ func TestPolicyRulesRejectsUnsafeOrInconsistentActionGrants(t *testing.T) {
 			t.Fatalf("rule = %+v", rules[0])
 		}
 	})
+}
+
+// The group names are the contract with the kube-apiserver and with ADR-0035; the role
+// matrix and the chart test read the same constant the renderer does, so a typo in it would
+// regenerate every file consistently and still authorize nothing. Pin the literals.
+func TestAPIGroupNamesArePinned(t *testing.T) {
+	if APIGroup != "kognition.dev" {
+		t.Errorf("APIGroup = %q, want kognition.dev", APIGroup)
+	}
+	if ActionAPIGroup != "actions.kognition.dev" {
+		t.Errorf("ActionAPIGroup = %q, want actions.kognition.dev (ADR-0035 decision 1)", ActionAPIGroup)
+	}
+	rules, err := Default().PolicyRules("kognition-approver")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, rule := range rules {
+		if reflect.DeepEqual(rule.APIGroups, []string{"actions.kognition.dev"}) && reflect.DeepEqual(rule.Resources, []string{"runtimeapprovaldecisions"}) {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("the approver rules do not name actions.kognition.dev runtimeapprovaldecisions: %+v", rules)
+	}
+}
+
+// A grant that PolicyRules rejects must not be readable as a permission either: the
+// permission helpers answer for the same grants the generated rules come from.
+func TestPermitsIgnoresGrantsThatNameActions(t *testing.T) {
+	catalog := Catalog{
+		Kinds:   []Kind{{Name: "Agent", Resource: "agents", Scope: ScopeNamespaced, Class: ClassConfig}},
+		Actions: []Action{{Name: "AgentInvocation", Resource: "agentinvocations", Verbs: []string{"create", "get"}}},
+		Roles: []Role{{Name: "r", Binding: BindingNamespace, Grants: []Grant{
+			{Actions: []string{"AgentInvocation"}, Kinds: []string{"Agent"}, Verbs: []string{"create"}},
+		}}},
+	}
+	if _, err := catalog.PolicyRules("r"); err == nil {
+		t.Fatal("the mixed grant must be rejected")
+	}
+	if catalog.Permits("r", "Agent", "", "create") {
+		t.Fatal("Permits reported a CRD right from a grant that names actions")
+	}
+	if catalog.PermitsAction("r", "AgentInvocation", "create") {
+		t.Fatal("PermitsAction reported a right from a grant PolicyRules rejects")
+	}
+}
+
+// LookupKind matches a kind name in any case, and a resource name after lowercasing the
+// input, so an action whose name or resource differs from a CRD's only by case would
+// resolve to the CRD. Validation must use the same normalization.
+func TestVerifyActionsRejectsNamesThatResolveToACRD(t *testing.T) {
+	kinds := []Kind{{Name: "Agent", Resource: "agents", Scope: ScopeNamespaced, Class: ClassConfig}}
+	cases := map[string]Action{
+		"a name equal to a CRD resource, in another case": {Name: "Agents", Resource: "agentsx", Verbs: []string{"create"}},
+		"a name equal to a CRD kind, in another case":     {Name: "AGENT", Resource: "agentx", Verbs: []string{"create"}},
+		"a resource equal to a CRD kind, in another case": {Name: "Other", Resource: "Agent", Verbs: []string{"create"}},
+		"a resource that is not lowercase":                {Name: "Other", Resource: "Others", Verbs: []string{"create"}},
+	}
+	for name, action := range cases {
+		t.Run(name, func(t *testing.T) {
+			if err := (Catalog{Kinds: kinds, Actions: []Action{action}}).VerifyActions(); err == nil {
+				t.Fatal("expected an error")
+			}
+		})
+	}
 }
 
 func TestVerifyActionsRejectsAnInconsistentActionList(t *testing.T) {

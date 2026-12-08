@@ -314,7 +314,7 @@ func shippedRoles() []Role {
 		},
 		{
 			Name: "kognition-invoker", Binding: BindingNamespace,
-			Summary: "Create agent instances directly and read their results, for trusted automation. Holders can read every chat result in the namespace.",
+			Summary: "Create agent instances directly, which still needs `invoke` on the Agent, and read any instance in the namespace by name, for trusted automation.",
 			Grants:  []Grant{{Kinds: []string{"AgentInstance"}, Verbs: []string{"create", "get"}}},
 		},
 		{
