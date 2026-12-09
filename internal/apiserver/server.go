@@ -242,6 +242,9 @@ func New(cfg Config, st APIServerStore, logger *zap.Logger, opts ...Option) *Ser
 	mux := http.NewServeMux()
 	mutatingHooks, validatingHooks := admission.ProductionHooks(st, opa.NewEngine())
 	validatingHooks = append(validatingHooks, cognamespace.NewProductionCrossNamespaceHook(st))
+	// The standalone server has no aggregated action server, so nobody may set what only that
+	// server sets (ADR-0035).
+	validatingHooks = append(validatingHooks, admission.NewReservedAnnotationGuard())
 
 	s := &Server{
 		config:      cfg,
