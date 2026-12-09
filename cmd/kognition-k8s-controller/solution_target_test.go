@@ -32,6 +32,27 @@ func TestControllerUsernamesFromEnv(t *testing.T) {
 	}
 }
 
+func TestActionServerUsernameFromEnv(t *testing.T) {
+	tests := []struct {
+		name, namespace, account, want string
+	}{
+		{name: "the action server's account", namespace: "kognition-system", account: "kognition-action-server", want: "system:serviceaccount:kognition-system:kognition-action-server"},
+		{name: "unset names no account, so nobody may set an owner", namespace: "ns"},
+		{name: "no namespace names no account", account: "kognition-action-server"},
+		{name: "a qualified username is not accepted", namespace: "ns", account: "system:serviceaccount:other:x"},
+		{name: "a path is not accepted", namespace: "ns", account: "a/b"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("KOGNITION_CONTROLLER_NAMESPACE", test.namespace)
+			t.Setenv("KOGNITION_ACTION_SERVER_SERVICE_ACCOUNT", test.account)
+			if got := actionServerUsernameFromEnv(); got != test.want {
+				t.Fatalf("username = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 func TestSolutionTargetExemptUsernamesFromEnv(t *testing.T) {
 	tests := []struct {
 		name      string

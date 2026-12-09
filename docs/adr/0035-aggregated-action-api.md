@@ -338,8 +338,26 @@ for a server that stores nothing.
      `sessionContext` keys only for an Agent that has an identity, so a free map would
      let a caller inject them otherwise);
    - the annotations under the protected prefix (below) are the only ones it adds.
-   No other account may set or change any annotation under that prefix, which is distinct
-   from the existing `kognition.dev/owner-agent*` routing annotations. The server records
+   The rule is in `internal/admission/agentinstance_action_server.go`, and it also refuses
+   an owner reference (the controller counts the instances an Agent owns as its replicas
+   and drains the stale ones), any change to an instance after creation (the server
+   creates and never updates), and a `conversation_id` that is not empty or in the
+   derived form of decision 4. It is judged before the exemption list, so the account
+   listed there by mistake would still be held to it. The account is named by the
+   resource webhook's `KOGNITION_ACTION_SERVER_SERVICE_ACCOUNT` (in the control
+   namespace, set by the chart); where
+   it is unset, no account may set an owner.
+   No other account may set or change any annotation under that prefix, which is
+   `actions.kognition.dev/` (`owner`, `owner-uid`, `conversation-id` and `client-token`;
+   the server may set no other), distinct from the existing `kognition.dev/owner-agent*`
+   routing annotations. The same hook refuses, from every other account, a
+   `conversation_id` that is new or changed and carries the reserved `own1:` prefix; an
+   update that leaves it as it was is not refused. The same prefix is refused on an
+   `AgentJob` from every account but the controller, because the controller copies a job's
+   annotations onto the instance it creates (as an exempt account, so the instance rule
+   never sees them), and the controller leaves the prefix out of that copy as well. The
+   controller keeps its existing
+   exemption, which skips every rule by design. The server records
    the echoed `conversationID` and `clientToken`, and the caller's UID when the
    aggregator supplied one, under the same prefix. Ownership compares the username and,
    when a UID was recorded, the UID too, so a deleted and recreated service account that

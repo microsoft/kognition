@@ -54,9 +54,6 @@ func (a *AgentJobAuthorizer) Validate(ctx context.Context, req *Request) *Respon
 	if job.Spec.AgentRef != nil {
 		refName = job.Spec.AgentRef.Name
 	}
-	if refName == "" && job.Spec.AgentSpec == nil {
-		return &Response{Allowed: true}
-	}
 	var previous *v1alpha1.AgentJob
 	if req.Operation == OperationUpdate && len(req.OldObject) > 0 {
 		previous = &v1alpha1.AgentJob{}
@@ -64,12 +61,23 @@ func (a *AgentJobAuthorizer) Validate(ctx context.Context, req *Request) *Respon
 			return denyAgentJob("invalid previous AgentJob JSON: %v", err)
 		}
 	}
-	if _, exempt := a.exempt[req.UserInfo.Username]; exempt {
-		return &Response{Allowed: true}
-	}
 	var before map[string]string
 	if previous != nil {
 		before = previous.ObjectMeta.Annotations
+	}
+	// The controller copies a job's annotations onto the instance it creates, as an exempt account,
+	// so the owner of an invocation, which only the action server may set, is refused here too. It is
+	// refused for a job that names no Agent as well: nothing about it is worth a review.
+	if _, exempt := a.exempt[req.UserInfo.Username]; !exempt {
+		if key, changed := reservedAnnotationChanged(before, job.ObjectMeta.Annotations); changed {
+			return denyAgentJob("the %s annotation is set only by the action server", key)
+		}
+	}
+	if refName == "" && job.Spec.AgentSpec == nil {
+		return &Response{Allowed: true}
+	}
+	if _, exempt := a.exempt[req.UserInfo.Username]; exempt {
+		return &Response{Allowed: true}
 	}
 	if routingAnnotationChanged(before, job.ObjectMeta.Annotations) {
 		return denyAgentJob("the %s annotation routes execution and is set only by the controller", AgentServiceExecutionAnnotation)

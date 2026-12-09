@@ -31,7 +31,7 @@ func submissionAuthorizationHooks(config *rest.Config, st store.Store) ([]admiss
 		admission.NewAgentJobAuthorizer(reviewer, controllerUsernamesFromEnv()...),
 		admission.NewAgentServiceRepointAuthorizer(reviewer, st),
 		admission.NewGrantAuthorizer(reviewer, controllerUsernamesFromEnv()...),
-		admission.NewAgentInstanceAuthorizer(reviewer, controllerUsernamesFromEnv()...),
+		admission.NewAgentInstanceAuthorizer(reviewer, controllerUsernamesFromEnv()...).WithActionServer(actionServerUsernameFromEnv()),
 		admission.NewWorkflowRunAuthorizer(reviewer, controllerUsernamesFromEnv()...),
 	}, nil
 }
@@ -46,6 +46,18 @@ func controllerUsernamesFromEnv() []string {
 		return nil
 	}
 	return []string{fmt.Sprintf("system:serviceaccount:%s:%s", namespace, account)}
+}
+
+// actionServerUsernameFromEnv is the aggregated action server's service account (ADR-0035), which
+// lives in the controller's namespace. Admission lets only this account set the owner of an
+// instance. Unset, nobody may, which is the right default where the server is not deployed.
+func actionServerUsernameFromEnv() string {
+	namespace := strings.TrimSpace(os.Getenv("KOGNITION_CONTROLLER_NAMESPACE"))
+	account := strings.TrimSpace(os.Getenv("KOGNITION_ACTION_SERVER_SERVICE_ACCOUNT"))
+	if namespace == "" || account == "" || strings.ContainsAny(account, ":/") {
+		return ""
+	}
+	return fmt.Sprintf("system:serviceaccount:%s:%s", namespace, account)
 }
 
 // solutionTargetExemptUsernamesFromEnv names the operator-bound service accounts

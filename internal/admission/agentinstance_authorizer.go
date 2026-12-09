@@ -26,8 +26,9 @@ import (
 // controller's own service account, which creates instances for replicas and jobs
 // after their own checks, is the only exemption, and only when configured.
 type AgentInstanceAuthorizer struct {
-	reviewer AccessReviewer
-	exempt   map[string]struct{}
+	reviewer     AccessReviewer
+	exempt       map[string]struct{}
+	actionServer string
 }
 
 // NewAgentInstanceAuthorizer creates the hook.
@@ -59,6 +60,11 @@ func (a *AgentInstanceAuthorizer) Validate(ctx context.Context, req *Request) *R
 			return solutionDenied("invalid previous agent instance JSON: %v", err)
 		}
 	}
+	// The action server's account is judged by its own rule before the exemption, so listing it
+	// among the exempt usernames by mistake does not skip the rule.
+	if a.actionServer != "" && req.UserInfo.Username == a.actionServer {
+		return validateActionServer(req.Operation, &instance)
+	}
 	if _, exempt := a.exempt[req.UserInfo.Username]; exempt {
 		return &Response{Allowed: true}
 	}
@@ -68,6 +74,9 @@ func (a *AgentInstanceAuthorizer) Validate(ctx context.Context, req *Request) *R
 	}
 	if routingAnnotationChanged(before, instance.ObjectMeta.Annotations) {
 		return solutionDenied("the %s annotation routes execution and is set only by the controller", AgentServiceExecutionAnnotation)
+	}
+	if field, changed := reservedFieldsChanged(previous, &instance); changed {
+		return solutionDenied("%s is set only by the action server", field)
 	}
 	// Every field of the spec decides what runs: the Agent, the pinned revision and
 	// the session context that carries the prompt. Only an update that changes none
