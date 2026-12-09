@@ -19,6 +19,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apiserver/pkg/authorization/authorizer"
 	genericrequest "k8s.io/apiserver/pkg/endpoints/request"
 
 	"github.com/kognition-ai/kognition/internal/accesscatalog"
@@ -34,8 +35,20 @@ type serverFixture struct {
 	logs       *logRecorder
 }
 
-// newServerFixture serves the action API handler over TLS with a ready guard.
+// allowEverything is the authorizer the handler tests use when authorization is not what they test.
+var allowEverything = authorizer.AuthorizerFunc(func(context.Context, authorizer.Attributes) (authorizer.Decision, string, error) {
+	return authorizer.DecisionAllow, "", nil
+})
+
+// newServerFixture serves the action API handler over TLS with a ready guard, and authorization
+// that allows everything.
 func newServerFixture(t *testing.T, resources http.Handler) *serverFixture {
+	t.Helper()
+	return newServerFixtureWith(t, resources, allowEverything)
+}
+
+// newServerFixtureWith serves the handler with the given authorizer; nil leaves it unset.
+func newServerFixtureWith(t *testing.T, resources http.Handler, authz authorizer.Authorizer) *serverFixture {
 	t.Helper()
 	proxy, client, serverCA := newTestCA(t, "front-proxy-ca"), newTestCA(t, "client-ca"), newTestCA(t, "serving-ca")
 	logs := newLogRecorder()
@@ -48,7 +61,7 @@ func newServerFixture(t *testing.T, resources http.Handler) *serverFixture {
 		t.Fatal(err)
 	}
 	metrics := NewMetrics()
-	handler := NewHandler(ServerOptions{Guard: guard, Logger: logs.logger(), Metrics: metrics, Resources: resources})
+	handler := NewHandler(ServerOptions{Guard: guard, Logger: logs.logger(), Metrics: metrics, Resources: resources, Authorizer: authz})
 	server := httptest.NewUnstartedServer(handler)
 	server.TLS = &tls.Config{Certificates: []tls.Certificate{serverCA.serverCertificate(t)}, ClientAuth: tls.RequestClientCert, MinVersion: tls.VersionTLS12}
 	server.StartTLS()
@@ -455,7 +468,7 @@ func TestServeRefusesToStartWithoutATrustedPlatform(t *testing.T) {
 	serverCert := serverCA.serverCertificate(t)
 	binder := newSecureBinder(t, guard)
 	err = Serve(context.Background(), ServeConfig{
-		ListenSecure: binder.listen, ProbeListener: listen(t), Guard: guard, ReadyTimeout: 1500 * time.Millisecond,
+		ListenSecure: binder.listen, ProbeListener: listen(t), Guard: guard, Authorizer: allowEverything, ReadyTimeout: 1500 * time.Millisecond,
 		Certificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &serverCert, nil },
 	})
 	if err == nil || !strings.Contains(err.Error(), keyRequestHeaderCA) {
@@ -479,7 +492,7 @@ func TestServeServesBothListenersAndStopsOnCancel(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- Serve(ctx, ServeConfig{
-			ListenSecure: binder.listen, ProbeListener: probeListener, Guard: guard, ReadyTimeout: 5 * time.Second,
+			ListenSecure: binder.listen, ProbeListener: probeListener, Guard: guard, Authorizer: allowEverything, ReadyTimeout: 5 * time.Second,
 			Certificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &serverCert, nil },
 		})
 	}()
@@ -553,7 +566,7 @@ func TestServeKeepsPollingWhileARequestIsInFlight(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- Serve(ctx, ServeConfig{
-			ListenSecure: binder.listen, ProbeListener: probeListener, Guard: guard, Resources: inFlight, ReadyTimeout: 5 * time.Second,
+			ListenSecure: binder.listen, ProbeListener: probeListener, Guard: guard, Authorizer: allowEverything, Resources: inFlight, ReadyTimeout: 5 * time.Second,
 			Certificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &serverCert, nil },
 		})
 	}()
@@ -631,7 +644,7 @@ func TestServeClosesConnectionsThatOutlastTheGracePeriod(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- Serve(ctx, ServeConfig{
-			ListenSecure: binder.listen, ProbeListener: probeListener, Guard: guard, Resources: stuck, ReadyTimeout: 5 * time.Second,
+			ListenSecure: binder.listen, ProbeListener: probeListener, Guard: guard, Authorizer: allowEverything, Resources: stuck, ReadyTimeout: 5 * time.Second,
 			ShutdownGrace: 200 * time.Millisecond,
 			Certificate:   func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &serverCert, nil },
 		})
@@ -691,7 +704,7 @@ func TestServeReportsAMainListenerThatCannotBind(t *testing.T) {
 	probeListener := listen(t)
 	err = Serve(context.Background(), ServeConfig{
 		ListenSecure:  func() (net.Listener, error) { return nil, errors.New("address already in use") },
-		ProbeListener: probeListener, Guard: guard, ReadyTimeout: 5 * time.Second,
+		ProbeListener: probeListener, Guard: guard, Authorizer: allowEverything, ReadyTimeout: 5 * time.Second,
 		Certificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &serverCert, nil },
 	})
 	if err == nil || !strings.Contains(err.Error(), "address already in use") {
@@ -714,7 +727,7 @@ func TestServeStopsWhenTheProbeListenerDies(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- Serve(context.Background(), ServeConfig{
-			ListenSecure: binder.listen, ProbeListener: probeListener, Guard: guard, ReadyTimeout: 5 * time.Second,
+			ListenSecure: binder.listen, ProbeListener: probeListener, Guard: guard, Authorizer: allowEverything, ReadyTimeout: 5 * time.Second,
 			Certificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &serverCert, nil },
 		})
 	}()
@@ -768,7 +781,7 @@ func TestServeKeepsTheTrustWhileItDrains(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- Serve(ctx, ServeConfig{
-			ListenSecure: binder.listen, ProbeListener: probeListener, Guard: guard, ReadyTimeout: 5 * time.Second,
+			ListenSecure: binder.listen, ProbeListener: probeListener, Guard: guard, Authorizer: allowEverything, ReadyTimeout: 5 * time.Second,
 			Certificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &serverCert, nil },
 		})
 	}()
@@ -827,7 +840,7 @@ func TestServeReadsTheServingCertificateForEveryHandshake(t *testing.T) {
 	defer cancel()
 	go func() {
 		_ = Serve(ctx, ServeConfig{
-			ListenSecure: binder.listen, ProbeListener: probeListener, Guard: guard, ReadyTimeout: 5 * time.Second,
+			ListenSecure: binder.listen, ProbeListener: probeListener, Guard: guard, Authorizer: allowEverything, ReadyTimeout: 5 * time.Second,
 			Certificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { calls.Add(1); return current.Load(), nil },
 		})
 	}()
