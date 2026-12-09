@@ -222,16 +222,19 @@ func (d *ApprovalDecider) Decide(ctx context.Context, caller Caller, request App
 
 // DecisionOutcome says how to answer a decision the store reported without an error. It is nil
 // when this call applied the decision, and when the approval is already decided by the same
-// decider with the same outcome, which is how a response that was lost is retried. Every other
-// case is a conflict with a neutral body: a second person's decision, another outcome, and a
-// stale version once someone has decided. The store returns a decided approval without checking
-// the version, so without this a caller would be told that a decision it did not make succeeded.
+// decider with the same outcome, which is how a response that was lost is retried. A decision
+// that arrived after the approval expired is recorded as Expired against its decider, so the
+// same decider repeating it is answered as the first call was. Every other case is a conflict
+// with a neutral body: a second person's decision, another outcome, and a stale version once
+// someone has decided. The store returns a decided approval without checking the version, so
+// without this a caller would be told that a decision it did not make succeeded.
 func DecisionOutcome(approval api.RuntimeApproval, applied bool, decision, issuer, subject string) *Error {
 	if applied {
 		return nil
 	}
 	status := approval.Status
-	if status.DecisionState == decision && status.DecidedByIssuer == issuer && status.DecidedBySubject == subject && subject != "" {
+	sameDecider := status.DecidedByIssuer == issuer && status.DecidedBySubject == subject && subject != ""
+	if sameDecider && (status.DecisionState == decision || status.DecisionState == api.RuntimeApprovalDecisionExpired) {
 		return nil
 	}
 	return &Error{Kind: KindConflict, Message: "RuntimeApproval conflict"}

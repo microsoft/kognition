@@ -326,6 +326,13 @@ chart selects the dedicated resource-webhook ServiceAccount. Missing authority
 configuration denies human state transitions. Lifecycle-writer membership alone
 does not permit human actor/audit evidence or reconciliation dispositions.
 
+A decision is recorded once. The store reports whether a call applied the decision, and
+both decision endpoints (the webhook's and the standalone server's) answer `200` only for a
+decision this call applied or for the same person repeating the same outcome, which is how a
+lost response is retried. Any other call on an approval that is already decided, a second
+person's or a stale version's, is `409` with a neutral body that does not say who decided.
+Before this, such a call was told `200` and the decided approval.
+
 Execution-plane accounts are explicit in
 `KOGNITION_RUNTIME_APPROVAL_TOOL_SERVICE_ACCOUNT`,
 `KOGNITION_RUNTIME_APPROVAL_MEMORY_SERVICE_ACCOUNT` and

@@ -671,7 +671,9 @@ for a server that stores nothing.
       outcome equal the request's (an idempotent retry of a lost response); every other
       case is `409` with a neutral body. The webhook's existing decision endpoint uses the
       same function, so both channels give the same answer (T-0462 changes the store's
-      signature and its tests).
+      signature and its tests). This part is implemented: `DecideRuntimeApproval` returns
+      whether it applied the decision, the answer is `actionrules.DecisionOutcome`, and the
+      webhook's endpoint and the standalone server's use it.
     - **Errors.** `400` invalid, `403` the review denied it, `404` absent or not yours,
       `409` conflict (stale version, replay with a different spec, already decided), `429`
       with `Retry-After` over a limit, `503` a dependency is unavailable. Authentication
