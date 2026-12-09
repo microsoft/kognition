@@ -35,7 +35,7 @@ type subjectAccessReviewer interface {
 }
 
 type runtimeApprovalDecisionStore interface {
-	DecideRuntimeApproval(context.Context, string, string, store.RuntimeApprovalDecision) (api.RuntimeApproval, error)
+	DecideRuntimeApproval(context.Context, string, string, store.RuntimeApprovalDecision) (api.RuntimeApproval, bool, error)
 }
 
 type RuntimeApprovalDecisionHandler struct {

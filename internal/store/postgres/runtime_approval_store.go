@@ -311,15 +311,15 @@ func (s *Store) RetireRuntimeApprovalTombstones(ctx context.Context, cutoff time
 	return retired, nil
 }
 
-func (s *Store) DecideRuntimeApproval(ctx context.Context, workspace, invocationID string, decision store.RuntimeApprovalDecision) (api.RuntimeApproval, error) {
+func (s *Store) DecideRuntimeApproval(ctx context.Context, workspace, invocationID string, decision store.RuntimeApprovalDecision) (api.RuntimeApproval, bool, error) {
 	if decision.Decision != api.RuntimeApprovalDecisionApproved && decision.Decision != api.RuntimeApprovalDecisionRejected {
-		return api.RuntimeApproval{}, fmt.Errorf("RuntimeApproval decision must be Approved or Rejected")
+		return api.RuntimeApproval{}, false, fmt.Errorf("RuntimeApproval decision must be Approved or Rejected")
 	}
 	if decision.ExpectedResourceVersion <= 0 || !runtimeapproval.ValidDecisionActor(decision.Issuer, decision.Subject) {
-		return api.RuntimeApproval{}, fmt.Errorf("RuntimeApproval decision requires expected resource version and canonical actor")
+		return api.RuntimeApproval{}, false, fmt.Errorf("RuntimeApproval decision requires expected resource version and canonical actor")
 	}
 	selfDecision := false
-	approval, err := s.transitionRuntimeApprovalDecision(ctx, workspace, invocationID, decision.ExpectedResourceVersion, func(approval *api.RuntimeApproval, now time.Time) bool {
+	approval, applied, err := s.transitionRuntimeApprovalDecision(ctx, workspace, invocationID, decision.ExpectedResourceVersion, func(approval *api.RuntimeApproval, now time.Time) bool {
 		if runtimeapproval.IsSelfDecision(*approval, decision.Issuer, decision.Subject) {
 			selfDecision = true
 			return false
@@ -336,16 +336,16 @@ func (s *Store) DecideRuntimeApproval(ctx context.Context, workspace, invocation
 		return true
 	})
 	if selfDecision {
-		return api.RuntimeApproval{}, store.ErrSelfApproval
+		return api.RuntimeApproval{}, false, store.ErrSelfApproval
 	}
-	return approval, err
+	return approval, applied, err
 }
 
 func (s *Store) ExpireRuntimeApprovalDecision(ctx context.Context, workspace, invocationID string, expectedResourceVersion int64) (api.RuntimeApproval, error) {
 	if expectedResourceVersion <= 0 {
 		return api.RuntimeApproval{}, fmt.Errorf("RuntimeApproval expiry requires expected resource version")
 	}
-	return s.transitionRuntimeApprovalDecision(ctx, workspace, invocationID, expectedResourceVersion, func(approval *api.RuntimeApproval, now time.Time) bool {
+	approval, _, err := s.transitionRuntimeApprovalDecision(ctx, workspace, invocationID, expectedResourceVersion, func(approval *api.RuntimeApproval, now time.Time) bool {
 		if now.Before(approval.Spec.ExpiresAt) {
 			return false
 		}
@@ -354,6 +354,7 @@ func (s *Store) ExpireRuntimeApprovalDecision(ctx context.Context, workspace, in
 		runtimeapproval.PopulateDecisionAudit(approval)
 		return true
 	})
+	return approval, err
 }
 
 func (s *Store) AcknowledgeRuntimeApprovalDecisionAudit(ctx context.Context, workspace, invocationID string, expectedResourceVersion int64, expectedID string) (api.RuntimeApproval, error) {
@@ -404,48 +405,51 @@ func (s *Store) AcknowledgeRuntimeApprovalDecisionAudit(ctx context.Context, wor
 	return approval, nil
 }
 
+// transitionRuntimeApprovalDecision runs one transition under the logical key's lock. applied is
+// true only when this call wrote the transition: a decided approval and a transition that declined
+// are returned as they are, with applied false.
 func (s *Store) transitionRuntimeApprovalDecision(
 	ctx context.Context,
 	workspace, invocationID string,
 	expectedResourceVersion int64,
 	transition func(*api.RuntimeApproval, time.Time) bool,
-) (api.RuntimeApproval, error) {
+) (api.RuntimeApproval, bool, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
-		return api.RuntimeApproval{}, fmt.Errorf("begin RuntimeApproval decision: %w", err)
+		return api.RuntimeApproval{}, false, fmt.Errorf("begin RuntimeApproval decision: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	logicalKey := workspace + "\x1f" + invocationID
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, logicalKey); err != nil {
-		return api.RuntimeApproval{}, fmt.Errorf("lock RuntimeApproval decision: %w", err)
+		return api.RuntimeApproval{}, false, fmt.Errorf("lock RuntimeApproval decision: %w", err)
 	}
 	approval, found, err := scanRuntimeApproval(ctx, tx, workspace, invocationID, true)
 	if err != nil {
-		return api.RuntimeApproval{}, err
+		return api.RuntimeApproval{}, false, err
 	}
 	if !found {
-		return api.RuntimeApproval{}, store.ErrNotFound
+		return api.RuntimeApproval{}, false, store.ErrNotFound
 	}
 	if err := runtimeapproval.ValidateRetainedBindingKey(ctx, s.runtimeApprovalKeys(), approval.Spec.Binding); err != nil {
-		return api.RuntimeApproval{}, err
+		return api.RuntimeApproval{}, false, err
 	}
 	if approval.Status.DecisionState != api.RuntimeApprovalDecisionPending {
-		return approval, nil
+		return approval, false, nil
 	}
 	if approval.ResourceVersion != expectedResourceVersion {
-		return api.RuntimeApproval{}, store.ErrConflict
+		return api.RuntimeApproval{}, false, store.ErrConflict
 	}
 	var now time.Time
 	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
-		return api.RuntimeApproval{}, fmt.Errorf("read RuntimeApproval decision time: %w", err)
+		return api.RuntimeApproval{}, false, fmt.Errorf("read RuntimeApproval decision time: %w", err)
 	}
 	if !transition(&approval, now) {
-		return approval, nil
+		return approval, false, nil
 	}
 	approval.ResourceVersion++
 	data, err := json.Marshal(approval)
 	if err != nil {
-		return api.RuntimeApproval{}, fmt.Errorf("marshal RuntimeApproval decision: %w", err)
+		return api.RuntimeApproval{}, false, fmt.Errorf("marshal RuntimeApproval decision: %w", err)
 	}
 	command, err := tx.Exec(ctx, `UPDATE runtime_approvals
 		SET decision_state = $3, data = $4, resource_version = $5, updated_at = $6
@@ -453,15 +457,15 @@ func (s *Store) transitionRuntimeApprovalDecision(
 		workspace, invocationID, approval.Status.DecisionState, data,
 		approval.ResourceVersion, now, expectedResourceVersion, api.RuntimeApprovalDecisionPending)
 	if err != nil {
-		return api.RuntimeApproval{}, fmt.Errorf("update RuntimeApproval decision: %w", err)
+		return api.RuntimeApproval{}, false, fmt.Errorf("update RuntimeApproval decision: %w", err)
 	}
 	if command.RowsAffected() != 1 {
-		return api.RuntimeApproval{}, store.ErrConflict
+		return api.RuntimeApproval{}, false, store.ErrConflict
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return api.RuntimeApproval{}, fmt.Errorf("commit RuntimeApproval decision: %w", err)
+		return api.RuntimeApproval{}, false, fmt.Errorf("commit RuntimeApproval decision: %w", err)
 	}
-	return approval, nil
+	return approval, true, nil
 }
 
 type runtimeApprovalQuerier interface {

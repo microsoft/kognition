@@ -34,6 +34,7 @@ type recordingRuntimeApprovalStore struct {
 	getErr         error
 	decisionErr    error
 	reconcileErr   error
+	alreadyDecided bool // the store finds the approval decided, as it does once someone has
 	reconciliation struct {
 		disposition string
 		evidenceRef string
@@ -46,13 +47,17 @@ func (s *recordingRuntimeApprovalStore) GetRuntimeApprovalByInvocation(context.C
 	return s.approval, s.getErr
 }
 
-func (s *recordingRuntimeApprovalStore) DecideRuntimeApproval(_ context.Context, _, _ string, decision store.RuntimeApprovalDecision) (v1alpha1.RuntimeApproval, error) {
+func (s *recordingRuntimeApprovalStore) DecideRuntimeApproval(_ context.Context, _, _ string, decision store.RuntimeApprovalDecision) (v1alpha1.RuntimeApproval, bool, error) {
 	if s.decisionErr != nil {
-		return v1alpha1.RuntimeApproval{}, s.decisionErr
+		return v1alpha1.RuntimeApproval{}, false, s.decisionErr
+	}
+	if s.alreadyDecided {
+		return s.approval, false, nil
 	}
 	s.decision = decision
 	s.approval.Status.DecisionState = decision.Decision
-	return s.approval, nil
+	s.approval.Status.DecidedByIssuer, s.approval.Status.DecidedBySubject = decision.Issuer, decision.Subject
+	return s.approval, true, nil
 }
 
 func (s *recordingRuntimeApprovalStore) ReconcileRuntimeApprovalExecution(_ context.Context, _, _ string, _ int64, disposition, evidenceRef, issuer, subject string) (v1alpha1.RuntimeApproval, error) {
@@ -921,6 +926,51 @@ func TestRuntimeApprovalDecisionMapsUnavailableAndStoreFailures(t *testing.T) {
 	server.ServeHTTP(response, request)
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("unavailable operations status = %d, want %d: %s", response.Code, http.StatusServiceUnavailable, response.Body.String())
+	}
+}
+
+// The store answers an approval that someone already decided without an error and before it looks
+// at the version, so the standalone endpoint, like the webhook's, would have told a second person
+// that their decision was recorded. Only the decision this call applied, or the same person
+// repeating it, is a success.
+func TestRuntimeApprovalDecisionDoesNotAcceptADecisionItDidNotMake(t *testing.T) {
+	invocationID := "invoke-decided"
+	name := runtimeapproval.CanonicalName("team-a", invocationID)
+	decided := func(issuer, subject, state string) v1alpha1.RuntimeApproval {
+		return v1alpha1.RuntimeApproval{
+			ObjectMeta: v1alpha1.ObjectMeta{Name: name, Namespace: "team-a", ResourceVersion: 9},
+			Spec:       v1alpha1.RuntimeApprovalSpec{Workspace: "team-a", InvocationID: invocationID},
+			Status:     v1alpha1.RuntimeApprovalStatus{DecisionState: state, DecidedByIssuer: issuer, DecidedBySubject: subject},
+		}
+	}
+	for _, test := range []struct {
+		name     string
+		approval v1alpha1.RuntimeApproval
+		version  int
+		status   int
+	}{
+		{"another person decided", decided("https://issuer.example", "operator-2", v1alpha1.RuntimeApprovalDecisionApproved), 8, http.StatusConflict},
+		{"another person decided, stale version", decided("https://issuer.example", "operator-2", v1alpha1.RuntimeApprovalDecisionApproved), 1, http.StatusConflict},
+		{"the same subject from another issuer", decided("https://other.example", "operator-1", v1alpha1.RuntimeApprovalDecisionApproved), 8, http.StatusConflict},
+		{"the same person with another outcome", decided("https://issuer.example", "operator-1", v1alpha1.RuntimeApprovalDecisionRejected), 8, http.StatusConflict},
+		{"the same person repeating", decided("https://issuer.example", "operator-1", v1alpha1.RuntimeApprovalDecisionApproved), 8, http.StatusOK},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			operations := &recordingRuntimeApprovalStore{approval: test.approval, alreadyDecided: true}
+			server := newAuthorizedRuntimeApprovalTestServer(t, operations, "approve")
+			request := httptest.NewRequest(http.MethodPost, "/apis/kognition.dev/v1alpha1/namespaces/team-a/runtimeapprovals/"+name+"/decision", bytes.NewBufferString(
+				fmt.Sprintf(`{"invocationID":%q,"decision":"approve","expectedResourceVersion":%d}`, invocationID, test.version),
+			))
+			request.Header.Set("Authorization", "Bearer operator-token")
+			response := httptest.NewRecorder()
+			server.ServeHTTP(response, request)
+			if response.Code != test.status {
+				t.Fatalf("status = %d, want %d: %s", response.Code, test.status, response.Body.String())
+			}
+			if test.status == http.StatusConflict && strings.Contains(response.Body.String(), "operator-2") {
+				t.Fatalf("a conflict must not say who decided: %s", response.Body.String())
+			}
+		})
 	}
 }
 

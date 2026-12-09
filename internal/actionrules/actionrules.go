@@ -120,9 +120,11 @@ func CheckInvoke(ctx context.Context, reviewer Reviewer, caller Caller, namespac
 	return nil
 }
 
-// ApprovalStore records a decision. Its error values are the store package's.
+// ApprovalStore records a decision. Its error values are the store package's. applied reports
+// whether this call recorded the decision: an approval that was already decided is returned as it
+// is with applied false.
 type ApprovalStore interface {
-	DecideRuntimeApproval(ctx context.Context, namespace, invocationID string, decision store.RuntimeApprovalDecision) (api.RuntimeApproval, error)
+	DecideRuntimeApproval(ctx context.Context, namespace, invocationID string, decision store.RuntimeApprovalDecision) (approval api.RuntimeApproval, applied bool, err error)
 }
 
 // ApprovalRequest names the approval to decide, the decision and the version the caller saw.
@@ -198,11 +200,14 @@ func (d *ApprovalDecider) Decide(ctx context.Context, caller Caller, request App
 	if !allowed {
 		return api.RuntimeApproval{}, &Error{Kind: KindForbidden, Message: "forbidden"}
 	}
-	approval, err := d.store.DecideRuntimeApproval(ctx, request.Namespace, request.InvocationID, store.RuntimeApprovalDecision{
+	approval, applied, err := d.store.DecideRuntimeApproval(ctx, request.Namespace, request.InvocationID, store.RuntimeApprovalDecision{
 		Decision: decision, ExpectedResourceVersion: request.ExpectedResourceVersion, Issuer: TokenReviewIssuer, Subject: caller.Username,
 	})
 	switch {
 	case err == nil:
+		if refusal := DecisionOutcome(approval, applied, decision, TokenReviewIssuer, caller.Username); refusal != nil {
+			return api.RuntimeApproval{}, refusal
+		}
 		return approval, nil
 	case errors.Is(err, store.ErrSelfApproval):
 		return api.RuntimeApproval{}, &Error{Kind: KindForbidden, Message: "forbidden"}
@@ -213,4 +218,21 @@ func (d *ApprovalDecider) Decide(ctx context.Context, caller Caller, request App
 	default:
 		return api.RuntimeApproval{}, &Error{Kind: KindInternal, Message: "decision failed"}
 	}
+}
+
+// DecisionOutcome says how to answer a decision the store reported without an error. It is nil
+// when this call applied the decision, and when the approval is already decided by the same
+// decider with the same outcome, which is how a response that was lost is retried. Every other
+// case is a conflict with a neutral body: a second person's decision, another outcome, and a
+// stale version once someone has decided. The store returns a decided approval without checking
+// the version, so without this a caller would be told that a decision it did not make succeeded.
+func DecisionOutcome(approval api.RuntimeApproval, applied bool, decision, issuer, subject string) *Error {
+	if applied {
+		return nil
+	}
+	status := approval.Status
+	if status.DecisionState == decision && status.DecidedByIssuer == issuer && status.DecidedBySubject == subject && subject != "" {
+		return nil
+	}
+	return &Error{Kind: KindConflict, Message: "RuntimeApproval conflict"}
 }

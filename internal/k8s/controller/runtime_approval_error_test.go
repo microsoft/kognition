@@ -115,7 +115,7 @@ func TestKubernetesRuntimeApprovalTransitionPreservesWriteAndReadFailures(t *tes
 			if operation == "execution" {
 				_, err = adapter.PrepareRuntimeApproval(ctx, "team-a", operation, approval.ResourceVersion, mustGenerateKubernetesPreparationToken(t), now.Add(2*time.Minute))
 			} else {
-				_, err = adapter.DecideRuntimeApproval(ctx, "team-a", operation, store.RuntimeApprovalDecision{Decision: api.RuntimeApprovalDecisionApproved, ExpectedResourceVersion: approval.ResourceVersion, Issuer: "issuer", Subject: "operator"})
+				_, _, err = adapter.DecideRuntimeApproval(ctx, "team-a", operation, store.RuntimeApprovalDecision{Decision: api.RuntimeApprovalDecisionApproved, ExpectedResourceVersion: approval.ResourceVersion, Issuer: "issuer", Subject: "operator"})
 			}
 			if !errors.Is(err, fault.writeErr) || !errors.Is(err, fault.readErr) {
 				t.Fatalf("ambiguous transition error = %v; want both write and reread errors", err)

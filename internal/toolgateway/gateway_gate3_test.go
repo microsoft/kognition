@@ -534,8 +534,8 @@ func (f *fakeRuntimeApprovalExecutionStore) GetRuntimeApprovalByInvocation(conte
 	return f.current, nil
 }
 
-func (f *fakeRuntimeApprovalExecutionStore) DecideRuntimeApproval(context.Context, string, string, store.RuntimeApprovalDecision) (v1alpha1.RuntimeApproval, error) {
-	return v1alpha1.RuntimeApproval{}, errors.New("not implemented")
+func (f *fakeRuntimeApprovalExecutionStore) DecideRuntimeApproval(context.Context, string, string, store.RuntimeApprovalDecision) (v1alpha1.RuntimeApproval, bool, error) {
+	return v1alpha1.RuntimeApproval{}, false, errors.New("not implemented")
 }
 
 func (f *fakeRuntimeApprovalExecutionStore) ExpireRuntimeApprovalDecision(context.Context, string, string, int64) (v1alpha1.RuntimeApproval, error) {

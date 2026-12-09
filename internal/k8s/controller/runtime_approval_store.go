@@ -228,15 +228,15 @@ func (s *StoreAdapter) GetRuntimeApprovalByInvocation(ctx context.Context, works
 	return approval, nil
 }
 
-func (s *StoreAdapter) DecideRuntimeApproval(ctx context.Context, workspace, invocationID string, decision store.RuntimeApprovalDecision) (api.RuntimeApproval, error) {
+func (s *StoreAdapter) DecideRuntimeApproval(ctx context.Context, workspace, invocationID string, decision store.RuntimeApprovalDecision) (api.RuntimeApproval, bool, error) {
 	if decision.Decision != api.RuntimeApprovalDecisionApproved && decision.Decision != api.RuntimeApprovalDecisionRejected {
-		return api.RuntimeApproval{}, fmt.Errorf("RuntimeApproval decision must be Approved or Rejected")
+		return api.RuntimeApproval{}, false, fmt.Errorf("RuntimeApproval decision must be Approved or Rejected")
 	}
 	if decision.ExpectedResourceVersion <= 0 || !runtimeapproval.ValidDecisionActor(decision.Issuer, decision.Subject) {
-		return api.RuntimeApproval{}, fmt.Errorf("RuntimeApproval decision requires expected resource version and canonical actor")
+		return api.RuntimeApproval{}, false, fmt.Errorf("RuntimeApproval decision requires expected resource version and canonical actor")
 	}
 	selfDecision := false
-	approval, err := s.transitionKubernetesRuntimeApprovalDecision(ctx, workspace, invocationID, decision.ExpectedResourceVersion, func(approval *api.RuntimeApproval, effectiveNow time.Time) bool {
+	approval, applied, err := s.transitionKubernetesRuntimeApprovalDecision(ctx, workspace, invocationID, decision.ExpectedResourceVersion, func(approval *api.RuntimeApproval, effectiveNow time.Time) bool {
 		if runtimeapproval.IsSelfDecision(*approval, decision.Issuer, decision.Subject) {
 			selfDecision = true
 			return false
@@ -254,16 +254,16 @@ func (s *StoreAdapter) DecideRuntimeApproval(ctx context.Context, workspace, inv
 		return true
 	})
 	if selfDecision {
-		return api.RuntimeApproval{}, store.ErrSelfApproval
+		return api.RuntimeApproval{}, false, store.ErrSelfApproval
 	}
-	return approval, err
+	return approval, applied, err
 }
 
 func (s *StoreAdapter) ExpireRuntimeApprovalDecision(ctx context.Context, workspace, invocationID string, expectedResourceVersion int64) (api.RuntimeApproval, error) {
 	if expectedResourceVersion <= 0 {
 		return api.RuntimeApproval{}, fmt.Errorf("RuntimeApproval expiry requires expected resource version")
 	}
-	return s.transitionKubernetesRuntimeApprovalDecision(ctx, workspace, invocationID, expectedResourceVersion, func(approval *api.RuntimeApproval, effectiveNow time.Time) bool {
+	approval, _, err := s.transitionKubernetesRuntimeApprovalDecision(ctx, workspace, invocationID, expectedResourceVersion, func(approval *api.RuntimeApproval, effectiveNow time.Time) bool {
 		if effectiveNow.Before(approval.Spec.ExpiresAt) {
 			return false
 		}
@@ -273,80 +273,86 @@ func (s *StoreAdapter) ExpireRuntimeApprovalDecision(ctx context.Context, worksp
 		runtimeapproval.PopulateDecisionAudit(approval)
 		return true
 	})
+	return approval, err
 }
 
+// transitionKubernetesRuntimeApprovalDecision runs one transition. applied is true only when this
+// call's write is the one that stands: a decided approval, a transition that declined, and a
+// write another writer won are returned as they are, with applied false.
 func (s *StoreAdapter) transitionKubernetesRuntimeApprovalDecision(
 	ctx context.Context,
 	workspace, invocationID string,
 	expectedResourceVersion int64,
 	transition func(*api.RuntimeApproval, time.Time) bool,
-) (api.RuntimeApproval, error) {
+) (api.RuntimeApproval, bool, error) {
 	if err := s.RuntimeApprovalClockReady(); err != nil {
-		return api.RuntimeApproval{}, err
+		return api.RuntimeApproval{}, false, err
 	}
 	key := client.ObjectKey{Namespace: workspace, Name: runtimeapproval.CanonicalName(workspace, invocationID)}
 	object := &k8s.RuntimeApproval{}
 	if err := s.client.Get(ctx, key, object); err != nil {
 		if apierrors.IsNotFound(err) {
-			return api.RuntimeApproval{}, store.ErrNotFound
+			return api.RuntimeApproval{}, false, store.ErrNotFound
 		}
-		return api.RuntimeApproval{}, fmt.Errorf("k8s get RuntimeApproval decision: %w", err)
+		return api.RuntimeApproval{}, false, fmt.Errorf("k8s get RuntimeApproval decision: %w", err)
 	}
 	approval := runtimeApprovalFromKubernetes(object)
 	if err := runtimeapproval.ValidateRetainedBindingKey(ctx, s.runtimeApprovalKeys(), approval.Spec.Binding); err != nil {
-		return api.RuntimeApproval{}, err
+		return api.RuntimeApproval{}, false, err
 	}
 	if approval.Spec.Workspace != workspace || approval.Spec.InvocationID != invocationID {
-		return api.RuntimeApproval{}, store.ErrConflict
+		return api.RuntimeApproval{}, false, store.ErrConflict
 	}
 	recoveredInitialStatus := false
 	if approval.Status.DecisionState == "" {
 		if approval.ResourceVersion != expectedResourceVersion {
-			return api.RuntimeApproval{}, store.ErrConflict
+			return api.RuntimeApproval{}, false, store.ErrConflict
 		}
 		recovered, recoveryErr := s.initializeKubernetesRuntimeApprovalStatus(ctx, key, object, "recover RuntimeApproval initial status before decision")
 		if recoveryErr != nil {
-			return api.RuntimeApproval{}, recoveryErr
+			return api.RuntimeApproval{}, false, recoveryErr
 		}
 		approval = recovered
 		recoveredInitialStatus = true
 	}
 	if approval.Status.DecisionState != api.RuntimeApprovalDecisionPending {
-		return approval, nil
+		return approval, false, nil
 	}
 	if !recoveredInitialStatus && approval.ResourceVersion != expectedResourceVersion {
-		return api.RuntimeApproval{}, store.ErrConflict
+		return api.RuntimeApproval{}, false, store.ErrConflict
 	}
 	effectiveNow := s.runtimeApprovalNow().Add(s.runtimeApprovalClockSkew())
 	if !transition(&approval, effectiveNow) {
-		return approval, nil
+		return approval, false, nil
 	}
 	updated := convert.RuntimeApprovalToK8s(&approval)
 	updated.ResourceVersion = object.ResourceVersion
 	if err := s.client.Status().Update(ctx, updated); err != nil {
 		current := &k8s.RuntimeApproval{}
 		if readErr := s.client.Get(ctx, key, current); readErr != nil {
-			return api.RuntimeApproval{}, fmt.Errorf("k8s update RuntimeApproval decision: %w (reread failed: %w)", err, readErr)
+			return api.RuntimeApproval{}, false, fmt.Errorf("k8s update RuntimeApproval decision: %w (reread failed: %w)", err, readErr)
 		}
 		winner := runtimeApprovalFromKubernetes(current)
 		if err := runtimeapproval.ValidateRetainedBindingKey(ctx, s.runtimeApprovalKeys(), winner.Spec.Binding); err != nil {
-			return api.RuntimeApproval{}, err
+			return api.RuntimeApproval{}, false, err
 		}
 		if winner.Spec.Workspace != workspace || winner.Spec.InvocationID != invocationID {
-			return api.RuntimeApproval{}, store.ErrConflict
+			return api.RuntimeApproval{}, false, store.ErrConflict
 		}
+		// An identical status (the decision time and the audit id included) is this call's own write
+		// having landed despite the error.
 		if reflect.DeepEqual(winner.Status, approval.Status) {
-			return winner, nil
+			return winner, true, nil
 		}
 		if winner.Status.DecisionState != api.RuntimeApprovalDecisionPending {
-			return winner, nil
+			return winner, false, nil
 		}
 		if apierrors.IsConflict(err) {
-			return api.RuntimeApproval{}, store.ErrConflict
+			return api.RuntimeApproval{}, false, store.ErrConflict
 		}
-		return api.RuntimeApproval{}, fmt.Errorf("k8s update RuntimeApproval decision remained pending after ambiguous result: %w", err)
+		return api.RuntimeApproval{}, false, fmt.Errorf("k8s update RuntimeApproval decision remained pending after ambiguous result: %w", err)
 	}
-	return runtimeApprovalFromKubernetes(updated), nil
+	return runtimeApprovalFromKubernetes(updated), true, nil
 }
 
 func (s *StoreAdapter) AcknowledgeRuntimeApprovalDecisionAudit(ctx context.Context, workspace, invocationID string, expectedResourceVersion int64, expectedID string) (api.RuntimeApproval, error) {

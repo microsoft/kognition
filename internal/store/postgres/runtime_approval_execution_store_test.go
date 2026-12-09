@@ -24,7 +24,7 @@ func newExecutionReadyApproval(t *testing.T, ctx context.Context, st *Store, inv
 		t.Fatalf("create %q: created=%v err=%v", invocationID, created, err)
 	}
 	if decision == api.RuntimeApprovalDecisionPending {
-		approval, err = st.DecideRuntimeApproval(ctx, "team-a", invocationID, store.RuntimeApprovalDecision{
+		approval, _, err = st.DecideRuntimeApproval(ctx, "team-a", invocationID, store.RuntimeApprovalDecision{
 			Decision: api.RuntimeApprovalDecisionApproved, ExpectedResourceVersion: approval.ResourceVersion,
 			Issuer: "https://issuer.example", Subject: "operator-1",
 		})
