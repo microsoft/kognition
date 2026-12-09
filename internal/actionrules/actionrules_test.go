@@ -237,6 +237,108 @@ func TestDecisionOutcomeIsDecidedByWhoActedAndWhatWasDone(t *testing.T) {
 	}
 }
 
+type recordingReconciliationStore struct {
+	err    error
+	called int
+	got    struct {
+		namespace, invocationID                string
+		expectedResourceVersion                int64
+		disposition, evidenceRef, issuer, user string
+	}
+}
+
+func (s *recordingReconciliationStore) ReconcileRuntimeApprovalExecution(_ context.Context, namespace, invocationID string, expectedResourceVersion int64, disposition, evidenceRef, issuer, subject string) (api.RuntimeApproval, error) {
+	s.called++
+	s.got.namespace, s.got.invocationID, s.got.expectedResourceVersion = namespace, invocationID, expectedResourceVersion
+	s.got.disposition, s.got.evidenceRef, s.got.issuer, s.got.user = disposition, evidenceRef, issuer, subject
+	return api.RuntimeApproval{}, s.err
+}
+
+func validReconcileRequest() ReconcileRequest {
+	return ReconcileRequest{
+		Namespace: "team-a", InvocationID: "inv-1", Name: runtimeapproval.CanonicalName("team-a", "inv-1"),
+		Disposition: runtimeapproval.ExecutionDispositionReconciledCompleted, EvidenceRef: "ticket://incident-42", ExpectedResourceVersion: 7,
+	}
+}
+
+// Reconciliation is the operator's evidence-bound resolution of an Uncertain execution. It is
+// reviewed for its own verb on its own subresource, recorded with the token-review issuer and the
+// person's username, and refused for the accounts that may never decide.
+func TestReconcileReviewsTheCallerForTheReconcileVerbThenWrites(t *testing.T) {
+	reviewer := &recordingReviewer{allowed: true}
+	reconciliations := &recordingReconciliationStore{}
+	caller := Caller{Username: "olga", UID: "u-3", Groups: []string{"operators"}}
+	if _, refusal := NewApprovalReconciler(reviewer, reconciliations).Reconcile(context.Background(), caller, validReconcileRequest()); refusal != nil {
+		t.Fatalf("refused: %v", refusal)
+	}
+	want := Access{Namespace: "team-a", Group: "kognition.dev", Resource: "runtimeapprovals", Subresource: "reconcile", Verb: "reconcile", Name: validReconcileRequest().Name}
+	if len(reviewer.asked) != 1 || reviewer.asked[0] != want || reviewer.callers[0].UID != "u-3" || reviewer.callers[0].Groups[0] != "operators" {
+		t.Fatalf("asked %+v for %+v, want %+v about the whole caller", reviewer.asked, reviewer.callers, want)
+	}
+	got := reconciliations.got
+	if got.namespace != "team-a" || got.invocationID != "inv-1" || got.expectedResourceVersion != 7 || got.disposition != runtimeapproval.ExecutionDispositionReconciledCompleted ||
+		got.evidenceRef != "ticket://incident-42" || got.issuer != TokenReviewIssuer || got.user != "olga" {
+		t.Fatalf("recorded %+v", got)
+	}
+}
+
+func TestReconcileRefusesBeforeAnyWrite(t *testing.T) {
+	forbidden := "system:serviceaccount:kognition-system:kognition-action-server"
+	cases := map[string]struct {
+		request  func(*ReconcileRequest)
+		caller   Caller
+		reviewer Reviewer
+		kind     Kind
+		message  string
+	}{
+		"bad target":       {func(r *ReconcileRequest) { r.Name = "other" }, Caller{Username: "olga"}, &recordingReviewer{allowed: true}, KindInvalid, "invalid RuntimeApproval target"},
+		"no version":       {func(r *ReconcileRequest) { r.ExpectedResourceVersion = 0 }, Caller{Username: "olga"}, &recordingReviewer{allowed: true}, KindInvalid, "invalid RuntimeApproval target"},
+		"no invocation":    {func(r *ReconcileRequest) { r.InvocationID = "" }, Caller{Username: "olga"}, &recordingReviewer{allowed: true}, KindInvalid, "invalid RuntimeApproval target"},
+		"bad disposition":  {func(r *ReconcileRequest) { r.Disposition = "Whatever" }, Caller{Username: "olga"}, &recordingReviewer{allowed: true}, KindInvalid, "invalid reconciliation disposition"},
+		"no evidence":      {func(r *ReconcileRequest) { r.EvidenceRef = "" }, Caller{Username: "olga"}, &recordingReviewer{allowed: true}, KindInvalid, "invalid reconciliation evidence reference"},
+		"long evidence":    {func(r *ReconcileRequest) { r.EvidenceRef = strings.Repeat("x", 513) }, Caller{Username: "olga"}, &recordingReviewer{allowed: true}, KindInvalid, "invalid reconciliation evidence reference"},
+		"forbidden caller": {func(*ReconcileRequest) {}, Caller{Username: forbidden}, &recordingReviewer{allowed: true}, KindForbidden, "forbidden"},
+		"not allowed":      {func(*ReconcileRequest) {}, Caller{Username: "olga"}, &recordingReviewer{allowed: false}, KindForbidden, "forbidden"},
+		"review error":     {func(*ReconcileRequest) {}, Caller{Username: "olga"}, &recordingReviewer{err: errors.New("down")}, KindUnavailable, "authorization unavailable"},
+		"no reviewer":      {func(*ReconcileRequest) {}, Caller{Username: "olga"}, nil, KindUnavailable, "authorization unavailable"},
+		"no username":      {func(*ReconcileRequest) {}, Caller{}, &recordingReviewer{allowed: true}, KindUnauthenticated, "invalid credentials"},
+	}
+	for name, test := range cases {
+		reconciliations := &recordingReconciliationStore{}
+		request := validReconcileRequest()
+		test.request(&request)
+		_, refusal := NewApprovalReconciler(test.reviewer, reconciliations, forbidden).Reconcile(context.Background(), test.caller, request)
+		if refusal == nil || refusal.Kind != test.kind || refusal.Message != test.message {
+			t.Errorf("%s: got %+v, want %s %q", name, refusal, test.kind, test.message)
+		}
+		if reconciliations.called != 0 {
+			t.Errorf("%s: a refused request reached the store", name)
+		}
+	}
+	reviewer := &recordingReviewer{allowed: true}
+	_, _ = NewApprovalReconciler(reviewer, &recordingReconciliationStore{}, forbidden).Reconcile(context.Background(), Caller{Username: forbidden}, validReconcileRequest())
+	if len(reviewer.asked) != 0 {
+		t.Fatal("the forbidden-subject check must come before the authorization review")
+	}
+}
+
+func TestReconcileMapsStoreErrors(t *testing.T) {
+	for name, test := range map[string]struct {
+		err  error
+		kind Kind
+		text string
+	}{
+		"not found": {store.ErrNotFound, KindNotFound, "RuntimeApproval not found"},
+		"conflict":  {store.ErrConflict, KindConflict, "RuntimeApproval conflict"},
+		"other":     {errors.New("database exploded: password=secret"), KindInternal, "reconciliation failed"},
+	} {
+		_, refusal := NewApprovalReconciler(&recordingReviewer{allowed: true}, &recordingReconciliationStore{err: test.err}).Reconcile(context.Background(), Caller{Username: "olga"}, validReconcileRequest())
+		if refusal == nil || refusal.Kind != test.kind || refusal.Message != test.text {
+			t.Errorf("%s: got %+v, want %s %q", name, refusal, test.kind, test.text)
+		}
+	}
+}
+
 func TestDecideApprovalMapsStoreErrors(t *testing.T) {
 	cases := map[string]struct {
 		err  error

@@ -6,23 +6,20 @@ package webhook
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
-	"strings"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
-	authorizationv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	api "github.com/kognition-ai/kognition/api/v1alpha1"
+	"github.com/kognition-ai/kognition/internal/actionrules"
 	"github.com/kognition-ai/kognition/internal/runtimeapproval"
-	"github.com/kognition-ai/kognition/internal/store"
 )
 
 const (
 	RuntimeApprovalReconciliationPath   = "/runtimeapprovals/reconcile"
-	maxReconciliationRequestEvidenceRef = 512
+	maxReconciliationRequestEvidenceRef = actionrules.MaxReconciliationEvidenceRef
 )
 
 type runtimeApprovalReconciliationStore interface {
@@ -30,10 +27,8 @@ type runtimeApprovalReconciliationStore interface {
 }
 
 type RuntimeApprovalReconciliationHandler struct {
-	tokenReviews      tokenReviewer
-	accessReviews     subjectAccessReviewer
-	store             runtimeApprovalReconciliationStore
-	forbiddenSubjects map[string]struct{}
+	tokenReviews tokenReviewer
+	reconciler   *actionrules.ApprovalReconciler
 }
 
 type runtimeApprovalReconciliationRequest struct {
@@ -45,14 +40,21 @@ type runtimeApprovalReconciliationRequest struct {
 	ExpectedResourceVersion int64  `json:"expectedResourceVersion"`
 }
 
-func NewRuntimeApprovalReconciliationHandler(tokenReviews tokenReviewer, accessReviews subjectAccessReviewer, reconciliationStore runtimeApprovalReconciliationStore, forbiddenSubjects ...string) *RuntimeApprovalReconciliationHandler {
-	forbidden := make(map[string]struct{}, len(forbiddenSubjects))
-	for _, subject := range forbiddenSubjects {
-		if subject = strings.TrimSpace(subject); subject != "" {
-			forbidden[subject] = struct{}{}
-		}
+func (r runtimeApprovalReconciliationRequest) rules() actionrules.ReconcileRequest {
+	return actionrules.ReconcileRequest{
+		Namespace: r.Namespace, Name: r.Name, InvocationID: r.InvocationID, Disposition: r.Disposition,
+		EvidenceRef: r.EvidenceRef, ExpectedResourceVersion: r.ExpectedResourceVersion,
 	}
-	return &RuntimeApprovalReconciliationHandler{tokenReviews: tokenReviews, accessReviews: accessReviews, store: reconciliationStore, forbiddenSubjects: forbidden}
+}
+
+// NewRuntimeApprovalReconciliationHandler serves the bearer-token reconciliation endpoint. It
+// authenticates the token and then calls the shared reconciliation function (actionrules), the
+// same one the aggregated action server reaches.
+func NewRuntimeApprovalReconciliationHandler(tokenReviews tokenReviewer, accessReviews subjectAccessReviewer, reconciliationStore runtimeApprovalReconciliationStore, forbiddenSubjects ...string) *RuntimeApprovalReconciliationHandler {
+	return &RuntimeApprovalReconciliationHandler{
+		tokenReviews: tokenReviews,
+		reconciler:   actionrules.NewApprovalReconciler(decisionReviewer{accessReviews}, reconciliationStore, forbiddenSubjects...),
+	}
 }
 
 func (h *RuntimeApprovalReconciliationHandler) ServeHTTP(response http.ResponseWriter, request *http.Request) {
@@ -72,16 +74,10 @@ func (h *RuntimeApprovalReconciliationHandler) ServeHTTP(response http.ResponseW
 		http.Error(response, "invalid reconciliation request", http.StatusBadRequest)
 		return
 	}
-	if input.Namespace == "" || input.Name == "" || input.InvocationID == "" || input.ExpectedResourceVersion <= 0 || input.Name != runtimeapproval.CanonicalName(input.Namespace, input.InvocationID) {
-		http.Error(response, "invalid RuntimeApproval target", http.StatusBadRequest)
-		return
-	}
-	if err := runtimeapproval.ValidateReconciliationDisposition(input.Disposition); err != nil {
-		http.Error(response, "invalid reconciliation disposition", http.StatusBadRequest)
-		return
-	}
-	if evidenceLength := len(input.EvidenceRef); evidenceLength < 1 || evidenceLength > maxReconciliationRequestEvidenceRef {
-		http.Error(response, "invalid reconciliation evidence reference", http.StatusBadRequest)
+	reconcileRequest := input.rules()
+	// A malformed request is refused before the credential is even looked at.
+	if refusal := reconcileRequest.Validate(); refusal != nil {
+		http.Error(response, refusal.Message, refusal.HTTPStatus())
 		return
 	}
 
@@ -101,35 +97,10 @@ func (h *RuntimeApprovalReconciliationHandler) ServeHTTP(response http.ResponseW
 	}
 
 	user := tokenReview.Status.User
-	if _, forbidden := h.forbiddenSubjects[user.Username]; forbidden {
-		http.Error(response, "forbidden", http.StatusForbidden)
-		return
-	}
-	accessReview, err := h.accessReviews.Create(request.Context(), &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
-		User: user.Username, UID: user.UID, Groups: user.Groups, Extra: authorizationExtra(user.Extra),
-		ResourceAttributes: &authorizationv1.ResourceAttributes{
-			Namespace: input.Namespace, Verb: "reconcile", Group: "kognition.dev", Resource: "runtimeapprovals", Subresource: "reconcile", Name: input.Name,
-		},
-	}}, metav1.CreateOptions{})
-	if err != nil || accessReview == nil || accessReview.Status.EvaluationError != "" {
-		http.Error(response, "authorization unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	if !accessReview.Status.Allowed || accessReview.Status.Denied {
-		http.Error(response, "forbidden", http.StatusForbidden)
-		return
-	}
-
-	approval, err := h.store.ReconcileRuntimeApprovalExecution(request.Context(), input.Namespace, input.InvocationID, input.ExpectedResourceVersion, input.Disposition, input.EvidenceRef, KubernetesTokenReviewIssuer, user.Username)
-	if err != nil {
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			http.Error(response, "RuntimeApproval not found", http.StatusNotFound)
-		case errors.Is(err, store.ErrConflict):
-			http.Error(response, "RuntimeApproval conflict", http.StatusConflict)
-		default:
-			http.Error(response, "reconciliation failed", http.StatusInternalServerError)
-		}
+	caller := actionrules.Caller{Username: user.Username, UID: user.UID, Groups: user.Groups, Extra: callerExtra(user.Extra)}
+	approval, refusal := h.reconciler.Reconcile(request.Context(), caller, reconcileRequest)
+	if refusal != nil {
+		http.Error(response, refusal.Message, refusal.HTTPStatus())
 		return
 	}
 	response.Header().Set("Content-Type", "application/json")
