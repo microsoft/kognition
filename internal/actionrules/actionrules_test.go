@@ -74,16 +74,17 @@ func TestCheckInvokeFailsClosed(t *testing.T) {
 }
 
 type recordingStore struct {
-	err      error
-	called   int
-	decision store.RuntimeApprovalDecision
-	result   api.RuntimeApproval
+	err        error
+	called     int
+	decision   store.RuntimeApprovalDecision
+	result     api.RuntimeApproval
+	notApplied bool // the store found the approval already decided, or declined
 }
 
-func (s *recordingStore) DecideRuntimeApproval(_ context.Context, _, _ string, decision store.RuntimeApprovalDecision) (api.RuntimeApproval, error) {
+func (s *recordingStore) DecideRuntimeApproval(_ context.Context, _, _ string, decision store.RuntimeApprovalDecision) (api.RuntimeApproval, bool, error) {
 	s.called++
 	s.decision = decision
-	return s.result, s.err
+	return s.result, s.err == nil && !s.notApplied, s.err
 }
 
 func validRequest() ApprovalRequest {
@@ -152,6 +153,87 @@ func TestDecideApprovalRefusesBeforeAnyWrite(t *testing.T) {
 	_, _ = NewApprovalDecider(reviewer, &recordingStore{}, forbidden).Decide(context.Background(), Caller{Username: forbidden}, validRequest())
 	if len(reviewer.asked) != 0 {
 		t.Fatal("the forbidden-subject check must come before the authorization review")
+	}
+}
+
+// The store returns an approval that was already decided without an error, and before it looks at
+// the version. A decider that took that for success would tell a second person that their
+// decision was recorded (and a stale version would never be refused). It answers 200 only for a
+// decision this call applied, or for the same person repeating the same outcome, which is how a
+// lost response is retried; every other case is a conflict with a neutral body.
+func TestDecideApprovalDoesNotReportSomeoneElsesDecisionAsTheCallers(t *testing.T) {
+	decided := func(state, issuer, subject string) api.RuntimeApproval {
+		approval := api.RuntimeApproval{}
+		approval.Status.DecisionState, approval.Status.DecidedByIssuer, approval.Status.DecidedBySubject = state, issuer, subject
+		return approval
+	}
+	caller := Caller{Username: "carol"}
+	for name, test := range map[string]struct {
+		store    *recordingStore
+		request  func(*ApprovalRequest)
+		wantKind Kind // empty means success
+	}{
+		"applied by this call":                                       {&recordingStore{result: decided(api.RuntimeApprovalDecisionApproved, TokenReviewIssuer, "carol")}, nil, ""},
+		"applied, found already expired":                             {&recordingStore{result: decided(api.RuntimeApprovalDecisionExpired, TokenReviewIssuer, "carol")}, nil, ""},
+		"decided by another person, same outcome":                    {&recordingStore{notApplied: true, result: decided(api.RuntimeApprovalDecisionApproved, TokenReviewIssuer, "dave")}, nil, KindConflict},
+		"decided by another person, other outcome":                   {&recordingStore{notApplied: true, result: decided(api.RuntimeApprovalDecisionRejected, TokenReviewIssuer, "dave")}, nil, KindConflict},
+		"a stale version after someone decided":                      {&recordingStore{notApplied: true, result: decided(api.RuntimeApprovalDecisionApproved, TokenReviewIssuer, "dave")}, func(r *ApprovalRequest) { r.ExpectedResourceVersion = 1 }, KindConflict},
+		"the same person repeating the outcome":                      {&recordingStore{notApplied: true, result: decided(api.RuntimeApprovalDecisionApproved, TokenReviewIssuer, "carol")}, nil, ""},
+		"the same person changing their mind":                        {&recordingStore{notApplied: true, result: decided(api.RuntimeApprovalDecisionRejected, TokenReviewIssuer, "carol")}, nil, KindConflict},
+		"the same name from another issuer":                          {&recordingStore{notApplied: true, result: decided(api.RuntimeApprovalDecisionApproved, "https://other.example", "carol")}, nil, KindConflict},
+		"decided as expired by someone":                              {&recordingStore{notApplied: true, result: decided(api.RuntimeApprovalDecisionExpired, TokenReviewIssuer, "dave")}, nil, KindConflict},
+		"the same person's decision that landed as expired, retried": {&recordingStore{notApplied: true, result: decided(api.RuntimeApprovalDecisionExpired, TokenReviewIssuer, "carol")}, nil, ""},
+		"expired by the system, with no decider":                     {&recordingStore{notApplied: true, result: decided(api.RuntimeApprovalDecisionExpired, "", "")}, nil, KindConflict},
+		"not applied and still pending":                              {&recordingStore{notApplied: true, result: decided(api.RuntimeApprovalDecisionPending, "", "")}, nil, KindConflict},
+	} {
+		request := validRequest()
+		if test.request != nil {
+			test.request(&request)
+		}
+		approval, refusal := NewApprovalDecider(&recordingReviewer{allowed: true}, test.store).Decide(context.Background(), caller, request)
+		switch {
+		case test.wantKind == "" && refusal != nil:
+			t.Errorf("%s: refused: %v", name, refusal)
+		case test.wantKind == "" && approval.Status.DecisionState != test.store.result.Status.DecisionState:
+			t.Errorf("%s: the stored approval was not returned: %+v", name, approval)
+		case test.wantKind != "" && (refusal == nil || refusal.Kind != test.wantKind || refusal.Message != "RuntimeApproval conflict"):
+			t.Errorf("%s: got %+v, want a neutral %s", name, refusal, test.wantKind)
+		case test.wantKind != "" && approval.Status.DecidedBySubject != "":
+			t.Errorf("%s: a refusal must not return the approval (it names who decided): %+v", name, approval)
+		}
+	}
+}
+
+func TestDecisionOutcomeIsDecidedByWhoActedAndWhatWasDone(t *testing.T) {
+	approval := api.RuntimeApproval{}
+	approval.Status.DecisionState, approval.Status.DecidedByIssuer, approval.Status.DecidedBySubject = api.RuntimeApprovalDecisionRejected, "https://issuer.example", "carol"
+	for name, test := range map[string]struct {
+		applied                bool
+		decision, issuer, user string
+		conflict               bool
+	}{
+		"applied":                             {true, api.RuntimeApprovalDecisionApproved, "x", "y", false},
+		"the same decider, retried":           {false, api.RuntimeApprovalDecisionRejected, "https://issuer.example", "carol", false},
+		"another person":                      {false, api.RuntimeApprovalDecisionRejected, "https://issuer.example", "dave", true},
+		"another outcome":                     {false, api.RuntimeApprovalDecisionApproved, "https://issuer.example", "carol", true},
+		"another issuer":                      {false, api.RuntimeApprovalDecisionRejected, "https://other.example", "carol", true},
+		"no decider known":                    {false, api.RuntimeApprovalDecisionRejected, "", "", true},
+		"the same decider, landed as expired": {false, api.RuntimeApprovalDecisionRejected, "https://issuer.example", "carol", false},
+	} {
+		subject := approval
+		if name == "the same decider, landed as expired" {
+			subject.Status.DecisionState = api.RuntimeApprovalDecisionExpired
+		}
+		refusal := DecisionOutcome(subject, test.applied, test.decision, test.issuer, test.user)
+		if (refusal != nil) != test.conflict || (refusal != nil && refusal.Kind != KindConflict) {
+			t.Errorf("%s: got %+v, want conflict=%v", name, refusal, test.conflict)
+		}
+	}
+	// An approval decided by no recorded person must not match a caller with no name.
+	unattributed := api.RuntimeApproval{}
+	unattributed.Status.DecisionState = api.RuntimeApprovalDecisionRejected
+	if refusal := DecisionOutcome(unattributed, false, api.RuntimeApprovalDecisionRejected, "", ""); refusal == nil {
+		t.Error("an empty decider matched an empty caller")
 	}
 }
 

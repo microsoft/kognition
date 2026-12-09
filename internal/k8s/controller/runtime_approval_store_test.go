@@ -21,6 +21,7 @@ import (
 
 	k8s "github.com/kognition-ai/kognition/api/k8s/v1alpha1"
 	api "github.com/kognition-ai/kognition/api/v1alpha1"
+	"github.com/kognition-ai/kognition/internal/actionrules"
 	"github.com/kognition-ai/kognition/internal/convert"
 	"github.com/kognition-ai/kognition/internal/runtimeapproval"
 	"github.com/kognition-ai/kognition/internal/runtimeapproval/conformancetest"
@@ -249,12 +250,12 @@ func TestKubernetesRuntimeApprovalCreateReplayDecisionAndConservativeExpiry(t *t
 		t.Fatalf("changed binding error = %v", err)
 	}
 
-	decided, err := adapter.DecideRuntimeApproval(ctx, "team-a", "invocation-a", store.RuntimeApprovalDecision{
+	decided, applied, err := adapter.DecideRuntimeApproval(ctx, "team-a", "invocation-a", store.RuntimeApprovalDecision{
 		Decision: api.RuntimeApprovalDecisionApproved, ExpectedResourceVersion: first.ResourceVersion,
 		Issuer: "https://issuer.example", Subject: "operator-1",
 	})
-	if err != nil || decided.Status.DecisionState != api.RuntimeApprovalDecisionApproved {
-		t.Fatalf("decision = %#v, err %v", decided.Status, err)
+	if err != nil || !applied || decided.Status.DecisionState != api.RuntimeApprovalDecisionApproved {
+		t.Fatalf("decision = %#v (applied %v), err %v", decided.Status, applied, err)
 	}
 	if decided.Status.DecisionAudit == nil || decided.Status.DecisionAudit.Payload.Decision != api.RuntimeApprovalDecisionApproved {
 		t.Fatalf("decision audit outbox = %#v", decided.Status.DecisionAudit)
@@ -270,12 +271,15 @@ func TestKubernetesRuntimeApprovalCreateReplayDecisionAndConservativeExpiry(t *t
 	if err != nil || retried.ResourceVersion != acknowledged.ResourceVersion {
 		t.Fatalf("idempotent acknowledgement retry = rv %d, err %v", retried.ResourceVersion, err)
 	}
-	retry, err := adapter.DecideRuntimeApproval(ctx, "team-a", "invocation-a", store.RuntimeApprovalDecision{
+	retry, retryApplied, err := adapter.DecideRuntimeApproval(ctx, "team-a", "invocation-a", store.RuntimeApprovalDecision{
 		Decision: api.RuntimeApprovalDecisionRejected, ExpectedResourceVersion: first.ResourceVersion,
 		Issuer: "https://issuer.example", Subject: "operator-2",
 	})
 	if err != nil || retry.Status.DecisionState != api.RuntimeApprovalDecisionApproved {
 		t.Fatalf("decision retry changed winner: %#v, err %v", retry.Status, err)
+	}
+	if retryApplied {
+		t.Fatal("a second decision on a decided approval was reported as applied")
 	}
 
 	expiring := kubernetesRuntimeApprovalFixture(t, "invocation-expiring", api.RuntimeApprovalDecisionPending)
@@ -283,12 +287,12 @@ func TestKubernetesRuntimeApprovalCreateReplayDecisionAndConservativeExpiry(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	expired, err := adapter.DecideRuntimeApproval(ctx, "team-a", "invocation-expiring", store.RuntimeApprovalDecision{
+	expired, expiredApplied, err := adapter.DecideRuntimeApproval(ctx, "team-a", "invocation-expiring", store.RuntimeApprovalDecision{
 		Decision: api.RuntimeApprovalDecisionApproved, ExpectedResourceVersion: expiring.ResourceVersion,
 		Issuer: "https://issuer.example", Subject: "operator-1",
 	})
-	if err != nil || expired.Status.DecisionState != api.RuntimeApprovalDecisionExpired {
-		t.Fatalf("conservative boundary = %#v, err %v", expired.Status, err)
+	if err != nil || !expiredApplied || expired.Status.DecisionState != api.RuntimeApprovalDecisionExpired {
+		t.Fatalf("conservative boundary = %#v (applied %v), err %v", expired.Status, expiredApplied, err)
 	}
 
 	for _, test := range []struct {
@@ -305,7 +309,7 @@ func TestKubernetesRuntimeApprovalCreateReplayDecisionAndConservativeExpiry(t *t
 			if err != nil {
 				t.Fatal(err)
 			}
-			result, err := adapter.DecideRuntimeApproval(ctx, "team-a", test.name, store.RuntimeApprovalDecision{
+			result, _, err := adapter.DecideRuntimeApproval(ctx, "team-a", test.name, store.RuntimeApprovalDecision{
 				Decision: api.RuntimeApprovalDecisionApproved, ExpectedResourceVersion: proposal.ResourceVersion,
 				Issuer: "https://issuer.example", Subject: "operator-1",
 			})
@@ -328,7 +332,7 @@ func TestKubernetesRuntimeApprovalInitiatorCannotDecideItsOwnAction(t *testing.T
 		t.Fatal(err)
 	}
 
-	_, err = storage.DecideRuntimeApproval(ctx, "team-a", "self-approval", store.RuntimeApprovalDecision{
+	_, _, err = storage.DecideRuntimeApproval(ctx, "team-a", "self-approval", store.RuntimeApprovalDecision{
 		Decision: api.RuntimeApprovalDecisionApproved, ExpectedResourceVersion: created.ResourceVersion,
 		Issuer: initiator.Issuer, Subject: initiator.Subject,
 	})
@@ -336,7 +340,7 @@ func TestKubernetesRuntimeApprovalInitiatorCannotDecideItsOwnAction(t *testing.T
 		t.Fatalf("initiator decision error = %v, want ErrSelfApproval", err)
 	}
 	for _, decision := range []string{api.RuntimeApprovalDecisionApproved, api.RuntimeApprovalDecisionRejected} {
-		if _, err := storage.DecideRuntimeApproval(ctx, "team-a", "self-approval", store.RuntimeApprovalDecision{
+		if _, _, err := storage.DecideRuntimeApproval(ctx, "team-a", "self-approval", store.RuntimeApprovalDecision{
 			Decision: decision, ExpectedResourceVersion: created.ResourceVersion, Issuer: initiator.Issuer, Subject: initiator.Subject,
 		}); !errors.Is(err, store.ErrSelfApproval) {
 			t.Fatalf("initiator %s error = %v, want ErrSelfApproval", decision, err)
@@ -347,11 +351,11 @@ func TestKubernetesRuntimeApprovalInitiatorCannotDecideItsOwnAction(t *testing.T
 		t.Fatalf("refused self-approval changed the approval: %#v, err %v", current.Status, err)
 	}
 
-	decided, err := storage.DecideRuntimeApproval(ctx, "team-a", "self-approval", store.RuntimeApprovalDecision{
+	decided, independentApplied, err := storage.DecideRuntimeApproval(ctx, "team-a", "self-approval", store.RuntimeApprovalDecision{
 		Decision: api.RuntimeApprovalDecisionApproved, ExpectedResourceVersion: created.ResourceVersion,
 		Issuer: initiator.Issuer, Subject: "independent-approver",
 	})
-	if err != nil || decided.Status.DecisionState != api.RuntimeApprovalDecisionApproved {
+	if err != nil || !independentApplied || decided.Status.DecisionState != api.RuntimeApprovalDecisionApproved {
 		t.Fatalf("independent approver decision = %#v, err %v", decided.Status, err)
 	}
 }
@@ -493,7 +497,7 @@ func TestKubernetesRuntimeApprovalDecisionActorBounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = adapter.DecideRuntimeApproval(context.Background(), "team-a", "actor-bounds", store.RuntimeApprovalDecision{Decision: api.RuntimeApprovalDecisionApproved, ExpectedResourceVersion: approval.ResourceVersion, Issuer: "https://issuer.example", Subject: string(make([]byte, 513))})
+	_, _, err = adapter.DecideRuntimeApproval(context.Background(), "team-a", "actor-bounds", store.RuntimeApprovalDecision{Decision: api.RuntimeApprovalDecisionApproved, ExpectedResourceVersion: approval.ResourceVersion, Issuer: "https://issuer.example", Subject: string(make([]byte, 513))})
 	if err == nil {
 		t.Fatal("oversized decision actor was accepted")
 	}
@@ -519,7 +523,7 @@ func TestKubernetesRuntimeApprovalConcurrentAuditAcknowledgementIsIdempotent(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	approval, err = adapter.DecideRuntimeApproval(ctx, "team-a", "ack-race", store.RuntimeApprovalDecision{
+	approval, _, err = adapter.DecideRuntimeApproval(ctx, "team-a", "ack-race", store.RuntimeApprovalDecision{
 		Decision: api.RuntimeApprovalDecisionApproved, ExpectedResourceVersion: approval.ResourceVersion,
 		Issuer: "https://issuer.example", Subject: "operator-1",
 	})
@@ -563,7 +567,7 @@ func TestKubernetesRuntimeApprovalDecideAndExpireRaceConvergesOnExpired(t *testi
 	go func() {
 		defer wg.Done()
 		<-start
-		result, err := adapter.DecideRuntimeApproval(ctx, "team-a", "decide-expire-race", store.RuntimeApprovalDecision{Decision: api.RuntimeApprovalDecisionApproved, ExpectedResourceVersion: approval.ResourceVersion, Issuer: "https://issuer.example", Subject: "operator-1"})
+		result, _, err := adapter.DecideRuntimeApproval(ctx, "team-a", "decide-expire-race", store.RuntimeApprovalDecision{Decision: api.RuntimeApprovalDecisionApproved, ExpectedResourceVersion: approval.ResourceVersion, Issuer: "https://issuer.example", Subject: "operator-1"})
 		results <- result
 		errorsSeen <- err
 	}()
@@ -596,12 +600,18 @@ func TestKubernetesRuntimeApprovalDecisionResolvesSuccessfulAmbiguousWrite(t *te
 		t.Fatal(err)
 	}
 	faultClient.returnError = true
-	result, err := adapter.DecideRuntimeApproval(ctx, "team-a", "ambiguous-decision", store.RuntimeApprovalDecision{
+	result, applied, err := adapter.DecideRuntimeApproval(ctx, "team-a", "ambiguous-decision", store.RuntimeApprovalDecision{
 		Decision: api.RuntimeApprovalDecisionApproved, ExpectedResourceVersion: approval.ResourceVersion,
 		Issuer: "https://issuer.example", Subject: "operator-1",
 	})
 	if err != nil || result.Status.DecisionState != api.RuntimeApprovalDecisionApproved {
 		t.Fatalf("ambiguous successful decision = %#v, err %v", result.Status, err)
+	}
+	// The write landed but the client reported an error, and the stored status cannot prove it was
+	// this call's (the clock and the server round differently), so applied may be false. What is
+	// guaranteed is that the decider answers the same decider's same outcome as a success.
+	if refusal := actionrules.DecisionOutcome(result, applied, api.RuntimeApprovalDecisionApproved, "https://issuer.example", "operator-1"); refusal != nil {
+		t.Fatalf("the person whose write landed was refused: %v", refusal)
 	}
 }
 
@@ -638,7 +648,8 @@ func TestKubernetesRuntimeApprovalTransitionsRecoverBlankInitialStatus(t *testin
 		transition      func(*StoreAdapter, int64) (api.RuntimeApproval, error)
 	}{
 		{name: "pending decision", initialDecision: api.RuntimeApprovalDecisionPending, transition: func(adapter *StoreAdapter, resourceVersion int64) (api.RuntimeApproval, error) {
-			return adapter.DecideRuntimeApproval(ctx, "team-a", "recover-pending", store.RuntimeApprovalDecision{Decision: api.RuntimeApprovalDecisionApproved, ExpectedResourceVersion: resourceVersion, Issuer: "https://issuer.example", Subject: "operator-1"})
+			approval, _, err := adapter.DecideRuntimeApproval(ctx, "team-a", "recover-pending", store.RuntimeApprovalDecision{Decision: api.RuntimeApprovalDecisionApproved, ExpectedResourceVersion: resourceVersion, Issuer: "https://issuer.example", Subject: "operator-1"})
+			return approval, err
 		}},
 		{name: "not required expiry", initialDecision: api.RuntimeApprovalDecisionNotRequired, transition: func(adapter *StoreAdapter, resourceVersion int64) (api.RuntimeApproval, error) {
 			return adapter.ExpireRuntimeApprovalDecision(ctx, "team-a", "recover-not-required", resourceVersion)

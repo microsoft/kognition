@@ -67,10 +67,10 @@ func RunExecutorApprovalContract(t *testing.T, storage store.RuntimeApprovalExec
 	if _, _, err := storage.CreateOrGetRuntimeApproval(ctx, changed, payload, time.Hour); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("changed executor gained the old decision: %v", err)
 	}
-	approved, err := storage.DecideRuntimeApproval(ctx, approval.Spec.Workspace, approval.Spec.InvocationID, store.RuntimeApprovalDecision{
+	approved, applied, err := storage.DecideRuntimeApproval(ctx, approval.Spec.Workspace, approval.Spec.InvocationID, store.RuntimeApprovalDecision{
 		Decision: api.RuntimeApprovalDecisionApproved, ExpectedResourceVersion: approval.ResourceVersion, Issuer: "reviewer-issuer", Subject: "reviewer"})
-	if err != nil || approved.Status.DecisionAudit == nil {
-		t.Fatalf("executor exact-action decision missing durable evidence: %v", err)
+	if err != nil || approved.Status.DecisionAudit == nil || !applied {
+		t.Fatalf("executor exact-action decision missing durable evidence (applied=%v): %v", applied, err)
 	}
 	approved, err = storage.AcknowledgeRuntimeApprovalDecisionAudit(ctx, approved.Spec.Workspace, approved.Spec.InvocationID,
 		approved.ResourceVersion, approved.Status.DecisionAudit.ID)

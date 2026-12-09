@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	api "github.com/kognition-ai/kognition/api/v1alpha1"
+	"github.com/kognition-ai/kognition/internal/actionrules"
 	"github.com/kognition-ai/kognition/internal/auth"
 	"github.com/kognition-ai/kognition/internal/controlplaneauth"
 	"github.com/kognition-ai/kognition/internal/runtimeapproval"
@@ -55,11 +56,17 @@ func (s *Server) handleRuntimeApprovalDecision(response http.ResponseWriter, req
 	if !ok {
 		return
 	}
-	updated, err := s.runtimeApprovals.DecideRuntimeApproval(request.Context(), workspace, input.InvocationID, store.RuntimeApprovalDecision{
+	updated, applied, err := s.runtimeApprovals.DecideRuntimeApproval(request.Context(), workspace, input.InvocationID, store.RuntimeApprovalDecision{
 		Decision: decision, ExpectedResourceVersion: input.ExpectedResourceVersion, Issuer: identity.Issuer, Subject: identity.Subject,
 	})
 	if err != nil {
 		writeRuntimeApprovalStoreError(response, err, "decision failed")
+		return
+	}
+	// The store answers an already-decided approval without an error. Only a decision this call
+	// applied, or the same person repeating it, is a success (the webhook endpoint answers the same).
+	if refusal := actionrules.DecisionOutcome(updated, applied, decision, identity.Issuer, identity.Subject); refusal != nil {
+		writeError(response, refusal.HTTPStatus(), refusal.Message)
 		return
 	}
 	_ = approval

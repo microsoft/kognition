@@ -664,7 +664,7 @@ func testAcceptedExecutorInitiationLifecycle(t *testing.T, storage *Store, autho
 	if result.TargetCalled || calls.Load() != 0 {
 		t.Fatalf("pending HTTP initiation contacted target: %+v", result)
 	}
-	approved, err := storage.DecideRuntimeApproval(ctx, acceptance.Workspace, action.InvocationID, store.RuntimeApprovalDecision{Decision: api.RuntimeApprovalDecisionApproved, ExpectedResourceVersion: resolved.Approval.ResourceVersion, Issuer: "reviewer-issuer", Subject: "reviewer"})
+	approved, _, err := storage.DecideRuntimeApproval(ctx, acceptance.Workspace, action.InvocationID, store.RuntimeApprovalDecision{Decision: api.RuntimeApprovalDecisionApproved, ExpectedResourceVersion: resolved.Approval.ResourceVersion, Issuer: "reviewer-issuer", Subject: "reviewer"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -831,7 +831,7 @@ func TestRuntimeApprovalDecisionUsesDatabaseTimeAtExpiryBoundary(t *testing.T) {
 			if _, err := testPool.Exec(ctx, `WITH boundary AS (SELECT clock_timestamp() + $1::interval AS expires_at) UPDATE runtime_approvals SET expires_at = boundary.expires_at, data = jsonb_set(data, '{spec,expiresAt}', to_jsonb(boundary.expires_at)) FROM boundary WHERE workspace = 'team-a' AND invocation_id = $2`, test.interval, invocationID); err != nil {
 				t.Fatal(err)
 			}
-			result, err := st.DecideRuntimeApproval(ctx, "team-a", invocationID, store.RuntimeApprovalDecision{
+			result, _, err := st.DecideRuntimeApproval(ctx, "team-a", invocationID, store.RuntimeApprovalDecision{
 				Decision: api.RuntimeApprovalDecisionApproved, ExpectedResourceVersion: approval.ResourceVersion,
 				Issuer: "https://issuer.example", Subject: "operator-1",
 			})
@@ -864,7 +864,7 @@ func TestRuntimeApprovalDecisionSamplesTimeAfterLockWait(t *testing.T) {
 	result := make(chan api.RuntimeApproval, 1)
 	errResult := make(chan error, 1)
 	go func() {
-		decided, decideErr := st.DecideRuntimeApproval(ctx, "team-a", invocationID, store.RuntimeApprovalDecision{Decision: api.RuntimeApprovalDecisionApproved, ExpectedResourceVersion: approval.ResourceVersion, Issuer: "https://issuer.example", Subject: "operator-1"})
+		decided, _, decideErr := st.DecideRuntimeApproval(ctx, "team-a", invocationID, store.RuntimeApprovalDecision{Decision: api.RuntimeApprovalDecisionApproved, ExpectedResourceVersion: approval.ResourceVersion, Issuer: "https://issuer.example", Subject: "operator-1"})
 		result <- decided
 		errResult <- decideErr
 	}()
@@ -960,6 +960,7 @@ func TestRuntimeApprovalDecisionCASAndExpiryAreFirstWriterWins(t *testing.T) {
 
 	decisions := []string{api.RuntimeApprovalDecisionApproved, api.RuntimeApprovalDecisionRejected}
 	results := make(chan api.RuntimeApproval, len(decisions))
+	appliedSeen := make(chan bool, len(decisions))
 	errorsSeen := make(chan error, len(decisions))
 	start := make(chan struct{})
 	var wg sync.WaitGroup
@@ -969,7 +970,7 @@ func TestRuntimeApprovalDecisionCASAndExpiryAreFirstWriterWins(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			result, err := st.DecideRuntimeApproval(ctx, "team-a", "decision-race", store.RuntimeApprovalDecision{
+			result, applied, err := st.DecideRuntimeApproval(ctx, "team-a", "decision-race", store.RuntimeApprovalDecision{
 				Decision: value, ExpectedResourceVersion: approval.ResourceVersion,
 				Issuer: "https://issuer.example", Subject: "operator-1",
 			})
@@ -977,15 +978,26 @@ func TestRuntimeApprovalDecisionCASAndExpiryAreFirstWriterWins(t *testing.T) {
 				errorsSeen <- err
 				return
 			}
+			appliedSeen <- applied
 			results <- result
 		}()
 	}
 	close(start)
 	wg.Wait()
 	close(results)
+	close(appliedSeen)
 	close(errorsSeen)
 	for err := range errorsSeen {
 		t.Fatalf("concurrent decision returned error: %v", err)
+	}
+	applications := 0
+	for applied := range appliedSeen {
+		if applied {
+			applications++
+		}
+	}
+	if applications != 1 {
+		t.Fatalf("%d concurrent decisions were told they applied the decision, want exactly one", applications)
 	}
 	var winner string
 	for result := range results {
@@ -1022,12 +1034,12 @@ func TestRuntimeApprovalDecisionCASAndExpiryAreFirstWriterWins(t *testing.T) {
 	if _, err := testPool.Exec(ctx, `UPDATE runtime_approvals SET expires_at = transaction_timestamp(), data = jsonb_set(data, '{spec,expiresAt}', to_jsonb(transaction_timestamp())) WHERE workspace = 'team-a' AND invocation_id = 'expired-decision'`); err != nil {
 		t.Fatal(err)
 	}
-	expiredResult, err := st.DecideRuntimeApproval(ctx, "team-a", "expired-decision", store.RuntimeApprovalDecision{
+	expiredResult, applied, err := st.DecideRuntimeApproval(ctx, "team-a", "expired-decision", store.RuntimeApprovalDecision{
 		Decision: api.RuntimeApprovalDecisionApproved, ExpectedResourceVersion: expired.ResourceVersion,
 		Issuer: "https://issuer.example", Subject: "operator-1",
 	})
-	if err != nil || expiredResult.Status.DecisionState != api.RuntimeApprovalDecisionExpired {
-		t.Fatalf("decision at expiry = %q, err %v", expiredResult.Status.DecisionState, err)
+	if err != nil || !applied || expiredResult.Status.DecisionState != api.RuntimeApprovalDecisionExpired {
+		t.Fatalf("decision at expiry = %q (applied %v), err %v", expiredResult.Status.DecisionState, applied, err)
 	}
 	if expiredResult.Status.DecidedByIssuer != "https://issuer.example" || expiredResult.Status.DecidedBySubject != "operator-1" {
 		t.Fatalf("expired decision actor = %q/%q", expiredResult.Status.DecidedByIssuer, expiredResult.Status.DecidedBySubject)
@@ -1045,7 +1057,7 @@ func TestRuntimeApprovalDecisionActorBounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = st.DecideRuntimeApproval(context.Background(), "team-a", "actor-bounds", store.RuntimeApprovalDecision{Decision: api.RuntimeApprovalDecisionApproved, ExpectedResourceVersion: approval.ResourceVersion, Issuer: "https://issuer.example", Subject: string(make([]byte, 513))})
+	_, _, err = st.DecideRuntimeApproval(context.Background(), "team-a", "actor-bounds", store.RuntimeApprovalDecision{Decision: api.RuntimeApprovalDecisionApproved, ExpectedResourceVersion: approval.ResourceVersion, Issuer: "https://issuer.example", Subject: string(make([]byte, 513))})
 	if err == nil {
 		t.Fatal("oversized decision actor was accepted")
 	}
@@ -1208,7 +1220,7 @@ func TestRuntimeApprovalDecideAndExpireRaceConvergesOnExpired(t *testing.T) {
 	errorsSeen := make(chan error, 2)
 	go func() {
 		<-start
-		result, err := st.DecideRuntimeApproval(ctx, "team-a", "decide-expire-race", store.RuntimeApprovalDecision{Decision: api.RuntimeApprovalDecisionApproved, ExpectedResourceVersion: approval.ResourceVersion, Issuer: "https://issuer.example", Subject: "operator-1"})
+		result, _, err := st.DecideRuntimeApproval(ctx, "team-a", "decide-expire-race", store.RuntimeApprovalDecision{Decision: api.RuntimeApprovalDecisionApproved, ExpectedResourceVersion: approval.ResourceVersion, Issuer: "https://issuer.example", Subject: "operator-1"})
 		results <- result
 		errorsSeen <- err
 	}()

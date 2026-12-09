@@ -145,10 +145,15 @@ type RuntimeApprovalDecision struct {
 
 // RuntimeApprovalStore is the linearizable decision/replay foundation shared
 // by standalone and Kubernetes modes.
+//
+// DecideRuntimeApproval reports whether this call applied the decision. An approval that was not
+// pending, or whose decision could not be applied (a self-decision is an error), is returned as it
+// is with applied false and no error, so a caller can tell a decision it made from one it found,
+// and refuse a second person's decision that would otherwise look like a success (ADR-0035).
 type RuntimeApprovalStore interface {
 	CreateOrGetRuntimeApproval(context.Context, v1alpha1.RuntimeApproval, json.RawMessage, time.Duration) (created bool, approval v1alpha1.RuntimeApproval, err error)
 	GetRuntimeApprovalByInvocation(context.Context, string, string) (v1alpha1.RuntimeApproval, error)
-	DecideRuntimeApproval(context.Context, string, string, RuntimeApprovalDecision) (v1alpha1.RuntimeApproval, error)
+	DecideRuntimeApproval(context.Context, string, string, RuntimeApprovalDecision) (approval v1alpha1.RuntimeApproval, applied bool, err error)
 	ExpireRuntimeApprovalDecision(context.Context, string, string, int64) (v1alpha1.RuntimeApproval, error)
 	AcknowledgeRuntimeApprovalDecisionAudit(context.Context, string, string, int64, string) (v1alpha1.RuntimeApproval, error)
 }

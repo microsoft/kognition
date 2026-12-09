@@ -82,6 +82,52 @@ func TestRuntimeApprovalDecisionHandlerAcceptsResourceVersionsWithTrailingZeros(
 	}
 }
 
+// The store answers an approval that someone already decided without an error, and before it looks
+// at the version. The endpoint used to answer that 200, so a second person was told that their
+// decision was recorded. Now only a decision this call applied, or the same person repeating it
+// (a retry after a lost response), is a success; anyone else, with any version, gets a conflict
+// whose body does not say who decided.
+func TestRuntimeApprovalDecisionHandlerDoesNotAcceptADecisionItDidNotMake(t *testing.T) {
+	invocationID := "invocation-a"
+	name := runtimeapproval.CanonicalName("team-a", invocationID)
+	decidedBy := func(subject, state string) api.RuntimeApproval {
+		return api.RuntimeApproval{
+			ObjectMeta: api.ObjectMeta{Name: name, Namespace: "team-a", ResourceVersion: 9},
+			Spec:       api.RuntimeApprovalSpec{Workspace: "team-a", InvocationID: invocationID},
+			Status:     api.RuntimeApprovalStatus{DecisionState: state, DecidedByIssuer: KubernetesTokenReviewIssuer, DecidedBySubject: subject},
+		}
+	}
+	for _, test := range []struct {
+		name       string
+		result     api.RuntimeApproval
+		version    int64
+		wantStatus int
+	}{
+		{"a second person with the version they saw", decidedBy("dave", api.RuntimeApprovalDecisionApproved), 8, http.StatusConflict},
+		{"a second person with a stale version", decidedBy("dave", api.RuntimeApprovalDecisionApproved), 1, http.StatusConflict},
+		{"the same person changing their mind", decidedBy("alice", api.RuntimeApprovalDecisionRejected), 8, http.StatusConflict},
+		{"the same person repeating, with the version they saw", decidedBy("alice", api.RuntimeApprovalDecisionApproved), 8, http.StatusOK},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			decisions := &recordingRuntimeApprovalDecisionStore{result: test.result, notApplied: true}
+			handler := NewRuntimeApprovalDecisionHandler(
+				&recordingTokenReviewer{response: authenticatedTokenReview()},
+				&recordingSubjectAccessReviewer{response: &authorizationv1.SubjectAccessReview{Status: authorizationv1.SubjectAccessReviewStatus{Allowed: true}}},
+				decisions,
+			)
+			response := serveRuntimeApprovalDecision(t, handler, "token-a", map[string]any{
+				"namespace": "team-a", "name": name, "invocationID": invocationID, "decision": "approve", "expectedResourceVersion": test.version,
+			})
+			if response.Code != test.wantStatus {
+				t.Fatalf("status = %d, want %d: %s", response.Code, test.wantStatus, response.Body.String())
+			}
+			if test.wantStatus == http.StatusConflict && bytes.Contains(response.Body.Bytes(), []byte("dave")) {
+				t.Fatalf("a conflict must not say who decided: %s", response.Body.String())
+			}
+		})
+	}
+}
+
 func TestRuntimeApprovalDecisionHandlerFailsClosedBeforeMutation(t *testing.T) {
 	invocationID := "invocation-a"
 	name := runtimeapproval.CanonicalName("team-a", invocationID)
@@ -216,18 +262,19 @@ func (r *recordingSubjectAccessReviewer) Create(_ context.Context, review *autho
 type recordingRuntimeApprovalDecisionStore struct {
 	result       api.RuntimeApproval
 	err          error
+	notApplied   bool // the store finds the approval already decided
 	calls        int
 	workspace    string
 	invocationID string
 	decision     store.RuntimeApprovalDecision
 }
 
-func (s *recordingRuntimeApprovalDecisionStore) DecideRuntimeApproval(_ context.Context, workspace, invocationID string, decision store.RuntimeApprovalDecision) (api.RuntimeApproval, error) {
+func (s *recordingRuntimeApprovalDecisionStore) DecideRuntimeApproval(_ context.Context, workspace, invocationID string, decision store.RuntimeApprovalDecision) (api.RuntimeApproval, bool, error) {
 	s.calls++
 	s.workspace = workspace
 	s.invocationID = invocationID
 	s.decision = decision
-	return s.result, s.err
+	return s.result, s.err == nil && !s.notApplied, s.err
 }
 
 func equalStrings(left, right []string) bool {
