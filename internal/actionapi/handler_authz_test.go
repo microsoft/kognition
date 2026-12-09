@@ -262,18 +262,20 @@ func TestHandlerRefusesUnservedVerbsAfterAuthorizing(t *testing.T) {
 	denied := newServerFixtureWith(t, nil, denying())
 	allowed := newServerFixtureWith(t, nil, allowing())
 
-	for _, tc := range []struct{ method, path string }{
-		{http.MethodGet, invocationsPath},                 // list
-		{http.MethodGet, invocationsPath + "?watch=true"}, // watch
-		{http.MethodDelete, invocationsPath + "/run-1"},   // delete
-		{http.MethodPut, invocationsPath + "/run-1"},      // update
-		{http.MethodPatch, invocationsPath + "/run-1"},    // patch
-		{http.MethodDelete, invocationsPath},              // deletecollection
-		{http.MethodGet, groupVersionPath + "/namespaces/team-a/runtimeapprovaldecisions/x"},
-		{http.MethodPost, invocationsPath + "/run-1"},
-		{http.MethodHead, invocationsPath + "/run-1"}, // the library parses HEAD as a get; the API serves GET
-		{http.MethodOptions, invocationsPath + "/run-1"},
-		{http.MethodGet, invocationsPath + "/"}, // a trailing slash is still a list
+	// allow is what a client may try at that URL: a collection takes a POST to create, a named
+	// object takes a GET to read, and the command resources are never read.
+	for _, tc := range []struct{ method, path, allow string }{
+		{http.MethodGet, invocationsPath, "POST"},                 // list
+		{http.MethodGet, invocationsPath + "?watch=true", "POST"}, // watch
+		{http.MethodDelete, invocationsPath + "/run-1", "GET"},    // delete
+		{http.MethodPut, invocationsPath + "/run-1", "GET"},       // update
+		{http.MethodPatch, invocationsPath + "/run-1", "GET"},     // patch
+		{http.MethodDelete, invocationsPath, "POST"},              // deletecollection
+		{http.MethodGet, groupVersionPath + "/namespaces/team-a/runtimeapprovaldecisions/x", ""},
+		{http.MethodPost, invocationsPath + "/run-1", "GET"},
+		{http.MethodHead, invocationsPath + "/run-1", "GET"}, // the library parses HEAD as a get; the API serves GET
+		{http.MethodOptions, invocationsPath + "/run-1", "GET"},
+		{http.MethodGet, invocationsPath + "/", "POST"}, // a trailing slash is still a list
 	} {
 		if response, raw := denied.do(t, tc.method, tc.path, true, "{}"); response.StatusCode != http.StatusForbidden {
 			t.Errorf("without rights, %s %s = %d, want 403: %s", tc.method, tc.path, response.StatusCode, raw)
@@ -282,6 +284,9 @@ func TestHandlerRefusesUnservedVerbsAfterAuthorizing(t *testing.T) {
 		if response.StatusCode != http.StatusMethodNotAllowed {
 			t.Errorf("with rights, %s %s = %d, want 405: %s", tc.method, tc.path, response.StatusCode, raw)
 			continue
+		}
+		if got, present := response.Header["Allow"]; !present || len(got) != 1 || got[0] != tc.allow {
+			t.Errorf("%s %s: Allow = %q, want %q (the methods served at that URL)", tc.method, tc.path, got, tc.allow)
 		}
 		if tc.method != http.MethodHead { // a response to HEAD has no body
 			decodeStatus(t, raw)

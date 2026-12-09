@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"sort"
 	"strings"
 
 	"go.uber.org/zap"
@@ -144,7 +143,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !serves(action, info, r.Method) {
-		w.Header().Set("Allow", allowedMethods(action))
+		w.Header().Set("Allow", allowedMethods(action, info))
 		writeStatus(w, http.StatusMethodNotAllowed, metav1.StatusReasonMethodNotAllowed, "this verb is not served for "+action.Resource)
 		return
 	}
@@ -211,18 +210,17 @@ func serves(action accesscatalog.Action, info *genericrequest.RequestInfo, metho
 	return false
 }
 
-func allowedMethods(action accesscatalog.Action) string {
-	var methods []string
-	for _, verb := range action.Verbs {
-		switch verb {
-		case "get":
-			methods = append(methods, http.MethodGet)
-		case "create":
-			methods = append(methods, http.MethodPost)
-		}
+// allowedMethods lists the methods the API serves at the URL that was asked for, which is what an
+// Allow header on a 405 says: a collection takes a POST to create, and a named object takes a GET
+// to read. A command is never read, so its named URL has none.
+func allowedMethods(action accesscatalog.Action, info *genericrequest.RequestInfo) string {
+	switch {
+	case info.Name == "" && slices.Contains(action.Verbs, "create"):
+		return http.MethodPost
+	case info.Name != "" && slices.Contains(action.Verbs, "get"):
+		return http.MethodGet
 	}
-	sort.Strings(methods)
-	return strings.Join(methods, ", ")
+	return ""
 }
 
 func (h *handler) discoveryResponse(w http.ResponseWriter, r *http.Request, body any) {

@@ -16,7 +16,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
-	authorizationv1client "k8s.io/client-go/kubernetes/typed/authorization/v1"
 	"k8s.io/client-go/rest"
 
 	"github.com/kognition-ai/kognition/internal/accesscatalog"
@@ -31,6 +30,9 @@ type sarServer struct {
 	specs  []authorizationv1.SubjectAccessReviewSpec
 	decide func(authorizationv1.SubjectAccessReviewSpec) (allowed bool, failure int)
 	hang   chan struct{} // when set, a review blocks until it is closed
+	// evaluationError, when set, is returned in status.evaluationError with an HTTP 200, as the
+	// kube-apiserver does when one of its authorizers failed while others had no opinion or allowed.
+	evaluationError string
 }
 
 func newSARServer(t *testing.T, decide func(authorizationv1.SubjectAccessReviewSpec) (bool, int)) *sarServer {
@@ -62,7 +64,7 @@ func newSARServer(t *testing.T, decide func(authorizationv1.SubjectAccessReviewS
 			http.Error(w, "the API server is unavailable", failure)
 			return
 		}
-		review.Status = authorizationv1.SubjectAccessReviewStatus{Allowed: allowed, Reason: "test"}
+		review.Status = authorizationv1.SubjectAccessReviewStatus{Allowed: allowed, Reason: "test", EvaluationError: s.evaluationError}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(review)
 	}))
@@ -76,13 +78,8 @@ func (s *sarServer) reviews() []authorizationv1.SubjectAccessReviewSpec {
 	return append([]authorizationv1.SubjectAccessReviewSpec(nil), s.specs...)
 }
 
-func (s *sarServer) client(t *testing.T) authorizationv1client.AuthorizationV1Interface {
-	t.Helper()
-	client, err := authorizationv1client.NewForConfig(&rest.Config{Host: s.URL, Timeout: 3 * time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return client
+func (s *sarServer) restConfig() *rest.Config {
+	return &rest.Config{Host: s.URL, Timeout: 3 * time.Second}
 }
 
 func allowAllReviews(authorizationv1.SubjectAccessReviewSpec) (bool, int) { return true, 0 }
@@ -90,7 +87,7 @@ func allowAllReviews(authorizationv1.SubjectAccessReviewSpec) (bool, int) { retu
 func newTestAccessAuthorizer(t *testing.T, server *sarServer, mutate func(*AccessConfig)) *AccessAuthorizer {
 	t.Helper()
 	cfg := AccessConfig{
-		Client: server.client(t), Timeout: 2 * time.Second,
+		RESTConfig: server.restConfig(), Timeout: 2 * time.Second,
 		Backoff: &wait.Backoff{Duration: time.Millisecond, Factor: 1, Steps: 2},
 	}
 	if mutate != nil {
@@ -293,23 +290,53 @@ func TestAccessAuthorizerFailsClosed(t *testing.T) {
 	})
 }
 
+// A review that came back with an evaluation error was not a real answer: an authorizer failed.
+// The delegating library drops that field, so without a guard an indeterminate review would be a
+// denial that is cached, and an allow next to an error would be an allow. The webhook endpoint
+// treats both as "could not be evaluated"; so does this.
+func TestAccessAuthorizerRefusesAReviewThatHadAnEvaluationError(t *testing.T) {
+	for name, allowed := range map[string]bool{"allowed with an error": true, "not allowed with an error": false} {
+		for _, read := range []bool{false, true} {
+			verb, kind := "create", "write"
+			if read {
+				verb, kind = "get", "cached read"
+			}
+			t.Run(name+" "+kind, func(t *testing.T) {
+				server := newSARServer(t, func(authorizationv1.SubjectAccessReviewSpec) (bool, int) { return allowed, 0 })
+				server.evaluationError = "an authorizer failed"
+				authz := newTestAccessAuthorizer(t, server, nil)
+				attrs := resourceAttributes("alice", verb, "agentinvocations", "")
+				if read {
+					attrs = resourceAttributes("alice", verb, "agentinvocations", "run-1")
+				}
+				for attempt := 1; attempt <= 2; attempt++ {
+					decision, _, err := authz.Authorize(context.Background(), attrs)
+					if err == nil || decision == authorizer.DecisionAllow {
+						t.Fatalf("attempt %d: decision = %v, err = %v: an indeterminate review must be an error and never an allow", attempt, decision, err)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestNewAccessAuthorizerRejectsBadConfig(t *testing.T) {
 	server := newSARServer(t, allowAllReviews)
 	for name, mutate := range map[string]func(*AccessConfig){
-		"no client":        func(c *AccessConfig) { c.Client = nil },
+		"no config":        func(c *AccessConfig) { c.RESTConfig = nil },
 		"a negative TTL":   func(c *AccessConfig) { c.ReadAllowTTL = -time.Second },
 		"a negative deny":  func(c *AccessConfig) { c.ReadDenyTTL = -time.Second },
 		"negative timeout": func(c *AccessConfig) { c.Timeout = -time.Second },
 	} {
 		t.Run(name, func(t *testing.T) {
-			cfg := AccessConfig{Client: server.client(t)}
+			cfg := AccessConfig{RESTConfig: server.restConfig()}
 			mutate(&cfg)
 			if _, err := NewAccessAuthorizer(cfg); err == nil {
 				t.Fatal("expected an error")
 			}
 		})
 	}
-	authz, err := NewAccessAuthorizer(AccessConfig{Client: server.client(t)})
+	authz, err := NewAccessAuthorizer(AccessConfig{RESTConfig: server.restConfig()})
 	if err != nil || authz == nil {
 		t.Fatalf("the defaults must work: %v", err)
 	}

@@ -24,7 +24,7 @@ import (
 // resources, so the group, the resource names and the verbs the server asks about are the ones the
 // roles grant. Nothing serves the action group here: RBAC does not need it to.
 func TestRealAPIServerAuthorizesTheActionResourcesAccordingToTheGeneratedRoles(t *testing.T) {
-	client := startAPIServer(t, nil)
+	client, cfg := startAPIServerWithConfig(t, nil)
 	ctx := context.Background()
 
 	for _, namespace := range []string{"team-a", "team-b"} {
@@ -57,10 +57,39 @@ func TestRealAPIServerAuthorizesTheActionResourcesAccordingToTheGeneratedRoles(t
 	bind("team-a", "kognition-operator", rbacv1.Subject{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "olga"})
 	bind("team-a", "kognition-invoker", rbacv1.Subject{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "robot"})
 
-	authz, err := NewAccessAuthorizer(AccessConfig{Client: client.AuthorizationV1(), Timeout: 20 * time.Second})
+	authz, err := NewAccessAuthorizer(AccessConfig{RESTConfig: cfg, Timeout: 20 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A created binding is seen by the API server's authorizer a moment later, so an expected allow
+	// would fail intermittently. Wait, with reviews that are never cached, until every binding made
+	// above has taken effect; then the denials below are real and not a binding not yet seen.
+	waitAllowed := func(who, group, resource string) {
+		t.Helper()
+		groups := []string{"system:authenticated"}
+		if who == "carol" {
+			groups = append(groups, "approvers")
+		}
+		attrs := authorizer.AttributesRecord{
+			User: &user.DefaultInfo{Name: who, Groups: groups}, Verb: "create", Namespace: "team-a",
+			APIGroup: group, APIVersion: "v1", Resource: resource, ResourceRequest: true,
+		}
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			decision, _, err := authz.Authorize(ctx, attrs)
+			if err == nil && decision == authorizer.DecisionAllow {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s was never allowed to create %s: decision = %v, err = %v", who, resource, decision, err)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	waitAllowed("alice", accesscatalog.ActionAPIGroup, "agentinvocations")
+	waitAllowed("carol", accesscatalog.ActionAPIGroup, "runtimeapprovaldecisions")
+	waitAllowed("olga", accesscatalog.ActionAPIGroup, "runtimeapprovalreconciliations")
+	waitAllowed("robot", accesscatalog.APIGroup, "agentinstances")
 	ask := func(who user.Info, namespace, verb, resource, name string) bool {
 		t.Helper()
 		decision, _, err := authz.Authorize(ctx, authorizer.AttributesRecord{

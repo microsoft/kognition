@@ -53,7 +53,7 @@ func run(logger *zap.Logger) error {
 	if err != nil {
 		return err
 	}
-	authz, err := actionapi.NewAccessAuthorizer(actionapi.AccessConfig{Client: client.AuthorizationV1(), ReadAllowTTL: cfg.readAllowTTL, ReadDenyTTL: cfg.readDenyTTL})
+	authz, err := actionapi.NewAccessAuthorizer(actionapi.AccessConfig{RESTConfig: restConfig, ReadAllowTTL: cfg.readAllowTTL, ReadDenyTTL: cfg.readDenyTTL})
 	if err != nil {
 		return err
 	}
