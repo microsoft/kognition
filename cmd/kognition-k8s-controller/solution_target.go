@@ -60,6 +60,24 @@ func actionServerUsernameFromEnv() string {
 	return fmt.Sprintf("system:serviceaccount:%s:%s", namespace, account)
 }
 
+// actionServerTokenAudienceFromEnv is the audience of the projected token the aggregated action
+// server presents to the delegated approval endpoints. It is the server's own, never the API
+// server's default, so a token minted for the account's default audience is refused. Unset or
+// malformed, it is empty, and the delegated endpoints are not registered.
+func actionServerTokenAudienceFromEnv() string {
+	audience := os.Getenv("KOGNITION_ACTION_SERVER_TOKEN_AUDIENCE")
+	if audience == "" || audience != strings.TrimSpace(audience) || strings.ContainsAny(audience, " \t\r\n") || strings.Contains(audience, "://") {
+		return ""
+	}
+	return audience
+}
+
+// delegatedApprovalsFromEnv is the action server's account and token audience. The webhook
+// registers the delegated endpoints only when both are set (and well formed).
+func delegatedApprovalsFromEnv() webhook.DelegatedApprovalConfig {
+	return webhook.DelegatedApprovalConfig{Username: actionServerUsernameFromEnv(), Audience: actionServerTokenAudienceFromEnv()}
+}
+
 // solutionTargetExemptUsernamesFromEnv names the operator-bound service accounts
 // (for example the intent gateway) that may create Solution targets without
 // holding the run permissions themselves. Only unqualified names in the

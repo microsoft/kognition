@@ -236,13 +236,17 @@ func serveRuntimeApprovalDecision(t *testing.T, handler http.Handler, token stri
 }
 
 type recordingTokenReviewer struct {
-	response *authenticationv1.TokenReview
-	err      error
-	token    string
+	response  *authenticationv1.TokenReview
+	err       error
+	token     string
+	audiences []string
+	calls     int
 }
 
 func (r *recordingTokenReviewer) Create(_ context.Context, review *authenticationv1.TokenReview, _ metav1.CreateOptions) (*authenticationv1.TokenReview, error) {
+	r.calls++
 	r.token = review.Spec.Token
+	r.audiences = append([]string(nil), review.Spec.Audiences...)
 	return r.response, r.err
 }
 

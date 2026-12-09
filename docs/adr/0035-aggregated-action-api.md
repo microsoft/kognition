@@ -404,6 +404,41 @@ for a server that stores nothing.
    Both endpoints call one decision function. The existing bearer-token endpoint is
    unchanged.
 
+   **Implemented (T-0462 slice 6b).** `POST /runtimeapprovals/delegated/decision` and
+   `POST /runtimeapprovals/delegated/reconcile` on the resource webhook
+   (`internal/k8s/webhook/delegated_approval.go`). They exist only when the webhook is given
+   both `KOGNITION_ACTION_SERVER_SERVICE_ACCOUNT` (in the control namespace) and
+   `KOGNITION_ACTION_SERVER_TOKEN_AUDIENCE`; with either missing or malformed they are not
+   registered. The body is the bearer endpoint's plus `identity` (`username`, `uid`, `groups`,
+   `extra`); it is decoded strictly with a 64 KiB limit, and a `dryRun` query parameter is
+   refused with `400`. The identity is bounded (at most 256 groups and 64 extra keys) and must
+   be a person's: a username that starts with `system:` (service accounts, kube components,
+   the platform's own accounts), the `system:masters` and `system:unauthenticated` groups, and
+   any name with a character that is not printable (control, zero-width, bidirectional
+   formatting, non-ASCII spaces) are refused, so a compromised server cannot attest a
+   cluster-admin, and cannot attest a look-alike of the requester that the independence rule's
+   exact comparison would not match. A cluster-admin or a service account decides through the
+   bearer-token endpoint. The audience must not be a URL, because the API server's default
+   audience is one and the pod's automatically mounted token would pass. A malformed request
+   is refused before the credential is looked at. The
+   caller is authenticated by `TokenReview` asked for the configured audience, and accepted
+   only if the audience is reported back, the username is exactly the configured account, and
+   the token is bound to a pod (`authentication.kubernetes.io/pod-name` and `pod-uid`), which a
+   token minted without a bound object, or bound to a Secret, is not. All of that is shown
+   against a real kube-apiserver in an envtest test. The decision and the reconciliation then
+   run through `actionrules.ApprovalDecider` and the new `actionrules.ApprovalReconciler`, with
+   the attested person as the caller and the action server's account added to the forbidden
+   subjects of all four endpoints (as soon as the account is named, even if the delegated
+   endpoints cannot be enabled), so the server's own token cannot decide through the
+   bearer-token path either. The reconciliation handler of the bearer-token endpoint moved onto
+   the same function, with unchanged messages. A test runs the independence rule through both
+   channels. **Not yet done:** the `channel` evidence field and the audit work (decision 8) are
+   slice 6c; until then a delegated decision is recorded exactly like a direct one, and the
+   endpoint is unreachable because nothing sets its two variables. **Do not set the two
+   variables on a real deployment before 6c lands:** a decision relayed by the action server
+   would be indistinguishable from a direct one, which weakens non-repudiation against a
+   compromised server.
+
    **An approval raised by an agent has no initiator to compare with** (`IsSelfDecision`
    records none for approvals raised by an agent runtime), so a person who holds both
    `kognition-chat` and `kognition-approver` can invoke an Agent and approve the action it
@@ -922,6 +957,7 @@ compromised action server.
 | OD-7n | Idempotency and existence disclosure. | **Confirmed 2026-12-04:** an owner-scoped `clientToken` makes create idempotent, and a non-owner's read is `404` (decision 12). | T-0462 |
 | OD-7o | Can a person approve an action raised by their own invocation? | **Decided 2026-12-04:** yes by default, as in agent frameworks and GitHub; an opt-in `requireIndependentApprover` policy flag makes the webhook refuse the invocation's owner (GitHub's "Prevent self-review", Azure Pipelines' setting); every decision records `selfApproved` (decision 5). | T-0462 |
 | OD-7p | The protected prefix and the rule's details, which the 2026-12-04 text left open ("the protected prefix (below)") or did not state. | **Proposed 2026-12-09, implemented in T-0462 slice 5 (#112), awaiting the owners' confirmation:** the prefix is `actions.kognition.dev/` with four keys (`owner`, `owner-uid`, `conversation-id`, `client-token`); the server's account is also refused an owner reference, any update, and a `conversation_id` that is not empty or derived; the `AgentJob` hook refuses the prefix and the controller leaves it out of the job-to-instance copy; the standalone API server refuses the prefix from everyone (`ReservedAnnotationGuard`), since it has no action server (decision 5). Cheap to change before the chart and the server's create path ship. | T-0462 |
+| OD-7q | What may the action server attest to the webhook, and when may the endpoint be enabled? | **Proposed 2026-12-09, implemented in T-0462 slice 6b, awaiting the owners' confirmation (the security review of 6b and 6c may settle it):** the attested identity must be a person's, not a `system:` username, not in `system:masters` or `system:unauthenticated`, with only printable characters; the audience of the server's token must not be a URL; the account is a forbidden subject on every approval endpoint as soon as it is named; and the two variables that enable the endpoint are not set on a real deployment before 6c (channel evidence and audit). A cluster-admin or a service account decides through the bearer-token endpoint. | T-0462 |
 
 ## Owner decisions and review history
 

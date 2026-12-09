@@ -53,6 +53,7 @@ type Handler struct {
 	auditLog                     *observability.CognitiveAuditLog
 	runtimeApprovalDecisionStore runtimeApprovalOperationStore
 	runtimeApprovalForbidden     []string
+	delegatedApprovals           DelegatedApprovalConfig
 	workflowBindingNamespace     string
 	workflowBindingAdminGroups   []string
 	workflowBindingExecutors     []string
@@ -108,6 +109,12 @@ func WithRuntimeApprovalDecisionStore(decisionStore runtimeApprovalOperationStor
 		handler.runtimeApprovalDecisionStore = decisionStore
 		handler.runtimeApprovalForbidden = append([]string(nil), forbiddenSubjects...)
 	}
+}
+
+// WithDelegatedApprovals enables the delegated decision and reconciliation endpoints for the
+// aggregated action server. They are registered only when the configuration is complete.
+func WithDelegatedApprovals(config DelegatedApprovalConfig) Option {
+	return func(handler *Handler) { handler.delegatedApprovals = config }
 }
 
 func WithWorkflowBindingReader(reader client.Reader) Option {
@@ -451,21 +458,35 @@ func SetupWithManager(mgr ctrl.Manager, chain *intadmission.Chain, logger *zap.L
 		if err != nil {
 			return fmt.Errorf("create Kubernetes authorization client: %w", err)
 		}
-		srv.Register(RuntimeApprovalDecisionPath, NewRuntimeApprovalDecisionHandler(
-			clientset.AuthenticationV1().TokenReviews(),
-			clientset.AuthorizationV1().SubjectAccessReviews(),
-			configured.runtimeApprovalDecisionStore,
-			configured.runtimeApprovalForbidden...,
-		))
-		srv.Register(RuntimeApprovalReconciliationPath, NewRuntimeApprovalReconciliationHandler(
-			clientset.AuthenticationV1().TokenReviews(),
-			clientset.AuthorizationV1().SubjectAccessReviews(),
-			configured.runtimeApprovalDecisionStore,
-			configured.runtimeApprovalForbidden...,
-		))
+		registerRuntimeApprovalEndpoints(srv, clientset.AuthenticationV1().TokenReviews(), clientset.AuthorizationV1().SubjectAccessReviews(), configured)
 	}
 
 	return nil
+}
+
+type handlerRegistrar interface {
+	Register(path string, handler http.Handler)
+}
+
+// registerRuntimeApprovalEndpoints registers the bearer-token decision and reconciliation
+// endpoints and, only when the action server is configured, the delegated ones. The action
+// server's account is a forbidden subject on every one of them: it can never be the decider.
+func registerRuntimeApprovalEndpoints(srv handlerRegistrar, tokenReviews tokenReviewer, accessReviews subjectAccessReviewer, configured *Handler) {
+	forbidden := configured.runtimeApprovalForbidden
+	delegated := configured.delegatedApprovals.Valid()
+	// Naming the action server's account is enough to refuse it as a decider here, whether or not the
+	// delegated endpoints can be enabled: a half-configured deployment must not lose that.
+	if configured.delegatedApprovals.Username != "" {
+		forbidden = append(append([]string(nil), forbidden...), configured.delegatedApprovals.Username)
+	}
+	srv.Register(RuntimeApprovalDecisionPath, NewRuntimeApprovalDecisionHandler(tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, forbidden...))
+	srv.Register(RuntimeApprovalReconciliationPath, NewRuntimeApprovalReconciliationHandler(tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, forbidden...))
+	if delegated {
+		srv.Register(DelegatedRuntimeApprovalDecisionPath, NewDelegatedRuntimeApprovalDecisionHandler(
+			configured.delegatedApprovals, tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, configured.runtimeApprovalForbidden...))
+		srv.Register(DelegatedRuntimeApprovalReconciliationPath, NewDelegatedRuntimeApprovalReconciliationHandler(
+			configured.delegatedApprovals, tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, configured.runtimeApprovalForbidden...))
+	}
 }
 
 func recordResourceAudit(ctx context.Context, auditLog *observability.CognitiveAuditLog, req admission.Request, kind string, operation intadmission.Operation) error {

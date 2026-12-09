@@ -32,6 +32,21 @@ func TestControllerUsernamesFromEnv(t *testing.T) {
 	}
 }
 
+func TestActionServerTokenAudienceFromEnv(t *testing.T) {
+	for name, test := range map[string]struct{ value, want string }{
+		"the audience":              {"kognition-action-server.kognition-system", "kognition-action-server.kognition-system"},
+		"unset":                     {"", ""},
+		"padding is not accepted":   {" kognition-action-server", ""},
+		"a space inside is refused": {"a b", ""},
+		"a URL is refused (the API server's default is one)": {"https://kubernetes.default.svc.cluster.local", ""},
+	} {
+		t.Setenv("KOGNITION_ACTION_SERVER_TOKEN_AUDIENCE", test.value)
+		if got := actionServerTokenAudienceFromEnv(); got != test.want {
+			t.Errorf("%s: audience = %q, want %q", name, got, test.want)
+		}
+	}
+}
+
 func TestActionServerUsernameFromEnv(t *testing.T) {
 	tests := []struct {
 		name, namespace, account, want string
