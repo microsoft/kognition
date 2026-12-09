@@ -338,8 +338,28 @@ for a server that stores nothing.
      `sessionContext` keys only for an Agent that has an identity, so a free map would
      let a caller inject them otherwise);
    - the annotations under the protected prefix (below) are the only ones it adds.
-   No other account may set or change any annotation under that prefix, which is distinct
-   from the existing `kognition.dev/owner-agent*` routing annotations. The server records
+   The rule is in `internal/admission/agentinstance_action_server.go`, and it also refuses
+   an owner reference (the controller counts the instances an Agent owns as its replicas
+   and drains the stale ones), any change to an instance after creation (the server
+   creates and never updates), and a `conversation_id` that is not empty or in the
+   derived form of decision 4. It is judged before the exemption list, so the account
+   listed there by mistake would still be held to it. The account is named by the
+   resource webhook's `KOGNITION_ACTION_SERVER_SERVICE_ACCOUNT` (in the control
+   namespace, set by the chart); where
+   it is unset, no account may set an owner.
+   No other account may set or change any annotation under that prefix, which is
+   `actions.kognition.dev/` (`owner`, `owner-uid`, `conversation-id` and `client-token`;
+   the server may set no other), distinct from the existing `kognition.dev/owner-agent*`
+   routing annotations. The same hook refuses, from every other account, a
+   `conversation_id` that is new or changed and carries the reserved `own1:` prefix; an
+   update that leaves it as it was is not refused. The same prefix is refused on an
+   `AgentJob` from every account but the controller, because the controller copies a job's
+   annotations onto the instance it creates (as an exempt account, so the instance rule
+   never sees them), and the controller leaves the prefix out of that copy as well. The
+   standalone API server has no action server and stamps nothing under the prefix, so it
+   registers a guard (`ReservedAnnotationGuard`) that refuses it, and a derived
+   conversation id, on an instance or a job from everyone. The controller keeps its existing
+   exemption, which skips every rule by design. The server records
    the echoed `conversationID` and `clientToken`, and the caller's UID when the
    aggregator supplied one, under the same prefix. Ownership compares the username and,
    when a UID was recorded, the UID too, so a deleted and recreated service account that
@@ -899,6 +919,7 @@ compromised action server.
 | OD-7m | Are conversation ids scoped to the owner? | **Confirmed 2026-12-04:** yes, derived from owner and id, for invocations made through the action API (decision 4). | T-0462 |
 | OD-7n | Idempotency and existence disclosure. | **Confirmed 2026-12-04:** an owner-scoped `clientToken` makes create idempotent, and a non-owner's read is `404` (decision 12). | T-0462 |
 | OD-7o | Can a person approve an action raised by their own invocation? | **Decided 2026-12-04:** yes by default, as in agent frameworks and GitHub; an opt-in `requireIndependentApprover` policy flag makes the webhook refuse the invocation's owner (GitHub's "Prevent self-review", Azure Pipelines' setting); every decision records `selfApproved` (decision 5). | T-0462 |
+| OD-7p | The protected prefix and the rule's details, which the 2026-12-04 text left open ("the protected prefix (below)") or did not state. | **Proposed 2026-12-09, implemented in T-0462 slice 5 (#112), awaiting the owners' confirmation:** the prefix is `actions.kognition.dev/` with four keys (`owner`, `owner-uid`, `conversation-id`, `client-token`); the server's account is also refused an owner reference, any update, and a `conversation_id` that is not empty or derived; the `AgentJob` hook refuses the prefix and the controller leaves it out of the job-to-instance copy; the standalone API server refuses the prefix from everyone (`ReservedAnnotationGuard`), since it has no action server (decision 5). Cheap to change before the chart and the server's create path ship. | T-0462 |
 
 ## Owner decisions and review history
 

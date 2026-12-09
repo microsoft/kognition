@@ -287,7 +287,7 @@ func (r *AgentJobReconciler) createInstance(ctx context.Context, job *v1alpha1.A
 			Namespace:         job.ObjectMeta.Namespace,
 			UID:               uuid.New().String(),
 			CreationTimestamp: time.Now().UTC(),
-			Annotations:       cloneStringMap(job.ObjectMeta.Annotations),
+			Annotations:       withoutActionServerAnnotations(job.ObjectMeta.Annotations),
 			OwnerReferences: []v1alpha1.OwnerReference{{
 				APIVersion: v1alpha1.APIVersion,
 				Kind:       "AgentJob",

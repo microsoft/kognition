@@ -294,10 +294,13 @@ try {
     Uninstall-Release
     Invoke-Phase 'uninstall-removed' 'removed'
 }
-catch { $failure = $_ }
+catch { $failure = $_; Write-Host "== FAILED: $($_.Exception.Message)" }
 finally {
     $server = $null
     try { $server = (& kubectl version -o json 2>$null) -join "`n" | ConvertFrom-Json } catch { $server = $null }
+    # Without a reachable cluster kubectl prints only the client version, and a failure that happens
+    # before the cluster exists must not be replaced by an error about a missing property.
+    $kubernetesVersion = if ($server -and $server.PSObject.Properties['serverVersion']) { $server.serverVersion.gitVersion } else { 'unknown' }
     if ($failure -and $FullChart) {
         # Keep what is needed to diagnose a failed install or webhook.
         try { (& kubectl get pods --all-namespaces -o wide 2>&1) | Set-Content -LiteralPath (Join-Path $EvidenceDirectory 'pods-at-failure.txt') } catch { Write-Host "could not record pods: $_" }
@@ -310,7 +313,7 @@ finally {
         mode            = if ($FullChart) { 'full chart with the deployed admission webhook' } else { 'rendered human roles only' }
         controllerImage = if ($FullChart) { "$ControllerImage ($imageId)" } else { $null }
         nodeImage       = $NodeImage
-        kubernetes      = if ($server) { $server.serverVersion.gitVersion } else { 'unknown' }
+        kubernetes      = $kubernetesVersion
         credentialTypes = @('client certificate (CSR API)', 'ServiceAccount token (TokenRequest)')
         phases          = $results
         succeeded       = ($null -eq $failure)

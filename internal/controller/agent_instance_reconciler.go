@@ -16,6 +16,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/kognition-ai/kognition/api/v1alpha1"
+	"github.com/kognition-ai/kognition/internal/actionrules"
 	"github.com/kognition-ai/kognition/internal/lifecycle"
 	"github.com/kognition-ai/kognition/internal/modelgateway"
 	"github.com/kognition-ai/kognition/internal/observability"
@@ -587,6 +588,22 @@ func cloneStringMap(in map[string]string) map[string]string {
 	out := make(map[string]string, len(in))
 	for key, value := range in {
 		out[key] = value
+	}
+	return out
+}
+
+// withoutActionServerAnnotations copies annotations for an object the controller creates from
+// another one's, leaving out the prefix only the action server may set. Admission does not see
+// what the controller writes, so what it carries over must not include the owner of an invocation.
+func withoutActionServerAnnotations(in map[string]string) map[string]string {
+	out := cloneStringMap(in)
+	for key := range out {
+		if actionrules.IsReservedAnnotation(key) {
+			delete(out, key)
+		}
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }

@@ -14,6 +14,7 @@ import (
 	"go.uber.org/zap/zaptest"
 
 	"github.com/kognition-ai/kognition/api/v1alpha1"
+	"github.com/kognition-ai/kognition/internal/actionrules"
 	"github.com/kognition-ai/kognition/internal/observability"
 	"github.com/kognition-ai/kognition/internal/store"
 )
@@ -390,6 +391,39 @@ func TestAgentJobReconciler_CreatesInstance(t *testing.T) {
 	gotJob := getJob(t, s, "default", "job-create")
 	if gotJob.Status.Phase != v1alpha1.PhasePending {
 		t.Fatalf("expected job phase Pending, got %s", gotJob.Status.Phase)
+	}
+}
+
+// Only the action server may say whose an instance is, and admission does not see what the
+// controller (an exempt account) writes. So what the controller copies from a job never includes
+// the annotations under the action server's prefix, even if a job carries them.
+func TestAgentJobReconciler_DoesNotCopyTheActionServersAnnotationsToTheInstance(t *testing.T) {
+	s := newMemStore()
+	r := NewAgentJobReconciler(s, zaptest.NewLogger(t))
+	job := makeAgentJob("default", "job-owner")
+	job.ObjectMeta.Annotations = map[string]string{
+		actionrules.OwnerAnnotation:          "victim",
+		actionrules.ClientTokenAnnotation:    "t",
+		actionrules.AnnotationPrefix + "x":   "y",
+		observability.AnnotationWorkflowName: "wf-a",
+	}
+	storeJob(t, s, job)
+	for i := 0; i < 2; i++ {
+		if _, err := r.Reconcile(context.Background(), Request{Namespace: "default", Name: "job-owner", Kind: "AgentJob"}); err != nil {
+			t.Fatalf("reconcile %d: %v", i+1, err)
+		}
+	}
+	instances := listJobInstances(t, s, "default")
+	if len(instances) != 1 {
+		t.Fatalf("expected 1 instance, got %d", len(instances))
+	}
+	for key := range instances[0].ObjectMeta.Annotations {
+		if actionrules.IsReservedAnnotation(key) {
+			t.Errorf("the instance carries %q from the job", key)
+		}
+	}
+	if instances[0].ObjectMeta.Annotations[observability.AnnotationWorkflowName] != "wf-a" {
+		t.Errorf("the other annotations are still copied: %v", instances[0].ObjectMeta.Annotations)
 	}
 }
 
