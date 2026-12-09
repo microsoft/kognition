@@ -12,8 +12,10 @@ import (
 
 // Reasons a request is refused before it reaches an action.
 const (
-	refusedNotReady        = "not_ready"
-	refusedUnauthenticated = "unauthenticated"
+	refusedNotReady                 = "not_ready"
+	refusedUnauthenticated          = "unauthenticated"
+	refusedForbidden                = "forbidden"
+	refusedAuthorizationUnavailable = "authorization_unavailable"
 )
 
 // Metrics are the action server's own metrics. They carry no caller identity.
@@ -30,7 +32,7 @@ func NewMetrics() *Metrics {
 		Help: "Requests the action API refused before they reached an action, by reason.",
 	}, []string{"reason"})
 	registry.MustRegister(refused)
-	for _, reason := range []string{refusedNotReady, refusedUnauthenticated} {
+	for _, reason := range []string{refusedNotReady, refusedUnauthenticated, refusedForbidden, refusedAuthorizationUnavailable} {
 		refused.WithLabelValues(reason).Add(0)
 	}
 	return &Metrics{registry: registry, refused: refused}

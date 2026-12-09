@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 )
 
@@ -23,6 +24,12 @@ import (
 //	$env:KUBEBUILDER_ASSETS = (setup-envtest use 1.30.x -p path)
 //	go test -tags integration ./internal/actionapi
 func startAPIServer(t *testing.T, flags map[string]string) *kubernetes.Clientset {
+	t.Helper()
+	client, _ := startAPIServerWithConfig(t, flags)
+	return client
+}
+
+func startAPIServerWithConfig(t *testing.T, flags map[string]string) (*kubernetes.Clientset, *rest.Config) {
 	t.Helper()
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("KUBEBUILDER_ASSETS is not set; skipping the real kube-apiserver test")
@@ -41,7 +48,7 @@ func startAPIServer(t *testing.T, flags map[string]string) *kubernetes.Clientset
 	if err != nil {
 		t.Fatal(err)
 	}
-	return client
+	return client, cfg
 }
 
 func refreshOnce(t *testing.T, client *kubernetes.Clientset, settings Settings) error {

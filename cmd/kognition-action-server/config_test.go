@@ -34,6 +34,9 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if config.pollInterval != 10*time.Second || config.readyTimeout != 2*time.Minute {
 		t.Errorf("intervals = %s, %s", config.pollInterval, config.readyTimeout)
 	}
+	if config.readAllowTTL != 10*time.Second || config.readDenyTTL != 10*time.Second {
+		t.Errorf("read cache TTLs = %s, %s, want the stated ten seconds", config.readAllowTTL, config.readDenyTTL)
+	}
 	if config.settings.AcceptAnyName || len(config.settings.CommonNames) != 0 || config.settings.UIDHeader != "" {
 		t.Errorf("the defaults trust nothing beyond what the platform publishes: %+v", config.settings)
 	}
@@ -48,6 +51,8 @@ func TestLoadConfigReadsEveryChoice(t *testing.T) {
 	values["KOGNITION_ACTION_UID_HEADER"] = "X-Remote-Uid"
 	values["KOGNITION_ACTION_CONFIGMAP_POLL_INTERVAL"] = "3s"
 	values["KOGNITION_ACTION_READY_TIMEOUT"] = "45s"
+	values["KOGNITION_ACTION_READ_CACHE_ALLOW_TTL"] = "3s"
+	values["KOGNITION_ACTION_READ_CACHE_DENY_TTL"] = "1s"
 	config, err := loadConfig(env(values))
 	if err != nil {
 		t.Fatal(err)
@@ -63,6 +68,9 @@ func TestLoadConfigReadsEveryChoice(t *testing.T) {
 	}
 	if config.pollInterval != 3*time.Second || config.readyTimeout != 45*time.Second {
 		t.Errorf("intervals = %s, %s", config.pollInterval, config.readyTimeout)
+	}
+	if config.readAllowTTL != 3*time.Second || config.readDenyTTL != time.Second {
+		t.Errorf("read cache TTLs = %s, %s", config.readAllowTTL, config.readDenyTTL)
 	}
 }
 
@@ -82,6 +90,8 @@ func TestLoadConfigRefusesWhatCannotRun(t *testing.T) {
 		"a bad poll interval":    {change: map[string]string{"KOGNITION_ACTION_CONFIGMAP_POLL_INTERVAL": "soon"}, want: "KOGNITION_ACTION_CONFIGMAP_POLL_INTERVAL"},
 		"a negative interval":    {change: map[string]string{"KOGNITION_ACTION_CONFIGMAP_POLL_INTERVAL": "-1s"}, want: "KOGNITION_ACTION_CONFIGMAP_POLL_INTERVAL"},
 		"a bad ready timeout":    {change: map[string]string{"KOGNITION_ACTION_READY_TIMEOUT": "-5s"}, want: "KOGNITION_ACTION_READY_TIMEOUT"},
+		"a bad allow TTL":        {change: map[string]string{"KOGNITION_ACTION_READ_CACHE_ALLOW_TTL": "forever"}, want: "KOGNITION_ACTION_READ_CACHE_ALLOW_TTL"},
+		"a negative deny TTL":    {change: map[string]string{"KOGNITION_ACTION_READ_CACHE_DENY_TTL": "-1s"}, want: "KOGNITION_ACTION_READ_CACHE_DENY_TTL"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			values := required()

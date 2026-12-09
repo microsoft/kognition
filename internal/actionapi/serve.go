@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"k8s.io/apiserver/pkg/authorization/authorizer"
 )
 
 const (
@@ -70,8 +71,10 @@ type ServeConfig struct {
 	// without a restart.
 	Certificate func(*tls.ClientHelloInfo) (*tls.Certificate, error)
 	Guard       *Guard
-	Logger      *zap.Logger
-	Metrics     *Metrics
+	// Authorizer decides whether the authenticated caller may do what they asked. It is required.
+	Authorizer authorizer.Authorizer
+	Logger     *zap.Logger
+	Metrics    *Metrics
 	// Resources handles authenticated requests for the action resources; see ServerOptions.
 	Resources http.Handler
 	// ReadyTimeout is how long to wait for the platform's trust before refusing to start.
@@ -92,7 +95,7 @@ type ServeConfig struct {
 // The guard keeps polling until the main server has drained, so a request still in flight during
 // shutdown is judged on a current trust, and a poll cut short by the shutdown cannot refuse it.
 func Serve(ctx context.Context, cfg ServeConfig) error {
-	if cfg.ListenSecure == nil || cfg.ProbeListener == nil || cfg.Guard == nil || cfg.Certificate == nil {
+	if cfg.ListenSecure == nil || cfg.ProbeListener == nil || cfg.Guard == nil || cfg.Authorizer == nil || cfg.Certificate == nil {
 		if cfg.ProbeListener != nil {
 			_ = cfg.ProbeListener.Close() // Serve owns the probe listener from the moment it is handed over
 		}
@@ -143,7 +146,7 @@ func Serve(ctx context.Context, cfg ServeConfig) error {
 		return fmt.Errorf("listen for the action API: %w", err)
 	}
 	secure := &http.Server{
-		Handler: NewHandler(ServerOptions{Guard: cfg.Guard, Logger: logger, Metrics: cfg.Metrics, Resources: cfg.Resources}),
+		Handler: NewHandler(ServerOptions{Guard: cfg.Guard, Authorizer: cfg.Authorizer, Logger: logger, Metrics: cfg.Metrics, Resources: cfg.Resources}),
 		TLSConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
 			// The certificate is requested and not verified here: the authenticator verifies it against

@@ -243,7 +243,11 @@ for a server that stores nothing.
    on `agentinvocations`), where polling would otherwise become a review per poll, with a
    short, stated time to live for allow and for deny (the chart value, default 10
    seconds); `invoke`, `approve`, `reject` and `reconcile` are reviewed on every call
-   with no cache, so the two paths give the same answer for the actions that matter. The
+   with no cache, so the two paths give the same answer for the actions that matter. A
+   review the kube-apiserver answers with `status.evaluationError` is not an answer, with
+   or without `allowed`: it is an error (503), never an allow and never a cached denial,
+   as in the webhook endpoint. The library drops that field, so the check is on the
+   transport, before the library reads the response. The
    rules that live
    in admission today (`invoke` on the Agent, the approver bound to the caller,
    independent approval, expiry) are moved into a package that both the webhook and this

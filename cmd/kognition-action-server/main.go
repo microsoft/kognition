@@ -53,6 +53,10 @@ func run(logger *zap.Logger) error {
 	if err != nil {
 		return err
 	}
+	authz, err := actionapi.NewAccessAuthorizer(actionapi.AccessConfig{RESTConfig: restConfig, ReadAllowTTL: cfg.readAllowTTL, ReadDenyTTL: cfg.readDenyTTL})
+	if err != nil {
+		return err
+	}
 	// The serving certificate is read for every handshake, so a renewal is used without a restart.
 	certificate, err := pluginsdk.NewFileCertificateGetter(cfg.certificateFile, cfg.privateKeyFile, func(err error) {
 		logger.Warn("the serving certificate could not be reloaded; the previous one stays in use", zap.Error(err))
@@ -73,6 +77,6 @@ func run(logger *zap.Logger) error {
 	return actionapi.Serve(ctx, actionapi.ServeConfig{
 		ListenSecure:  func() (net.Listener, error) { return listenConfig.Listen(ctx, "tcp", cfg.secureAddress) },
 		ProbeListener: probe, Certificate: certificate,
-		Guard: guard, Logger: logger, Metrics: actionapi.NewMetrics(), ReadyTimeout: cfg.readyTimeout,
+		Guard: guard, Authorizer: authz, Logger: logger, Metrics: actionapi.NewMetrics(), ReadyTimeout: cfg.readyTimeout,
 	})
 }

@@ -29,6 +29,8 @@ type config struct {
 	settings        actionapi.Settings
 	pollInterval    time.Duration
 	readyTimeout    time.Duration
+	readAllowTTL    time.Duration
+	readDenyTTL     time.Duration
 }
 
 // loadConfig reads the server's configuration from the environment and refuses what cannot run.
@@ -85,6 +87,13 @@ func loadConfig(getenv func(string) string) (config, error) {
 		return config{}, err
 	}
 	if c.readyTimeout, err = duration(getenv, "KOGNITION_ACTION_READY_TIMEOUT", defaultReadyTimeout); err != nil {
+		return config{}, err
+	}
+	// Only reads of an invocation are cached, for these times; everything else is reviewed on every call.
+	if c.readAllowTTL, err = duration(getenv, "KOGNITION_ACTION_READ_CACHE_ALLOW_TTL", actionapi.DefaultReadCacheTTL); err != nil {
+		return config{}, err
+	}
+	if c.readDenyTTL, err = duration(getenv, "KOGNITION_ACTION_READ_CACHE_DENY_TTL", actionapi.DefaultReadCacheTTL); err != nil {
 		return config{}, err
 	}
 	return c, nil
