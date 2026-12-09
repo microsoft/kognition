@@ -351,8 +351,11 @@ issuer, so the independence rule still matches. The attested identity must be a 
 `system:` username, the `system:masters` and `system:unauthenticated` groups and any name with a
 non-printable character are refused, so a compromised server cannot attest a cluster-admin or a
 look-alike of the requester; a cluster-admin or a service account decides through the
-bearer-token endpoint. The token's audience must not be a URL, since the API server's default
-audience is one. The server's own account is a forbidden
+bearer-token endpoint. The token's audience is kept apart from the API server's by asking: the
+webhook also reviews the same token with no audience, which the API server judges against its
+own audiences, and refuses it if it authenticates there, because it would then be the account's
+ordinary API credential (a name check cannot do this, since the cluster's API audiences can be
+an ordinary name; a URL-shaped audience is also refused at configuration). The server's own account is a forbidden
 subject on every approval endpoint, as soon as it is named. Do not enable the delegated
 endpoints on a real deployment until the platform records the channel and writes the audit
 entries for them (the next slice): until then a relayed decision is indistinguishable from a

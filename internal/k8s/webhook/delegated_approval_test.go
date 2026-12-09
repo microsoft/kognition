@@ -102,7 +102,9 @@ type delegatedFixture struct {
 
 func newDelegatedFixture(forbidden ...string) *delegatedFixture {
 	f := &delegatedFixture{
-		tokens: &recordingTokenReviewer{response: actionServerReview()},
+		tokens: &recordingTokenReviewer{response: actionServerReview(), withoutAudience: func() (*authenticationv1.TokenReview, error) {
+			return &authenticationv1.TokenReview{}, nil // the token is not valid for the API server's own audiences
+		}},
 		access: &recordingSubjectAccessReviewer{response: &authorizationv1.SubjectAccessReview{Status: authorizationv1.SubjectAccessReviewStatus{Allowed: true}}},
 		decisions: &recordingRuntimeApprovalDecisionStore{result: api.RuntimeApproval{
 			Status: api.RuntimeApprovalStatus{DecisionState: api.RuntimeApprovalDecisionApproved},
@@ -115,6 +117,54 @@ func newDelegatedFixture(forbidden ...string) *delegatedFixture {
 }
 
 const actionServerBearer = "Bearer projected-token"
+
+// The server's audience is dedicated only if the API server does not accept the same token for its
+// own audiences, and the webhook cannot know those: they are whatever the cluster configured, and
+// can be an ordinary name. So it asks. A token that also authenticates for the API server is the
+// account's ordinary API credential, which anyone who can read the pod's mounted token holds, and
+// it is refused. The check is made only after the cheaper ones pass.
+func TestDelegatedEndpointsRefuseACredentialThatAlsoAuthenticatesToTheAPIServer(t *testing.T) {
+	apiToo := func() (*authenticationv1.TokenReview, error) {
+		review := actionServerReview()
+		review.Status.Audiences = []string{"kognition.dev/envtest-api"}
+		return review, nil
+	}
+	for name, test := range map[string]struct {
+		answer func() (*authenticationv1.TokenReview, error)
+		want   int
+	}{
+		"it also authenticates for the API server": {apiToo, http.StatusUnauthorized},
+		"the check cannot be made":                 {func() (*authenticationv1.TokenReview, error) { return nil, errors.New("down") }, http.StatusServiceUnavailable},
+		"the API server gives no answer":           {func() (*authenticationv1.TokenReview, error) { return nil, nil }, http.StatusServiceUnavailable},
+		"it does not authenticate for the API server": {func() (*authenticationv1.TokenReview, error) {
+			return &authenticationv1.TokenReview{Status: authenticationv1.TokenReviewStatus{Error: "token audiences do not match"}}, nil
+		}, http.StatusOK},
+	} {
+		f := newDelegatedFixture()
+		f.tokens.withoutAudience = test.answer
+		decision := serveDelegated(t, f.decision, DelegatedRuntimeApprovalDecisionPath, "", actionServerBearer, delegatedDecisionBody(attestedPerson("alice"), "inv-1", 7))
+		reconcile := serveDelegated(t, f.reconcil, DelegatedRuntimeApprovalReconciliationPath, "", actionServerBearer, delegatedReconcileBody(attestedPerson("olga"), "inv-1", 7))
+		if decision.Code != test.want || reconcile.Code != test.want {
+			t.Errorf("%s: decision = %d, reconciliation = %d, want %d", name, decision.Code, reconcile.Code, test.want)
+		}
+		if test.want != http.StatusOK && (f.access.calls != 0 || f.decisions.calls != 0 || f.reconcile.calls != 0) {
+			t.Errorf("%s: a refused credential reached the review (%d) or a store (%d, %d)", name, f.access.calls, f.decisions.calls, f.reconcile.calls)
+		}
+		if f.tokens.withoutAudienceCalls != 2 {
+			t.Errorf("%s: the API-audience check was made %d times for two calls", name, f.tokens.withoutAudienceCalls)
+		}
+	}
+
+	// It is not made for a caller the cheaper checks already refused.
+	f := newDelegatedFixture()
+	review := actionServerReview()
+	review.Status.User.Username = "system:serviceaccount:kognition-system:kognition-controller"
+	f.tokens.response = review
+	serveDelegated(t, f.decision, DelegatedRuntimeApprovalDecisionPath, "", actionServerBearer, delegatedDecisionBody(attestedPerson("alice"), "inv-1", 7))
+	if f.tokens.withoutAudienceCalls != 0 {
+		t.Errorf("the API-audience check was made for a caller that was already refused")
+	}
+}
 
 // The action server proves who it is with a projected token that has an audience of its own,
 // checked by TokenReview for that audience. A token for the default audience (which anyone who can
@@ -235,31 +285,35 @@ func TestDelegatedEndpointsRefuseMalformedRequestsBeforeTheCredential(t *testing
 			valid, _ := json.Marshal(body(attestedPerson("alice")))
 			return append(valid, bytes.Repeat([]byte(" "), 70<<10)...)
 		}()},
-		"no identity":              {"", func() map[string]any { b := body(nil); delete(b, "identity"); return b }()},
-		"no username":              {"", body(person(func(i map[string]any) { i["username"] = "" }))},
-		"the anonymous user":       {"", body(person(func(i map[string]any) { i["username"] = "system:anonymous" }))},
-		"the unauthenticated user": {"", body(person(func(i map[string]any) { i["username"] = "system:unauthenticated" }))},
-		"a padded username":        {"", body(person(func(i map[string]any) { i["username"] = " alice" }))},
-		"a long username":          {"", body(person(func(i map[string]any) { i["username"] = long }))},
-		"a long uid":               {"", body(person(func(i map[string]any) { i["uid"] = long }))},
-		"too many groups":          {"", body(person(func(i map[string]any) { i["groups"] = manyGroups }))},
-		"an empty group":           {"", body(person(func(i map[string]any) { i["groups"] = []string{""} }))},
-		"a long group":             {"", body(person(func(i map[string]any) { i["groups"] = []string{long} }))},
-		"too many extra keys":      {"", body(person(func(i map[string]any) { i["extra"] = manyKeys }))},
-		"too many extra values":    {"", body(person(func(i map[string]any) { i["extra"] = map[string][]string{"k": manyValues} }))},
-		"a long extra value":       {"", body(person(func(i map[string]any) { i["extra"] = map[string][]string{"k": {strings.Repeat("v", 2000)}} }))},
-		"an empty extra key":       {"", body(person(func(i map[string]any) { i["extra"] = map[string][]string{"": {"v"}} }))},
-		"a bad target":             {"", func() map[string]any { b := body(attestedPerson("alice")); b["name"] = "other"; return b }()},
-		"a system username":        {"", body(person(func(i map[string]any) { i["username"] = "system:kube-aggregator" }))},
-		"a service account":        {"", body(person(func(i map[string]any) { i["username"] = "system:serviceaccount:kognition-system:kognition-controller" }))},
-		"the superuser group":      {"", body(person(func(i map[string]any) { i["groups"] = []string{"approvers", "system:masters"} }))},
-		"a zero-width username":    {"", body(person(func(i map[string]any) { i["username"] = "ali\u200bce" }))},
-		"a bidi override":          {"", body(person(func(i map[string]any) { i["username"] = "alice\u202e" }))},
-		"a control character":      {"", body(person(func(i map[string]any) { i["groups"] = []string{"app\x07rovers"} }))},
-		"a non-breaking space":     {"", body(person(func(i map[string]any) { i["groups"] = []string{"approvers\u00a0x"} }))},
-		"a server-side dry run":    {"dryRun=All", body(attestedPerson("alice"))},
-		"a dry run, lower case":    {"dryrun=All", body(attestedPerson("alice"))},
-		"an empty dry run":         {"dryRun=", body(attestedPerson("alice"))},
+		"no identity":                   {"", func() map[string]any { b := body(nil); delete(b, "identity"); return b }()},
+		"no username":                   {"", body(person(func(i map[string]any) { i["username"] = "" }))},
+		"the anonymous user":            {"", body(person(func(i map[string]any) { i["username"] = "system:anonymous" }))},
+		"the unauthenticated user":      {"", body(person(func(i map[string]any) { i["username"] = "system:unauthenticated" }))},
+		"a padded username":             {"", body(person(func(i map[string]any) { i["username"] = " alice" }))},
+		"a long username":               {"", body(person(func(i map[string]any) { i["username"] = long }))},
+		"a long uid":                    {"", body(person(func(i map[string]any) { i["uid"] = long }))},
+		"too many groups":               {"", body(person(func(i map[string]any) { i["groups"] = manyGroups }))},
+		"an empty group":                {"", body(person(func(i map[string]any) { i["groups"] = []string{""} }))},
+		"a long group":                  {"", body(person(func(i map[string]any) { i["groups"] = []string{long} }))},
+		"too many extra keys":           {"", body(person(func(i map[string]any) { i["extra"] = manyKeys }))},
+		"too many extra values":         {"", body(person(func(i map[string]any) { i["extra"] = map[string][]string{"k": manyValues} }))},
+		"a long extra value":            {"", body(person(func(i map[string]any) { i["extra"] = map[string][]string{"k": {strings.Repeat("v", 2000)}} }))},
+		"an empty extra key":            {"", body(person(func(i map[string]any) { i["extra"] = map[string][]string{"": {"v"}} }))},
+		"a bad target":                  {"", func() map[string]any { b := body(attestedPerson("alice")); b["name"] = "other"; return b }()},
+		"a system username":             {"", body(person(func(i map[string]any) { i["username"] = "system:kube-aggregator" }))},
+		"a service account":             {"", body(person(func(i map[string]any) { i["username"] = "system:serviceaccount:kognition-system:kognition-controller" }))},
+		"the superuser group":           {"", body(person(func(i map[string]any) { i["groups"] = []string{"approvers", "system:masters"} }))},
+		"a zero-width username":         {"", body(person(func(i map[string]any) { i["username"] = "ali\u200bce" }))},
+		"a bidi override":               {"", body(person(func(i map[string]any) { i["username"] = "alice\u202e" }))},
+		"a control character":           {"", body(person(func(i map[string]any) { i["groups"] = []string{"app\x07rovers"} }))},
+		"a non-breaking space":          {"", body(person(func(i map[string]any) { i["groups"] = []string{"approvers\u00a0x"} }))},
+		"a server-side dry run":         {"dryRun=All", body(attestedPerson("alice"))},
+		"a malformed dry run":           {"dryRun=All%ZZ", body(attestedPerson("alice"))},
+		"a semicolon-separated dry run": {"dryRun=All;ignored=x", body(attestedPerson("alice"))},
+		"a malformed query":             {"%ZZ=1", body(attestedPerson("alice"))},
+		"a malformed key":               {"dry%ZZRun=All", body(attestedPerson("alice"))},
+		"a dry run, lower case":         {"dryrun=All", body(attestedPerson("alice"))},
+		"an empty dry run":              {"dryRun=", body(attestedPerson("alice"))},
 	}
 	for name, test := range cases {
 		f := newDelegatedFixture()
@@ -271,11 +325,14 @@ func TestDelegatedEndpointsRefuseMalformedRequestsBeforeTheCredential(t *testing
 			t.Errorf("%s: a malformed request reached TokenReview (%d), the review (%d) or the store (%d)", name, f.tokens.calls, f.access.calls, f.decisions.calls)
 		}
 	}
-	for name, query := range map[string]string{"a server-side dry run": "dryRun=All", "an empty dry run": "dryRun="} {
+	for name, query := range map[string]string{
+		"a server-side dry run": "dryRun=All", "an empty dry run": "dryRun=", "a malformed dry run": "dryRun=All%ZZ",
+		"a semicolon-separated dry run": "dryRun=All;ignored=x", "a malformed query": "%ZZ=1", "a malformed key": "dry%ZZRun=All",
+	} {
 		f := newDelegatedFixture()
 		response := serveDelegated(t, f.reconcil, DelegatedRuntimeApprovalReconciliationPath, query, actionServerBearer, delegatedReconcileBody(attestedPerson("olga"), "inv-1", 7))
-		if response.Code != http.StatusBadRequest || f.reconcile.calls != 0 {
-			t.Errorf("reconciliation with %s: status = %d, store calls = %d", name, response.Code, f.reconcile.calls)
+		if response.Code != http.StatusBadRequest || f.reconcile.calls != 0 || f.tokens.calls != 0 {
+			t.Errorf("reconciliation with %s: status = %d, store calls = %d, TokenReview calls = %d", name, response.Code, f.reconcile.calls, f.tokens.calls)
 		}
 	}
 }
@@ -415,7 +472,9 @@ func TestDelegatedDecisionRefusesSelfApprovalLikeTheDirectEndpoint(t *testing.T)
 	}}}
 	decisions := &selfDecidingStore{approval: approval}
 	access := &recordingSubjectAccessReviewer{response: &authorizationv1.SubjectAccessReview{Status: authorizationv1.SubjectAccessReviewStatus{Allowed: true}}}
-	delegated := NewDelegatedRuntimeApprovalDecisionHandler(delegatedTestConfig(), &recordingTokenReviewer{response: actionServerReview()}, access, decisions)
+	delegated := NewDelegatedRuntimeApprovalDecisionHandler(delegatedTestConfig(), &recordingTokenReviewer{response: actionServerReview(), withoutAudience: func() (*authenticationv1.TokenReview, error) {
+		return &authenticationv1.TokenReview{}, nil
+	}}, access, decisions)
 	direct := func(user string) http.Handler {
 		review := authenticatedTokenReview()
 		review.Status.User.Username = user

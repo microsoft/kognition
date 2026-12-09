@@ -98,4 +98,17 @@ func TestDelegatedApprovalAuthenticationAgainstARealAPIServer(t *testing.T) {
 			t.Errorf("%s: a refused caller reached the store", name)
 		}
 	}
+
+	// The API server's own audience is an ordinary name here (it is whatever the cluster configured),
+	// so a configuration that used it as the server's audience would pass any name check. The token
+	// then is the account's ordinary API credential, correct in every other way (right account, bound
+	// to its pod, right audience), and must still be refused, because the API server accepts it too.
+	const apiAudience = "kognition.dev/envtest-api"
+	overlapping := NewDelegatedRuntimeApprovalDecisionHandler(DelegatedApprovalConfig{Username: config.Username, Audience: apiAudience}, kube.AuthenticationV1().TokenReviews(),
+		&recordingSubjectAccessReviewer{response: &authorizationv1.SubjectAccessReview{Status: authorizationv1.SubjectAccessReviewStatus{Allowed: true}}}, decisions)
+	decisions.calls = 0
+	response := serveDelegated(t, overlapping, DelegatedRuntimeApprovalDecisionPath, "", "Bearer "+mint(server.Name, []string{apiAudience}, boundToPod), delegatedDecisionBody(attestedPerson("alice"), "inv-1", 7))
+	if response.Code != http.StatusUnauthorized || decisions.calls != 0 {
+		t.Errorf("a token that is also an API credential: status = %d, store calls = %d, want 401 and none: %s", response.Code, decisions.calls, response.Body.String())
+	}
 }

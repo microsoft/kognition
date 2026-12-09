@@ -241,11 +241,19 @@ type recordingTokenReviewer struct {
 	token     string
 	audiences []string
 	calls     int
+	// withoutAudience, when set, answers a review that asks for no audience (which the API server
+	// judges against its own audiences) instead of response.
+	withoutAudience      func() (*authenticationv1.TokenReview, error)
+	withoutAudienceCalls int
 }
 
 func (r *recordingTokenReviewer) Create(_ context.Context, review *authenticationv1.TokenReview, _ metav1.CreateOptions) (*authenticationv1.TokenReview, error) {
 	r.calls++
 	r.token = review.Spec.Token
+	if len(review.Spec.Audiences) == 0 && r.withoutAudience != nil {
+		r.withoutAudienceCalls++
+		return r.withoutAudience()
+	}
 	r.audiences = append([]string(nil), review.Spec.Audiences...)
 	return r.response, r.err
 }

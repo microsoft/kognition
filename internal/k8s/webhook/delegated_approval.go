@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"unicode"
 
@@ -50,9 +51,9 @@ type DelegatedApprovalConfig struct {
 	// Username is the action server's service account, as the API server names it:
 	// system:serviceaccount:<namespace>:<name>.
 	Username string
-	// Audience is the audience of the projected token the server presents. It is the server's own,
-	// so a token for the default audience, which anyone who can mint tokens for the account could
-	// get, is refused.
+	// Audience is the audience of the projected token the server presents. It must be the server's
+	// own: a token that the API server also accepts for its own audiences is refused at request
+	// time (see authenticate), whatever those audiences are.
 	Audience string
 }
 
@@ -62,9 +63,8 @@ func (c DelegatedApprovalConfig) Valid() bool {
 	if len(parts) != 4 || parts[0] != "system" || parts[1] != "serviceaccount" || parts[2] == "" || parts[3] == "" {
 		return false
 	}
-	// An audience that is a URL is the API server's own (its default audience is the issuer URL), and
-	// the pod's automatically mounted token carries that and a pod binding, so it would be accepted.
-	// The server's audience is a dedicated name.
+	// A URL audience is refused early, as a configuration mistake: the API server's default audience
+	// is the issuer URL. This is a convenience; the request-time check is what separates the two.
 	return c.Audience != "" && c.Audience == strings.TrimSpace(c.Audience) && !strings.ContainsAny(c.Audience, " \t\r\n") && !strings.Contains(c.Audience, "://")
 }
 
@@ -97,6 +97,19 @@ func (a actionServerAuthenticator) authenticate(ctx context.Context, authorizati
 		return &actionrules.Error{Kind: actionrules.KindForbidden, Message: "forbidden"}
 	}
 	if !boundToPod(review.Status.User.Extra) {
+		return invalid
+	}
+	// The audience is the server's own only if the API server would not accept the same token for its
+	// own audiences. The webhook cannot know those (they are whatever the cluster configured, and
+	// can be an ordinary name), so it asks: a review with no audience is judged against them. A token
+	// that also authenticates there is the account's ordinary API credential, which anyone who can
+	// read the pod's mounted token holds, and is refused. A cluster that sets its API audiences to
+	// the server's therefore refuses every call, which is visible, instead of accepting them all.
+	apiReview, err := a.tokenReviews.Create(ctx, &authenticationv1.TokenReview{Spec: authenticationv1.TokenReviewSpec{Token: token}}, metav1.CreateOptions{})
+	if err != nil || apiReview == nil {
+		return &actionrules.Error{Kind: actionrules.KindUnavailable, Message: "authentication unavailable"}
+	}
+	if apiReview.Status.Authenticated {
 		return invalid
 	}
 	return nil
@@ -180,7 +193,15 @@ func readDelegatedRequest(response http.ResponseWriter, request *http.Request, i
 		http.Error(response, "method not allowed", http.StatusMethodNotAllowed)
 		return false
 	}
-	for key := range request.URL.Query() {
+	// URL.Query() drops a malformed pair without a word, so `?dryRun=All%ZZ` or `?dryRun=All;x=1`
+	// would leave no dryRun key and the request would be committed. Parse the raw query and refuse
+	// one that does not parse.
+	query, err := url.ParseQuery(request.URL.RawQuery)
+	if err != nil {
+		http.Error(response, "invalid request", http.StatusBadRequest)
+		return false
+	}
+	for key := range query {
 		if strings.EqualFold(key, "dryRun") {
 			http.Error(response, "dryRun is not supported", http.StatusBadRequest)
 			return false

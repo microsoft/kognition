@@ -418,8 +418,16 @@ for a server that stores nothing.
    formatting, non-ASCII spaces) are refused, so a compromised server cannot attest a
    cluster-admin, and cannot attest a look-alike of the requester that the independence rule's
    exact comparison would not match. A cluster-admin or a service account decides through the
-   bearer-token endpoint. The audience must not be a URL, because the API server's default
-   audience is one and the pod's automatically mounted token would pass. A malformed request
+   bearer-token endpoint. The audience is kept apart from the API server's by asking, not by
+   naming: after the audience-specific `TokenReview` passes, the webhook reviews the same token
+   again with no audience, which the API server judges against its own configured audiences,
+   and refuses the token if it authenticates there too, because it would then be the account's
+   ordinary API credential. A name check cannot do this, since the API audiences are whatever
+   the cluster configured and can be an ordinary name (the repository's envtest uses
+   `kognition.dev/envtest-api`); a cluster whose API audiences include the server's refuses every
+   call, visibly. A URL-shaped audience is also refused at configuration. A query string that
+   does not parse is refused, so a malformed `dryRun` cannot slip past the dry-run refusal. A
+   malformed request
    is refused before the credential is looked at. The
    caller is authenticated by `TokenReview` asked for the configured audience, and accepted
    only if the audience is reported back, the username is exactly the configured account, and
@@ -957,7 +965,7 @@ compromised action server.
 | OD-7n | Idempotency and existence disclosure. | **Confirmed 2026-12-04:** an owner-scoped `clientToken` makes create idempotent, and a non-owner's read is `404` (decision 12). | T-0462 |
 | OD-7o | Can a person approve an action raised by their own invocation? | **Decided 2026-12-04:** yes by default, as in agent frameworks and GitHub; an opt-in `requireIndependentApprover` policy flag makes the webhook refuse the invocation's owner (GitHub's "Prevent self-review", Azure Pipelines' setting); every decision records `selfApproved` (decision 5). | T-0462 |
 | OD-7p | The protected prefix and the rule's details, which the 2026-12-04 text left open ("the protected prefix (below)") or did not state. | **Proposed 2026-12-09, implemented in T-0462 slice 5 (#112), awaiting the owners' confirmation:** the prefix is `actions.kognition.dev/` with four keys (`owner`, `owner-uid`, `conversation-id`, `client-token`); the server's account is also refused an owner reference, any update, and a `conversation_id` that is not empty or derived; the `AgentJob` hook refuses the prefix and the controller leaves it out of the job-to-instance copy; the standalone API server refuses the prefix from everyone (`ReservedAnnotationGuard`), since it has no action server (decision 5). Cheap to change before the chart and the server's create path ship. | T-0462 |
-| OD-7q | What may the action server attest to the webhook, and when may the endpoint be enabled? | **Proposed 2026-12-09, implemented in T-0462 slice 6b, awaiting the owners' confirmation (the security review of 6b and 6c may settle it):** the attested identity must be a person's, not a `system:` username, not in `system:masters` or `system:unauthenticated`, with only printable characters; the audience of the server's token must not be a URL; the account is a forbidden subject on every approval endpoint as soon as it is named; and the two variables that enable the endpoint are not set on a real deployment before 6c (channel evidence and audit). A cluster-admin or a service account decides through the bearer-token endpoint. | T-0462 |
+| OD-7q | What may the action server attest to the webhook, and when may the endpoint be enabled? | **Proposed 2026-12-09, implemented in T-0462 slice 6b, awaiting the owners' confirmation (the security review of 6b and 6c may settle it):** the attested identity must be a person's, not a `system:` username, not in `system:masters` or `system:unauthenticated`, with only printable characters; the audience of the server's token must not also authenticate against the API server (the webhook asks, with an audience-less `TokenReview`; a URL-shaped audience is also refused); the account is a forbidden subject on every approval endpoint as soon as it is named; and the two variables that enable the endpoint are not set on a real deployment before 6c (channel evidence and audit). A cluster-admin or a service account decides through the bearer-token endpoint. | T-0462 |
 
 ## Owner decisions and review history
 
