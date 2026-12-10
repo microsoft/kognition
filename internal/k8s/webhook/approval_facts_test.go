@@ -21,7 +21,9 @@ import (
 	k8s "github.com/kognition-ai/kognition/api/k8s/v1alpha1"
 	api "github.com/kognition-ai/kognition/api/v1alpha1"
 	"github.com/kognition-ai/kognition/internal/actionrules"
+	"github.com/kognition-ai/kognition/internal/observability"
 	"github.com/kognition-ai/kognition/internal/runtimeapproval"
+	"github.com/kognition-ai/kognition/internal/store"
 )
 
 // fakeCluster serves the RuntimeApproval, AgentInstance and AutonomyClass a facts lookup reads, and
@@ -121,8 +123,8 @@ func TestApprovalFactsLookupReadsTheOwnerRecordedOnTheExactInstance(t *testing.T
 		"another incarnation of the name":    {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instance: instanceOwnedBy("recreated", owned), class: class}, actionrules.Owner{}, false, 1},
 		"the instance is gone":               {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), class: class}, actionrules.Owner{}, false, 1},
 		"an approval that names no instance": {&fakeCluster{approval: approvalFor("", ""), instance: instanceOwnedBy("inst-uid", owned), class: class}, actionrules.Owner{}, false, 0},
-		"an approval that is gone":           {&fakeCluster{instance: instanceOwnedBy("inst-uid", owned), class: class}, actionrules.Owner{}, false, 0},
-		"an approval for another invocation": {&fakeCluster{approval: otherInvocation, instance: instanceOwnedBy("inst-uid", owned), class: class}, actionrules.Owner{}, false, 0},
+		"an approval that is gone":           {&fakeCluster{instance: instanceOwnedBy("inst-uid", owned), class: class}, actionrules.Owner{}, true, 0},
+		"an approval for another invocation": {&fakeCluster{approval: otherInvocation, instance: instanceOwnedBy("inst-uid", owned), class: class}, actionrules.Owner{}, true, 0},
 		"the approval cannot be read":        {&fakeCluster{approvalErr: boom}, actionrules.Owner{}, true, 0},
 		"the instance cannot be read":        {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instanceErr: boom}, actionrules.Owner{}, true, 1},
 		"the instance read is refused":       {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instanceErr: apierrors.NewForbidden(schema.GroupResource{Resource: "agentinstances"}, "chat-1", errors.New("no"))}, actionrules.Owner{}, true, 1},
@@ -211,17 +213,28 @@ func TestApprovalFactsLookupReadsTheIndependentApproverPolicyFromThePinnedClass(
 }
 
 // The facts carry the decision the approval already holds, so that the person who made it can repeat
-// it after a lost response without the policy of today being applied to it.
+// it after a lost response without the policy of today being applied to it, and the execution state,
+// which a reconciliation needs. They carry both whether or not anyone owns the invocation, and an
+// approval that is not there is reported as such, so nothing is recorded or written for it.
 func TestApprovalFactsLookupCarriesTheDecisionAlreadyRecorded(t *testing.T) {
 	approval := approvalFor("chat-1", "inst-uid")
-	approval.Status = k8s.RuntimeApprovalStatus{DecisionState: "Approved", DecidedByIssuer: actionrules.TokenReviewIssuer, DecidedBySubject: "alice"}
-	cluster := &fakeCluster{approval: approval, instance: instanceOwnedBy("inst-uid", map[string]string{actionrules.OwnerAnnotation: "alice"}), class: classWith("class-uid", true)}
-	facts, err := NewApprovalFactsLookup(cluster).ApprovalFacts(context.Background(), "team-a", "inv-1")
-	if err != nil {
-		t.Fatal(err)
+	approval.Status = k8s.RuntimeApprovalStatus{DecisionState: "Approved", DecidedByIssuer: actionrules.TokenReviewIssuer, DecidedBySubject: "alice", ExecutionState: "Uncertain"}
+	for name, instance := range map[string]*k8s.AgentInstance{
+		"an owned invocation":      instanceOwnedBy("inst-uid", map[string]string{actionrules.OwnerAnnotation: "alice"}),
+		"an unowned invocation":    instanceOwnedBy("inst-uid", nil),
+		"an instance that is gone": nil,
+	} {
+		cluster := &fakeCluster{approval: approval, instance: instance, class: classWith("class-uid", true)}
+		facts, err := NewApprovalFactsLookup(cluster).ApprovalFacts(context.Background(), "team-a", "inv-1")
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if facts.Current.DecisionState != "Approved" || facts.Current.DecidedByIssuer != actionrules.TokenReviewIssuer || facts.Current.DecidedBySubject != "alice" || facts.Current.ExecutionState != "Uncertain" {
+			t.Errorf("%s: the recorded decision was not carried: %+v", name, facts.Current)
+		}
 	}
-	if facts.Current.DecisionState != "Approved" || facts.Current.DecidedByIssuer != actionrules.TokenReviewIssuer || facts.Current.DecidedBySubject != "alice" {
-		t.Fatalf("the recorded decision was not carried: %+v", facts.Current)
+	if _, err := NewApprovalFactsLookup(&fakeCluster{}).ApprovalFacts(context.Background(), "team-a", "inv-1"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("an approval that is not there: error = %v, want store.ErrNotFound", err)
 	}
 }
 
@@ -245,7 +258,7 @@ func TestDecisionsRecordTheirChannelAndWhetherTheDeciderOwnsTheInvocation(t *tes
 			*recordingRuntimeApprovalDecisionStore
 			*recordingRuntimeApprovalReconciliationStore
 		}{decisions, &recordingRuntimeApprovalReconciliationStore{}}
-		configured := &Handler{runtimeApprovalDecisionStore: operations, delegatedApprovals: delegatedTestConfig(), approvalFactsReader: cluster}
+		configured := &Handler{runtimeApprovalDecisionStore: operations, delegatedApprovals: delegatedTestConfig(), approvalFactsReader: cluster, auditLog: observability.NewCognitiveAuditLog(&auditStore{})}
 		access := &recordingSubjectAccessReviewer{response: &authorizationv1.SubjectAccessReview{Status: authorizationv1.SubjectAccessReviewStatus{Allowed: true}}}
 		f := fixture{decisions: decisions, bearer: &recordingRegistrar{}, delegated: &recordingRegistrar{}}
 		registerRuntimeApprovalEndpoints(f.bearer, &recordingTokenReviewer{response: authenticatedTokenReview()}, access, configured)

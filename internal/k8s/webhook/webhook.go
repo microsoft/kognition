@@ -499,7 +499,10 @@ type handlerRegistrar interface {
 // server's account is a forbidden subject on every one of them: it can never be the decider.
 func registerRuntimeApprovalEndpoints(srv handlerRegistrar, tokenReviews tokenReviewer, accessReviews subjectAccessReviewer, configured *Handler) {
 	forbidden := configured.runtimeApprovalForbidden
-	delegated := configured.delegatedApprovals.Valid()
+	// The delegated endpoints relay a person's decision for a server the webhook cannot otherwise
+	// see, so they exist only where the platform can record it: without an audit log they are not
+	// registered, whatever else is configured.
+	delegated := configured.delegatedApprovals.Valid() && configured.auditLog != nil
 	// Naming the action server's account is enough to refuse it as a decider here, whether or not the
 	// delegated endpoints can be enabled: a half-configured deployment must not lose that.
 	if configured.delegatedApprovals.Username != "" {
@@ -512,21 +515,31 @@ func registerRuntimeApprovalEndpoints(srv handlerRegistrar, tokenReviews tokenRe
 	if configured.approvalFactsReader != nil {
 		facts = NewApprovalFactsLookup(configured.approvalFactsReader)
 	}
-	decision := NewRuntimeApprovalDecisionHandler(tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, forbidden...)
+	// An authorized decision or reconciliation is recorded in the platform's audit log before it is
+	// written, when the webhook has one.
+	audit := newApprovalAuditSink(configured.auditLog, "")
+	decision := NewRuntimeApprovalDecisionHandler(tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, forbidden...).WithAudit(audit)
 	if facts != nil {
 		decision.WithFacts(facts)
 	}
 	srv.Register(RuntimeApprovalDecisionPath, decision)
-	srv.Register(RuntimeApprovalReconciliationPath, NewRuntimeApprovalReconciliationHandler(tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, forbidden...))
+	reconciliation := NewRuntimeApprovalReconciliationHandler(tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, forbidden...).WithAudit(audit)
+	if facts != nil {
+		reconciliation.WithFacts(facts)
+	}
+	srv.Register(RuntimeApprovalReconciliationPath, reconciliation)
 	if delegated {
+		relayed := newApprovalAuditSink(configured.auditLog, configured.delegatedApprovals.Username)
 		delegatedDecision := NewDelegatedRuntimeApprovalDecisionHandler(
-			configured.delegatedApprovals, tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, configured.runtimeApprovalForbidden...)
+			configured.delegatedApprovals, tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, configured.runtimeApprovalForbidden...).WithAudit(relayed)
+		delegatedReconciliation := NewDelegatedRuntimeApprovalReconciliationHandler(
+			configured.delegatedApprovals, tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, configured.runtimeApprovalForbidden...).WithAudit(relayed)
 		if facts != nil {
 			delegatedDecision.WithFacts(facts)
+			delegatedReconciliation.WithFacts(facts)
 		}
 		srv.Register(DelegatedRuntimeApprovalDecisionPath, delegatedDecision)
-		srv.Register(DelegatedRuntimeApprovalReconciliationPath, NewDelegatedRuntimeApprovalReconciliationHandler(
-			configured.delegatedApprovals, tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, configured.runtimeApprovalForbidden...))
+		srv.Register(DelegatedRuntimeApprovalReconciliationPath, delegatedReconciliation)
 	}
 }
 

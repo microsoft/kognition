@@ -69,6 +69,13 @@ func (h *RuntimeApprovalDecisionHandler) WithFacts(facts actionrules.ApprovalFac
 	return h
 }
 
+// WithAudit makes the handler record each authorized decision, and each refusal of one, in the
+// platform's audit log before anything is written.
+func (h *RuntimeApprovalDecisionHandler) WithAudit(audit actionrules.AuditSink) *RuntimeApprovalDecisionHandler {
+	h.decider.WithAudit(audit)
+	return h
+}
+
 // decisionReviewer asks the cluster whether a caller holds a verb on a RuntimeApproval's
 // decision subresource. An error, an evaluation error or an empty answer is "unavailable",
 // and a denial is a denial, as the endpoint has always treated them.

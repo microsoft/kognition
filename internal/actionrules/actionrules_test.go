@@ -455,7 +455,7 @@ func (s *recordingReconciliationStore) ReconcileRuntimeApprovalExecution(_ conte
 
 func validReconcileRequest() ReconcileRequest {
 	return ReconcileRequest{
-		Namespace: "team-a", InvocationID: "inv-1", Name: runtimeapproval.CanonicalName("team-a", "inv-1"),
+		Namespace: "team-a", InvocationID: "inv-1", Name: runtimeapproval.CanonicalName("team-a", "inv-1"), Channel: runtimeapproval.ChannelBearerToken,
 		Disposition: runtimeapproval.ExecutionDispositionReconciledCompleted, EvidenceRef: "ticket://incident-42", ExpectedResourceVersion: 7,
 	}
 }

@@ -251,6 +251,13 @@ func (h *DelegatedRuntimeApprovalDecisionHandler) WithFacts(facts actionrules.Ap
 	return h
 }
 
+// WithAudit makes the handler record each authorized decision, and each refusal of one, in the
+// platform's audit log before anything is written, naming the action server's account as the actor.
+func (h *DelegatedRuntimeApprovalDecisionHandler) WithAudit(audit actionrules.AuditSink) *DelegatedRuntimeApprovalDecisionHandler {
+	h.decider.WithAudit(audit)
+	return h
+}
+
 func (h *DelegatedRuntimeApprovalDecisionHandler) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 	var input delegatedDecisionRequest
 	if !readDelegatedRequest(response, request, &input) {
@@ -303,12 +310,25 @@ func NewDelegatedRuntimeApprovalReconciliationHandler(config DelegatedApprovalCo
 	}
 }
 
+// WithAudit makes the handler record each authorized reconciliation in the platform's audit log
+// before it is written, naming the action server's account as the actor.
+func (h *DelegatedRuntimeApprovalReconciliationHandler) WithAudit(audit actionrules.AuditSink) *DelegatedRuntimeApprovalReconciliationHandler {
+	h.reconciler.WithAudit(audit)
+	return h
+}
+
+// WithFacts lets the handler see the approval first, as for the bearer-token endpoint.
+func (h *DelegatedRuntimeApprovalReconciliationHandler) WithFacts(facts actionrules.ApprovalFactsLookup) *DelegatedRuntimeApprovalReconciliationHandler {
+	h.reconciler.WithFacts(facts)
+	return h
+}
+
 func (h *DelegatedRuntimeApprovalReconciliationHandler) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 	var input delegatedReconciliationRequest
 	if !readDelegatedRequest(response, request, &input) {
 		return
 	}
-	reconcileRequest := input.runtimeApprovalReconciliationRequest.rules()
+	reconcileRequest := input.runtimeApprovalReconciliationRequest.rules(runtimeapproval.ChannelActionAPI)
 	if refusal := reconcileRequest.Validate(); refusal != nil {
 		writeDelegatedRefusal(response, refusal)
 		return

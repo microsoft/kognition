@@ -17,6 +17,7 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 
 	api "github.com/kognition-ai/kognition/api/v1alpha1"
+	"github.com/kognition-ai/kognition/internal/observability"
 	"github.com/kognition-ai/kognition/internal/runtimeapproval"
 	"github.com/kognition-ai/kognition/internal/store"
 )
@@ -538,6 +539,7 @@ func TestDelegatedEndpointsAreRegisteredOnlyWhenConfigured(t *testing.T) {
 			}{decisions, &recordingRuntimeApprovalReconciliationStore{}},
 			runtimeApprovalForbidden: []string{controller},
 			delegatedApprovals:       config,
+			auditLog:                 observability.NewCognitiveAuditLog(&auditStore{}),
 		}
 		registrar := &recordingRegistrar{}
 		registerRuntimeApprovalEndpoints(registrar,

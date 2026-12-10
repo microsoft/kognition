@@ -14,6 +14,7 @@ import (
 	api "github.com/kognition-ai/kognition/api/v1alpha1"
 	"github.com/kognition-ai/kognition/internal/actionrules"
 	"github.com/kognition-ai/kognition/internal/runtimeapproval"
+	"github.com/kognition-ai/kognition/internal/store"
 )
 
 // approvalFactsLookup finds what a decision needs to know about the invocation an approval was
@@ -27,12 +28,14 @@ import (
 //     matter otherwise. A class that is gone or is another incarnation fails that read, which
 //     refuses the owner's approval; it never blocks a rejection or another person's approval.
 //
-// A read that fails is an error, never a guess, because the answer is evidence or a policy.
+// A read that fails is an error, never a guess, because the answer is evidence or a policy. An
+// approval that is not there is store.ErrNotFound: the decision and the reconciliation answer it as
+// 404 before recording or writing anything. The facts also carry the approval's decision state and
+// execution state, so that only a call that can still change it is recorded (see actionrules).
 //
 // It reads the objects directly and never through the store's lookup, which can write (it recovers
 // the initial status of an approval that has none) and would change the version the caller is about
-// to decide against. An approval that cannot be found has no facts here; the decision itself still
-// answers for it.
+// to decide against.
 type approvalFactsLookup struct {
 	reader client.Reader
 }
@@ -48,27 +51,37 @@ func (l approvalFactsLookup) ApprovalFacts(ctx context.Context, namespace, invoc
 	key := client.ObjectKey{Namespace: namespace, Name: runtimeapproval.CanonicalName(namespace, invocationID)}
 	if err := l.reader.Get(ctx, key, &approval); err != nil {
 		if apierrors.IsNotFound(err) {
-			return actionrules.ApprovalFacts{}, nil
+			return actionrules.ApprovalFacts{}, store.ErrNotFound
 		}
 		return actionrules.ApprovalFacts{}, err
 	}
+	// The name is derived from the namespace and the invocation, so this is another approval's name
+	// only by a collision; either way it is not the approval that was asked for.
 	if approval.Spec.Workspace != namespace || approval.Spec.InvocationID != invocationID {
-		return actionrules.ApprovalFacts{}, nil
+		return actionrules.ApprovalFacts{}, store.ErrNotFound
+	}
+	status := approval.Status
+	facts := actionrules.ApprovalFacts{
+		// Only what answers a repeat of the decision (its state and who made it) and what decides
+		// whether a reconciliation can change anything (the execution state). It is carried whether or
+		// not anyone owns the invocation: the endpoints use it to record only a call that can change
+		// the approval.
+		Current: api.RuntimeApprovalStatus{DecisionState: status.DecisionState, DecidedByIssuer: status.DecidedByIssuer, DecidedBySubject: status.DecidedBySubject,
+			ExecutionState: status.ExecutionState},
 	}
 	owner, err := l.owner(ctx, namespace, approval.Spec.AgentInstanceRef)
-	if err != nil || owner.Username == "" {
+	if err != nil {
 		return actionrules.ApprovalFacts{}, err
 	}
+	if owner.Username == "" {
+		return facts, nil
+	}
 	class := approval.Spec.AutonomyClassRef
-	status := approval.Status
-	return actionrules.ApprovalFacts{
-		Owner: owner,
-		// Only what answers a repeat of the decision: its state and who made it.
-		Current: api.RuntimeApprovalStatus{DecisionState: status.DecisionState, DecidedByIssuer: status.DecidedByIssuer, DecidedBySubject: status.DecidedBySubject},
-		RequireIndependentApprover: func(ctx context.Context) (bool, error) {
-			return l.requiresIndependentApprover(ctx, class)
-		},
-	}, nil
+	facts.Owner = owner
+	facts.RequireIndependentApprover = func(ctx context.Context) (bool, error) {
+		return l.requiresIndependentApprover(ctx, class)
+	}
+	return facts, nil
 }
 
 func (l approvalFactsLookup) owner(ctx context.Context, namespace string, reference k8s.RuntimeApprovalReference) (actionrules.Owner, error) {
