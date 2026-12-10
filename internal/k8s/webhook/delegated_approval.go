@@ -243,10 +243,11 @@ func NewDelegatedRuntimeApprovalDecisionHandler(config DelegatedApprovalConfig, 
 	}
 }
 
-// WithOwners makes the handler record, with each decision, whether the person the action server
-// attests owns the invocation the approval was raised for.
-func (h *DelegatedRuntimeApprovalDecisionHandler) WithOwners(owners actionrules.OwnerLookup) *DelegatedRuntimeApprovalDecisionHandler {
-	h.decider.WithOwners(owners)
+// WithFacts makes the handler record, with each decision, whether the person the action server
+// attests owns the invocation the approval was raised for, and refuse the owner where the approval's
+// policy requires an independent approver.
+func (h *DelegatedRuntimeApprovalDecisionHandler) WithFacts(facts actionrules.ApprovalFactsLookup) *DelegatedRuntimeApprovalDecisionHandler {
+	h.decider.WithFacts(facts)
 	return h
 }
 

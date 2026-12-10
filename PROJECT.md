@@ -1608,6 +1608,7 @@ spec:
     memoryWrite: always
     externalCommunication: always
     costThreshold: 0                  # Reserved; runtime unit/enforcement deferred by ADR-0014
+    requireIndependentApprover: false # true: the person whose invocation raised an approval cannot approve it (ADR-0035)
   constraints:
     maxConcurrentActions: 1
     maxTokenBudgetPerAction: 1000
@@ -1625,6 +1626,17 @@ spec:
 authorization input in the first ADR-0014 implementation slice. Its integer
 unit and trusted pre-execution estimator require a later contract; it cannot
 weaken the action-specific policy.
+
+`requireIndependentApprover` (default `false`) is the opt-in four-eyes rule for approvals raised by
+an agent for an invocation made through the aggregated action API (ADR-0035, OD-7o and OD-7s). When
+it is `true`, the person who owns that invocation cannot approve the approval; rejecting stays
+allowed, and every decision records `selfApproved` whatever the class says. The class is read when
+the decision is made. Editing a class, this flag included, changes its `resourceVersion`, which the
+signed action binding carries, so an action that is pending under the old version cannot resume and
+is re-issued under the new one (as for any class change since ADR-0014). Because the class is
+cluster-scoped, only a cluster administrator can set or clear it. It is not separation of duties by
+itself: the owner can ask a colleague, so real four-eyes also needs the invoker and approver roles
+on different people.
 
 Operators may define custom tiers. The `level` field determines ordering; names are free-form. Workspaces can **tighten** (but not loosen) tier policies via `CognitiveAdmissionPolicy` Rego rules that reference `trustProfile.status.currentClass`.
 

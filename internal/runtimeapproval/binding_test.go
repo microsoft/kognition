@@ -473,6 +473,31 @@ func TestInstanceConfigurationBindingPreservesLegacyAndAuthenticatesNewDigest(t 
 	}
 }
 
+func TestEditingTheAutonomyClassChangesTheBindingSoAnActionPendingUnderTheOldVersionCannotResume(t *testing.T) {
+	keys := newGate3Keys(t)
+	action := bindingAction(`{"input":"x"}`)
+	tag, err := Bind(context.Background(), keys, action)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := approvalFromAction(action, tag)
+	// The same call, resolved again against the unchanged class, is the same action.
+	if !SameImmutableBinding(pending, approvalFromAction(action, tag)) {
+		t.Fatal("an unchanged class must resolve to the same binding")
+	}
+	// Any edit to the class (the independent-approver flag included) changes its resourceVersion, which
+	// the binding signs, and unlike the instance's it is not tolerated: the action must be re-issued.
+	edited := action
+	edited.AutonomyClassRef.ResourceVersion++
+	editedTag, err := Bind(context.Background(), keys, edited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if SameImmutableBinding(pending, approvalFromAction(edited, editedTag)) {
+		t.Fatal("an edited class kept the original binding, so a pending action could resume under a changed policy")
+	}
+}
+
 func TestBindingRejectsDuplicateJSONKeysAndAuthorizationRefs(t *testing.T) {
 	keys, _ := NewStaticBindingKeyStore([]BindingKey{{Version: 1, Algorithm: BindingAlgorithmV1, Domain: BindingDomainV1, Status: BindingKeyActive, Material: []byte("0123456789abcdef0123456789abcdef")}})
 	action := bindingAction(`{"a":1,"a":2}`)

@@ -173,11 +173,28 @@ func (o Owner) IsCaller(caller Caller) bool {
 	return o.Username != "" && o.Username == caller.Username && (o.UID == "" || o.UID == caller.UID)
 }
 
-// OwnerLookup finds the owner of the invocation an approval was raised for. It returns the zero
-// Owner for an approval that was not raised for an owned invocation, store.ErrNotFound for an
-// approval that does not exist, and any other error for a lookup that cannot be answered.
-type OwnerLookup interface {
-	ApprovalOwner(ctx context.Context, namespace, invocationID string) (Owner, error)
+// ApprovalFacts is what a decision needs to know about the invocation an approval was raised for.
+// The zero value is "nothing known": no owner, and no policy asking for an independent approver.
+type ApprovalFacts struct {
+	// Owner is who the aggregated action API recorded as the owner of the invocation.
+	Owner Owner
+	// Current is the approval's decision as last read, the zero value when it is not known. A person
+	// repeating a decision already recorded for them is answered from the record, so a policy that
+	// changed since is not applied to it.
+	Current api.RuntimeApprovalStatus
+	// RequireIndependentApprover reports whether the approval's autonomy class requires that the
+	// owner of the invocation does not approve it (ADR-0035, OD-7s). It is a function, and nil means
+	// no policy applies, because resolving it can fail (the class may be gone) and the decision asks
+	// only when it can matter: the owner approving. A rejection, or another person's approval, never
+	// depends on it.
+	RequireIndependentApprover func(ctx context.Context) (bool, error)
+}
+
+// ApprovalFactsLookup finds the facts about the invocation an approval was raised for. It returns
+// the zero facts for an approval that was not raised for an owned invocation, store.ErrNotFound
+// for an approval that does not exist, and any other error for a lookup that cannot be answered.
+type ApprovalFactsLookup interface {
+	ApprovalFacts(ctx context.Context, namespace, invocationID string) (ApprovalFacts, error)
 }
 
 // ApprovalDecider decides a RuntimeApproval for a Caller. It is the one decision function
@@ -187,7 +204,7 @@ type ApprovalDecider struct {
 	reviewer  Reviewer
 	store     ApprovalStore
 	forbidden map[string]struct{}
-	owners    OwnerLookup
+	facts     ApprovalFactsLookup
 }
 
 // NewApprovalDecider builds the decider. forbiddenSubjects can never decide an approval
@@ -202,18 +219,21 @@ func NewApprovalDecider(reviewer Reviewer, approvals ApprovalStore, forbiddenSub
 	return &ApprovalDecider{reviewer: reviewer, store: approvals, forbidden: forbidden}
 }
 
-// WithOwners lets the decider record, with each decision, whether the person who made it owns the
-// invocation the approval was raised for. Without it nobody is recorded as the owner.
-func (d *ApprovalDecider) WithOwners(owners OwnerLookup) *ApprovalDecider {
-	d.owners = owners
+// WithFacts lets the decider record, with each decision, whether the person who made it owns the
+// invocation the approval was raised for, and refuse the owner where the approval's policy requires
+// an independent approver. Without it nobody is recorded as the owner and no such policy applies.
+func (d *ApprovalDecider) WithFacts(facts ApprovalFactsLookup) *ApprovalDecider {
+	d.facts = facts
 	return d
 }
 
 // Decide validates the request, refuses a forbidden subject, asks the cluster whether the
 // caller holds the verb on the approval's `decision` subresource, and records the decision
 // with the token-review issuer, the caller's username, the channel, and whether the caller owns
-// the invocation. Nothing is written unless every check passed, and the owner is looked up only
-// for a caller who has been authorized; a lookup that cannot be answered refuses the decision.
+// the invocation. Nothing is written unless every check passed. The facts are looked up only for
+// a caller who has been authorized, and a lookup that cannot be answered refuses the decision.
+// Where the approval's policy requires an independent approver, the owner cannot approve (rejecting
+// stays allowed: it is the safe direction).
 func (d *ApprovalDecider) Decide(ctx context.Context, caller Caller, request ApprovalRequest) (api.RuntimeApproval, *Error) {
 	decision, refusal := request.Validate()
 	if refusal != nil {
@@ -238,15 +258,28 @@ func (d *ApprovalDecider) Decide(ctx context.Context, caller Caller, request App
 		return api.RuntimeApproval{}, &Error{Kind: KindForbidden, Message: "forbidden"}
 	}
 	selfApproved := false
-	if d.owners != nil {
-		owner, err := d.owners.ApprovalOwner(ctx, request.Namespace, request.InvocationID)
+	if d.facts != nil {
+		facts, err := d.facts.ApprovalFacts(ctx, request.Namespace, request.InvocationID)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 			return api.RuntimeApproval{}, &Error{Kind: KindNotFound, Message: "RuntimeApproval not found"}
 		case err != nil:
-			return api.RuntimeApproval{}, &Error{Kind: KindUnavailable, Message: "owner lookup unavailable"}
+			return api.RuntimeApproval{}, &Error{Kind: KindUnavailable, Message: "approval policy lookup unavailable"}
 		}
-		selfApproved = owner.IsCaller(caller)
+		selfApproved = facts.Owner.IsCaller(caller)
+		// A repeat of a decision the store already holds for this person is answered from the record
+		// below, so the policy, which may have changed since, is judged only for a decision that
+		// would be new.
+		repeat := DecisionOutcome(api.RuntimeApproval{Status: facts.Current}, false, decision, TokenReviewIssuer, caller.Username) == nil
+		if selfApproved && !repeat && decision == api.RuntimeApprovalDecisionApproved && facts.RequireIndependentApprover != nil {
+			required, err := facts.RequireIndependentApprover(ctx)
+			if err != nil {
+				return api.RuntimeApproval{}, &Error{Kind: KindUnavailable, Message: "approval policy lookup unavailable"}
+			}
+			if required {
+				return api.RuntimeApproval{}, &Error{Kind: KindForbidden, Message: "this approval's policy requires an approver other than the invocation's owner"}
+			}
+		}
 	}
 	approval, applied, err := d.store.DecideRuntimeApproval(ctx, request.Namespace, request.InvocationID, store.RuntimeApprovalDecision{
 		Decision: decision, ExpectedResourceVersion: request.ExpectedResourceVersion, Issuer: TokenReviewIssuer, Subject: caller.Username,

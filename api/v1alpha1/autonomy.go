@@ -41,6 +41,9 @@ type ApprovalPolicy struct {
 	MemoryWrite           string `json:"memoryWrite,omitempty" yaml:"memoryWrite,omitempty"`
 	ExternalCommunication string `json:"externalCommunication,omitempty" yaml:"externalCommunication,omitempty"`
 	CostThreshold         int64  `json:"costThreshold,omitempty" yaml:"costThreshold,omitempty"`
+	// RequireIndependentApprover refuses an approval decision by the owner of the invocation the
+	// approval was raised for (ADR-0035, OD-7s). Rejecting stays allowed.
+	RequireIndependentApprover bool `json:"requireIndependentApprover,omitempty" yaml:"requireIndependentApprover,omitempty"`
 }
 
 // AutonomyConstraints defines action limits for an autonomy level.

@@ -67,6 +67,11 @@ spec:
                     type: string
                   memoryWrite:
                     type: string
+                  requireIndependentApprover:
+                    description: |-
+                      RequireIndependentApprover refuses an approval decision by the owner of the invocation the
+                      approval was raised for. Rejecting stays allowed. Default false.
+                    type: boolean
                   toolInvocation:
                     type: string
                 type: object

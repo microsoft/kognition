@@ -440,8 +440,7 @@ for a server that stores nothing.
    endpoints cannot be enabled), so the server's own token cannot decide through the
    bearer-token path either. The reconciliation handler of the bearer-token endpoint moved onto
    the same function, with unchanged messages. A test runs the independence rule through both
-   channels. **Not yet done:** the audit work (decision 8) is slice 6c-3, and the
-   `requireIndependentApprover` policy is 6c-2. **Do not set the two
+   channels. **Not yet done:** the audit work (decision 8) is slice 6c-3. **Do not set the two
    variables on a real deployment before 6c-3 lands:** the decision's evidence names the
    channel now (below), but the audit trail does not yet attribute a relayed decision to the
    server's account.
@@ -462,10 +461,11 @@ for a server that stores nothing.
    the decision itself answers for it. The lookup reads the `RuntimeApproval` and the
    `AgentInstance` directly and never through the store's lookup, which can write (it recovers
    the initial status of an approval that has none) and would change the version the caller is
-   about to decide against. It needs `get` on `runtimeapprovals` and `agentinstances`, which the
-   webhook's Role already holds, so the chart does not change. A webhook built without an
-   instance reader records `selfApproved` as false. This is distinct from the workflow-executor
-   initiator rule (`IsSelfDecision`), which still refuses unconditionally.
+   about to decide against. It needs `get` on `runtimeapprovals` and `agentinstances` (and, from
+   6c-2, `autonomyclasses`), which the webhook's Role and ClusterRole already hold, so the chart
+   does not change. A webhook built without a reader records `selfApproved` as false. This is
+   distinct from the workflow-executor initiator rule (`IsSelfDecision`), which still refuses
+   unconditionally.
 
    **An approval raised by an agent has no initiator to compare with** (`IsSelfDecision`
    records none for approvals raised by an agent runtime), so a person who holds both
@@ -476,11 +476,37 @@ for a server that stores nothing.
    actions. So the default is to allow it (OD-7o). Four-eyes control is an opt-in
    per policy, as in GitHub's "Prevent self-review" and Azure Pipelines' setting for
    approvers approving their own runs:
-   - A runtime approval policy gains an optional `requireIndependentApprover` (default
-     false; the field's exact home on the Agent or tool policy is decided in T-0462). When
-     it is set, the webhook resolves the owner annotation of the approval's `AgentInstance`
-     and refuses a decision by that owner, as `IsSelfDecision` does for an initiator.
-     Workflow-executor approvals keep their unconditional initiator check.
+   - **Implemented (T-0462 slice 6c-2).** The policy's home is the approval's `AutonomyClass`:
+     `spec.approvalPolicy.requireIndependentApprover` (default false, an optional boolean next
+     to the per-action policies). The approval already pins that class by name and UID, the
+     class is what decides whether an approval is raised at all, and it is cluster-scoped, so
+     only a cluster administrator can set or clear it (a namespace administrator cannot loosen
+     it for their own workspace). The webhook reads the class when the decision is made. For every
+     approval that can still run that is the policy it was raised under: the class's
+     `resourceVersion` is part of the signed action binding (an instance's version is tolerated,
+     a class's is not), so **any edit of the class, this flag included, stops an action pending
+     under the old version from resuming**; the call is re-issued and bound to the new version
+     (the existing ADR-0014 behaviour, now pinned by a test). A decision on such a stranded
+     approval is moot, so judging it by the live flag changes nothing that could run. When the
+     flag is set
+     and the decider is the owner of the invocation (the same match as for `selfApproved`), an
+     **approval** is refused with `403` and the reason, and nothing is written; **rejecting is
+     still allowed**, because it is the safe direction and the owner may want to cancel their
+     own request. A person repeating a decision the approval already holds for them (a lost
+     response) is answered from the record, and the policy is not applied to it, so turning the
+     flag on, or deleting the class, afterwards cannot turn a recorded success into a `403` or a
+     `503`; a decision that would be new is judged. The decision is the same function for the
+     bearer-token and the delegated
+     endpoints. The class is read only when it can matter, that is when the owner is the one
+     approving, and only from the incarnation the approval pinned: a class that is gone, or has
+     been replaced by another incarnation, refuses that approval with `503` instead of the rule
+     silently falling away (the approval is bound to that class and could not run under the
+     replacement anyway). A rejection, and an approval by anyone else, never depend on the class,
+     so a missing class cannot stop a pending approval from being cancelled. The synthetic `supervised` class the resolver falls back to when none
+     is installed is not an object and sets no policy, so a cluster that wants the rule installs
+     a real class. The standalone API server has no owner concept and no action server, so the
+     rule does not apply to it. Workflow-executor approvals keep their unconditional initiator
+     check. A refused attempt is not audited yet (6c-3).
    - Every decision records whether the decider was the instance's owner (`selfApproved`)
      in its evidence, so an auditor can find them whatever the policy said.
    - The guide says plainly that the flag is not separation of duties by itself: the
@@ -951,7 +977,7 @@ compromised action server.
 | The server is used as a confused deputy to run something the caller may not | The `invoke` check by `SubjectAccessReview` happens before the instance is created; the server never forwards the caller's credential or widens it (decision 5) | None identified |
 | **The action server is compromised: invocations** | It holds only `create`, `get` and `list` on `agentinstances` in declared namespaces, no `impersonate`, `bind`, `escalate`, Secrets or key material (decisions 5 and 13). Admission lets its account create an instance only with an owner annotation and never with the routing annotation, and lets no one else set the owner | **Not merely "creating instances":** whoever controls the server can start any Agent in a managed namespace as any owner, because the server chooses the owner it records and the `invoke` check is made by the server, not by admission. The server's integrity is the boundary; its account, image and deployment are in scope of the security review |
 | **The action server is compromised: approvals** | It holds no binding key and no `RuntimeApproval` write. The webhook accepts the delegated call only from its account, re-runs the `SubjectAccessReview` for the attested identity, and applies the independence and version rules (decision 5) | Whoever controls the server can decide an approval as any person who holds the `approve` right for it and is not its submitter. The decision's channel value names the path, so reviewers can see it; the person is not authenticated a second time. In scope of the security review |
-| A person approves the action their own invocation raised | The default allows it (the human-in-the-loop case); a policy that sets `requireIndependentApprover` has the webhook refuse the invocation's owner, resolved from the owner annotation; every decision records `selfApproved` (decision 5, OD-7o) | Where the flag is not set, a person holding both `kognition-chat` and `kognition-approver` can approve what their own invocation raised. Where it is set, the owner can still ask a colleague, so real four-eyes also needs the two roles on different people |
+| A person approves the action their own invocation raised | The default allows it (the human-in-the-loop case); an `AutonomyClass` that sets `requireIndependentApprover` has the webhook refuse the invocation's owner as an approver (rejecting stays allowed), resolved from the owner annotation and read when the decision is made; every decision records `selfApproved` (decision 5, OD-7o, OD-7s) | Where the flag is not set, a person holding both `kognition-chat` and `kognition-approver` can approve what their own invocation raised. Where it is set, the owner can still ask a colleague, so real four-eyes also needs the two roles on different people. Only a cluster administrator can clear the flag, and a refused attempt is not audited until 6c-3 |
 | `kubectl create --dry-run=server` commits a decision | `dryRun` is refused on every kind (decision 12) | None identified |
 | `system:auth-delegator` widens the server's account | It is the Kubernetes-documented binding for an extension server. It grants cluster-wide `create` on `tokenreviews` and `subjectaccessreviews`, and nothing else | A compromised server can ask the kube-apiserver whether any token is valid and what any identity may do. It learns validity and permissions, not content |
 | Prompts and results land in the kube-apiserver's audit log | The guide says to audit `actions.kognition.dev` at `Metadata`; the server logs no content (decision 14) | An operator who audits at `Request` or `RequestResponse` stores the content in a log the operator owns |
@@ -987,6 +1013,7 @@ compromised action server.
 | OD-7p | The protected prefix and the rule's details, which the 2026-12-04 text left open ("the protected prefix (below)") or did not state. | **Proposed 2026-12-09, implemented in T-0462 slice 5 (#112), awaiting the owners' confirmation:** the prefix is `actions.kognition.dev/` with four keys (`owner`, `owner-uid`, `conversation-id`, `client-token`); the server's account is also refused an owner reference, any update, and a `conversation_id` that is not empty or derived; the `AgentJob` hook refuses the prefix and the controller leaves it out of the job-to-instance copy; the standalone API server refuses the prefix from everyone (`ReservedAnnotationGuard`), since it has no action server (decision 5). Cheap to change before the chart and the server's create path ship. | T-0462 |
 | OD-7q | What may the action server attest to the webhook, and when may the endpoint be enabled? | **Proposed 2026-12-09, implemented in T-0462 slice 6b, awaiting the owners' confirmation (the security review of 6b and 6c may settle it):** the attested identity must be a person's, not a `system:` username, not in `system:masters` or `system:unauthenticated`, with only printable characters; the audience of the server's token must not also authenticate against the API server (the webhook asks, with an audience-less `TokenReview`; a URL-shaped audience is also refused); the account is a forbidden subject on every approval endpoint as soon as it is named; and the two variables that enable the endpoint are not set on a real deployment before 6c-3 (the audit work; the channel evidence landed in 6c-1). A cluster-admin or a service account decides through the bearer-token endpoint. | T-0462 |
 | OD-7r | What does the decision evidence say, and what if the owner cannot be determined? | **Proposed 2026-12-10, implemented in T-0462 slice 6c-1, awaiting the owners' confirmation:** `channel` (`bearer-token`, `action-api`, `standalone-api`) is set by the endpoint, never the caller; `selfApproved` is true only when the decider matches the owner recorded on the exact instance the approval references (same username; same UID when one was recorded); absent means false; a lookup that cannot be answered refuses the decision (`503`) instead of recording a guess; a webhook without an instance reader records false. Recorded in the frozen decision evidence, so no new object. | T-0462 |
+| OD-7s | Where does `requireIndependentApprover` live, and what exactly does it refuse? | **Proposed 2026-12-10, implemented in T-0462 slice 6c-2, awaiting the owners' confirmation:** on the approval's `AutonomyClass` (`spec.approvalPolicy.requireIndependentApprover`, default false): the approval already pins the class, the class already carries the approval policy, and being cluster-scoped it can be set only by a cluster administrator. It is judged when the decision is made, against the class incarnation the approval pinned. Because the class's `resourceVersion` is part of the signed action binding, any edit of the class (this flag included) stops an action pending under the old version from resuming, as for every class change since ADR-0014, so the live flag and the flag the approval was raised under agree for everything that can still run. A gone or replaced class refuses the owner's approval with `503` rather than dropping the rule; it is read only when the owner approves a decision that would be new, so it never blocks a rejection, someone else's approval, or the repeat of a recorded decision. It refuses only **approving** by the invocation's owner; rejecting stays allowed. The alternative, a snapshot of the flag in the approval's spec, would put a new field in the HMAC-bound action and change all three gateways; it can be added later if pinned-at-creation semantics are wanted. | T-0462 |
 
 ## Owner decisions and review history
 
