@@ -480,7 +480,7 @@ func runControllerWithManager(
 	if options.disableWebhooks && os.Getenv(runtimeapproval.WorkflowExecutorPrincipalsEnvironmentVariable) != "" {
 		return fmt.Errorf("configured Workflow execution bindings cannot disable admission webhooks")
 	}
-	bindingOptions = append(bindingOptions, webhook.WithAuditLog(auditLog), webhook.WithRuntimeApprovalDecisionStore(st, runtimeApprovalAdmissionUsernamesFromEnv()...), webhook.WithWorkflowRunSubmissions(workflowSubmissions))
+	bindingOptions = append(bindingOptions, webhook.WithAuditLog(auditLog), webhook.WithRuntimeApprovalDecisionStore(st, runtimeApprovalAdmissionUsernamesFromEnv()...), webhook.WithDelegatedApprovals(delegatedApprovalsFromEnv()), webhook.WithWorkflowRunSubmissions(workflowSubmissions))
 	if err := setupWebhooks(options.disableWebhooks, func() error {
 		return webhook.SetupWithManager(mgr, chain, logger, bindingOptions...)
 	}); err != nil {
@@ -588,7 +588,7 @@ func runResourceWebhooksWithManager(options controllerOptions, logger *zap.Logge
 	if err != nil {
 		return err
 	}
-	bindingOptions = append(bindingOptions, webhook.WithAuditLog(observability.NewCognitiveAuditLog(auditStore)), webhook.WithRuntimeApprovalDecisionStore(st, runtimeApprovalAdmissionUsernamesFromEnv()...))
+	bindingOptions = append(bindingOptions, webhook.WithAuditLog(observability.NewCognitiveAuditLog(auditStore)), webhook.WithRuntimeApprovalDecisionStore(st, runtimeApprovalAdmissionUsernamesFromEnv()...), webhook.WithDelegatedApprovals(delegatedApprovalsFromEnv()))
 	if err := webhook.SetupWithManager(mgr, admission.NewChain(mutating, validating), logger, bindingOptions...); err != nil {
 		return fmt.Errorf("setup resource admission: %w", err)
 	}

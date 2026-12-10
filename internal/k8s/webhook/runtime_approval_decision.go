@@ -141,14 +141,6 @@ func bearerToken(value string) string {
 	return token
 }
 
-func authorizationExtra(extra map[string]authenticationv1.ExtraValue) map[string]authorizationv1.ExtraValue {
-	converted := make(map[string]authorizationv1.ExtraValue, len(extra))
-	for key, values := range extra {
-		converted[key] = authorizationv1.ExtraValue(values)
-	}
-	return converted
-}
-
 func callerExtra(extra map[string]authenticationv1.ExtraValue) map[string][]string {
 	converted := make(map[string][]string, len(extra))
 	for key, values := range extra {

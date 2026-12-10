@@ -333,6 +333,37 @@ lost response is retried. Any other call on an approval that is already decided,
 person's or a stale version's, is `409` with a neutral body that does not say who decided.
 Before this, such a call was told `200` and the decided approval.
 
+#### Delegated endpoints for the aggregated action server
+
+The resource webhook also serves `POST /runtimeapprovals/delegated/decision` and
+`/runtimeapprovals/delegated/reconcile` for the aggregated action server (ADR-0035), so the
+server can record a person's decision without holding the binding keys or becoming a second
+writer. They are registered only when `KOGNITION_ACTION_SERVER_SERVICE_ACCOUNT` and
+`KOGNITION_ACTION_SERVER_TOKEN_AUDIENCE` are both set. The caller is the one configured
+service account, proven with a projected token that has its own audience: `TokenReview` is
+asked for that audience, the audience must be reported back, the username must match exactly,
+and the token must be bound to a pod. A default-audience token for the same account, a token
+bound to nothing or to a Secret, and a token for any other account are refused. The call
+carries the person's identity as the aggregator forwarded it; the webhook asks the cluster
+what that person may do, with the same `SubjectAccessReview` and the same shared rules as for
+a bearer token, and records the decision under the person's username and the token-review
+issuer, so the independence rule still matches. The attested identity must be a person's: a
+`system:` username, the `system:masters` and `system:unauthenticated` groups and any name with a
+non-printable character are refused, so a compromised server cannot attest a cluster-admin or a
+look-alike of the requester; a cluster-admin or a service account decides through the
+bearer-token endpoint. The token's audience is kept apart from the API server's by asking: the
+webhook also reviews the same token with no audience, which the API server judges against its
+own audiences, and refuses it if it authenticates there, because it would then be the account's
+ordinary API credential (a name check cannot do this, since the cluster's API audiences can be
+an ordinary name; a URL-shaped audience is also refused at configuration). The server's own account is a forbidden
+subject on every approval endpoint, as soon as it is named. Do not enable the delegated
+endpoints on a real deployment until the platform records the channel and writes the audit
+entries for them (the next slice): until then a relayed decision is indistinguishable from a
+direct one. Whoever controls the action server can attest any person who is not refused above and
+could decide (ADR-0035 records this residual); the webhook's own review bounds it to people who
+could already decide. The control namespace is part of the trust boundary: the webhook's port
+is open to every source, and the token is the only gate.
+
 Execution-plane accounts are explicit in
 `KOGNITION_RUNTIME_APPROVAL_TOOL_SERVICE_ACCOUNT`,
 `KOGNITION_RUNTIME_APPROVAL_MEMORY_SERVICE_ACCOUNT` and
