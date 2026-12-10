@@ -235,6 +235,9 @@ func (s *StoreAdapter) DecideRuntimeApproval(ctx context.Context, workspace, inv
 	if decision.ExpectedResourceVersion <= 0 || !runtimeapproval.ValidDecisionActor(decision.Issuer, decision.Subject) {
 		return api.RuntimeApproval{}, false, fmt.Errorf("RuntimeApproval decision requires expected resource version and canonical actor")
 	}
+	if decision.Channel != "" && !runtimeapproval.ValidDecisionChannel(decision.Channel) {
+		return api.RuntimeApproval{}, false, fmt.Errorf("RuntimeApproval decision channel %q is not a decision channel", decision.Channel)
+	}
 	selfDecision := false
 	approval, applied, err := s.transitionKubernetesRuntimeApprovalDecision(ctx, workspace, invocationID, decision.ExpectedResourceVersion, func(approval *api.RuntimeApproval, effectiveNow time.Time) bool {
 		if runtimeapproval.IsSelfDecision(*approval, decision.Issuer, decision.Subject) {
@@ -251,6 +254,7 @@ func (s *StoreAdapter) DecideRuntimeApproval(ctx context.Context, workspace, inv
 		now := s.runtimeApprovalNow()
 		approval.Status.DecidedAt = &now
 		runtimeapproval.PopulateDecisionAudit(approval)
+		runtimeapproval.SetDecisionEvidence(approval, decision.Channel, decision.SelfApproved)
 		return true
 	})
 	if selfDecision {

@@ -318,6 +318,9 @@ func (s *Store) DecideRuntimeApproval(ctx context.Context, workspace, invocation
 	if decision.ExpectedResourceVersion <= 0 || !runtimeapproval.ValidDecisionActor(decision.Issuer, decision.Subject) {
 		return api.RuntimeApproval{}, false, fmt.Errorf("RuntimeApproval decision requires expected resource version and canonical actor")
 	}
+	if decision.Channel != "" && !runtimeapproval.ValidDecisionChannel(decision.Channel) {
+		return api.RuntimeApproval{}, false, fmt.Errorf("RuntimeApproval decision channel %q is not a decision channel", decision.Channel)
+	}
 	selfDecision := false
 	approval, applied, err := s.transitionRuntimeApprovalDecision(ctx, workspace, invocationID, decision.ExpectedResourceVersion, func(approval *api.RuntimeApproval, now time.Time) bool {
 		if runtimeapproval.IsSelfDecision(*approval, decision.Issuer, decision.Subject) {
@@ -333,6 +336,7 @@ func (s *Store) DecideRuntimeApproval(ctx context.Context, workspace, invocation
 		}
 		approval.Status.DecidedAt = timePointer(now.UTC())
 		runtimeapproval.PopulateDecisionAudit(approval)
+		runtimeapproval.SetDecisionEvidence(approval, decision.Channel, decision.SelfApproved)
 		return true
 	})
 	if selfDecision {

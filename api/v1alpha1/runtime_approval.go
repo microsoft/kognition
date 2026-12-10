@@ -146,6 +146,13 @@ type RuntimeApprovalDecisionAuditPayload struct {
 	Issuer       string    `json:"issuer,omitempty" yaml:"issuer,omitempty"`
 	Subject      string    `json:"subject,omitempty" yaml:"subject,omitempty"`
 	DecidedAt    time.Time `json:"decidedAt" yaml:"decidedAt"`
+	// Channel is how the human decision arrived: bearer-token, action-api or standalone-api. It is
+	// empty on a decision that no person made and on one recorded before channels were.
+	Channel string `json:"channel,omitempty" yaml:"channel,omitempty"`
+	// SelfApproved is true when the person who decided is the owner the aggregated action API
+	// recorded on the invocation the approval was raised for. Absent means false, and is
+	// meaningful only with a channel.
+	SelfApproved bool `json:"selfApproved,omitempty" yaml:"selfApproved,omitempty"`
 }
 
 // RuntimeApprovalClaimant identifies the gateway process incarnation that owns

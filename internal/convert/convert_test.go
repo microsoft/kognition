@@ -962,7 +962,7 @@ func TestRuntimeApprovalRoundTripPreservesFoundationFields(t *testing.T) {
 			Claimant:     &api.RuntimeApprovalClaimant{WorkloadUID: "workload-uid", ContainerID: "container-id", ProcessStartNonce: "process-nonce", ClaimedAt: decidedAt, LastHeartbeat: decidedAt, LeaseDeadline: &leaseDeadline},
 			FencingToken: 4, TerminationProofRef: "termination-proof", ReconciliationEvidenceRef: "reconciliation-evidence",
 			ReconciledByIssuer: "reconcile-issuer", ReconciledBySubject: "reconcile-subject",
-			DecisionAudit: &api.RuntimeApprovalDecisionAudit{ID: "rad-test", Payload: api.RuntimeApprovalDecisionAuditPayload{Workspace: "team-a", InvocationID: "invocation-a", ApprovalUID: "approval-uid", Decision: api.RuntimeApprovalDecisionApproved, Issuer: "issuer", Subject: "subject", DecidedAt: decidedAt}},
+			DecisionAudit: &api.RuntimeApprovalDecisionAudit{ID: "rad-test", Payload: api.RuntimeApprovalDecisionAuditPayload{Workspace: "team-a", InvocationID: "invocation-a", ApprovalUID: "approval-uid", Decision: api.RuntimeApprovalDecisionApproved, Issuer: "issuer", Subject: "subject", DecidedAt: decidedAt, Channel: "action-api", SelfApproved: true}},
 		},
 	}
 	out := convert.RuntimeApprovalFromK8s(convert.RuntimeApprovalToK8s(in))

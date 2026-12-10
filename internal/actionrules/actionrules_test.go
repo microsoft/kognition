@@ -88,7 +88,107 @@ func (s *recordingStore) DecideRuntimeApproval(_ context.Context, _, _ string, d
 }
 
 func validRequest() ApprovalRequest {
-	return ApprovalRequest{Namespace: "team-a", InvocationID: "inv-1", Name: runtimeapproval.CanonicalName("team-a", "inv-1"), Decision: "approve", ExpectedResourceVersion: 7}
+	return ApprovalRequest{Namespace: "team-a", InvocationID: "inv-1", Name: runtimeapproval.CanonicalName("team-a", "inv-1"), Decision: "approve", ExpectedResourceVersion: 7, Channel: runtimeapproval.ChannelBearerToken}
+}
+
+// fakeOwners answers who owns the invocation an approval was raised for.
+type fakeOwners struct {
+	owner  Owner
+	err    error
+	called int
+	asked  struct{ namespace, invocationID string }
+}
+
+func (f *fakeOwners) ApprovalOwner(_ context.Context, namespace, invocationID string) (Owner, error) {
+	f.called++
+	f.asked.namespace, f.asked.invocationID = namespace, invocationID
+	return f.owner, f.err
+}
+
+// Every decision records how it arrived, and whether the person who made it owns the invocation
+// the approval was raised for. The owner is looked up after the person has been authorized, and
+// the store only records the answer.
+func TestDecideApprovalRecordsTheChannelAndWhetherTheDeciderOwnsTheInvocation(t *testing.T) {
+	caller := Caller{Username: "carol", UID: "u-2"}
+	for name, test := range map[string]struct {
+		owners  *fakeOwners
+		channel string
+		self    bool
+	}{
+		"the owner decides":                   {&fakeOwners{owner: Owner{Username: "carol"}}, runtimeapproval.ChannelActionAPI, true},
+		"the owner decides, UIDs agree":       {&fakeOwners{owner: Owner{Username: "carol", UID: "u-2"}}, runtimeapproval.ChannelBearerToken, true},
+		"another person owns it":              {&fakeOwners{owner: Owner{Username: "alice"}}, runtimeapproval.ChannelActionAPI, false},
+		"the owner's name, another UID":       {&fakeOwners{owner: Owner{Username: "carol", UID: "other"}}, runtimeapproval.ChannelActionAPI, false},
+		"nobody is recorded as the owner":     {&fakeOwners{}, runtimeapproval.ChannelBearerToken, false},
+		"a look-alike name":                   {&fakeOwners{owner: Owner{Username: "Carol"}}, runtimeapproval.ChannelBearerToken, false},
+		"no owner lookup is configured (nil)": {nil, runtimeapproval.ChannelStandaloneAPI, false},
+	} {
+		approvals := &recordingStore{}
+		decider := NewApprovalDecider(&recordingReviewer{allowed: true}, approvals)
+		if test.owners != nil {
+			decider = decider.WithOwners(test.owners)
+		}
+		request := validRequest()
+		request.Channel = test.channel
+		if _, refusal := decider.Decide(context.Background(), caller, request); refusal != nil {
+			t.Fatalf("%s: refused: %v", name, refusal)
+		}
+		if got := approvals.decision; got.Channel != test.channel || got.SelfApproved != test.self {
+			t.Errorf("%s: recorded channel %q self %v, want %q %v", name, got.Channel, got.SelfApproved, test.channel, test.self)
+		}
+		if test.owners != nil && (test.owners.asked.namespace != "team-a" || test.owners.asked.invocationID != "inv-1") {
+			t.Errorf("%s: the owner was asked for %+v", name, test.owners.asked)
+		}
+	}
+}
+
+// The owner is looked up only for a person who has been authorized, and a lookup that cannot be
+// answered refuses the decision: the evidence must not be guessed.
+func TestDecideApprovalOwnerLookupFailsClosedAndComesAfterAuthorization(t *testing.T) {
+	for name, test := range map[string]struct {
+		err  error
+		kind Kind
+	}{
+		"the lookup fails":              {errors.New("down"), KindUnavailable},
+		"the approval is not found":     {store.ErrNotFound, KindNotFound},
+		"the lookup reports a conflict": {store.ErrConflict, KindUnavailable},
+	} {
+		owners, approvals := &fakeOwners{err: test.err}, &recordingStore{}
+		_, refusal := NewApprovalDecider(&recordingReviewer{allowed: true}, approvals).WithOwners(owners).Decide(context.Background(), Caller{Username: "carol"}, validRequest())
+		if refusal == nil || refusal.Kind != test.kind {
+			t.Errorf("%s: got %+v, want %s", name, refusal, test.kind)
+		}
+		if approvals.called != 0 {
+			t.Errorf("%s: a decision was written without its evidence", name)
+		}
+	}
+	for name, test := range map[string]struct {
+		reviewer Reviewer
+		caller   Caller
+	}{
+		"not allowed":  {&recordingReviewer{allowed: false}, Caller{Username: "carol"}},
+		"review error": {&recordingReviewer{err: errors.New("down")}, Caller{Username: "carol"}},
+		"forbidden":    {&recordingReviewer{allowed: true}, Caller{Username: "system:serviceaccount:kognition-system:kognition-action-server"}},
+		"no username":  {&recordingReviewer{allowed: true}, Caller{}},
+	} {
+		owners := &fakeOwners{}
+		_, _ = NewApprovalDecider(test.reviewer, &recordingStore{}, "system:serviceaccount:kognition-system:kognition-action-server").WithOwners(owners).Decide(context.Background(), test.caller, validRequest())
+		if owners.called != 0 {
+			t.Errorf("%s: the owner was looked up for a caller who was refused", name)
+		}
+	}
+}
+
+func TestDecideApprovalRequiresAKnownChannel(t *testing.T) {
+	for name, channel := range map[string]string{"none": "", "unknown": "grpc", "padded": "action-api ", "wrong case": "Action-API"} {
+		request := validRequest()
+		request.Channel = channel
+		approvals := &recordingStore{}
+		_, refusal := NewApprovalDecider(&recordingReviewer{allowed: true}, approvals).Decide(context.Background(), Caller{Username: "carol"}, request)
+		if refusal == nil || refusal.Kind != KindInvalid || approvals.called != 0 {
+			t.Errorf("%s: got %+v, store calls %d, want an invalid request and no write", name, refusal, approvals.called)
+		}
+	}
 }
 
 func TestDecideApprovalReviewsTheCallerForTheDecisionSubresourceThenWrites(t *testing.T) {

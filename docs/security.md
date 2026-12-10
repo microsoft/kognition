@@ -356,10 +356,16 @@ webhook also reviews the same token with no audience, which the API server judge
 own audiences, and refuses it if it authenticates there, because it would then be the account's
 ordinary API credential (a name check cannot do this, since the cluster's API audiences can be
 an ordinary name; a URL-shaped audience is also refused at configuration). The server's own account is a forbidden
-subject on every approval endpoint, as soon as it is named. Do not enable the delegated
-endpoints on a real deployment until the platform records the channel and writes the audit
-entries for them (the next slice): until then a relayed decision is indistinguishable from a
-direct one. Whoever controls the action server can attest any person who is not refused above and
+subject on every approval endpoint, as soon as it is named. Every decision's frozen evidence
+records its `channel` (`bearer-token`, `action-api` or `standalone-api`), set by the endpoint
+that took the request, and `selfApproved`: whether the decider is the owner the action API
+recorded on the exact `AgentInstance` the approval references (the same username and, when one
+was recorded, the same UID; an instance that is gone or was recreated has no owner). The owner
+is looked up only after the caller is authorized, and a lookup that cannot be answered refuses
+the decision with `503`, because the answer is evidence. Do not enable the delegated
+endpoints on a real deployment until the platform also writes the audit
+entries for them (slice 6c-3): the evidence names the channel, but the audit trail does not yet
+attribute a relayed decision to the server's account. Whoever controls the action server can attest any person who is not refused above and
 could decide (ADR-0035 records this residual); the webhook's own review bounds it to people who
 could already decide. The control namespace is part of the trust boundary: the webhook's port
 is open to every source, and the token is the only gate.

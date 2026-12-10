@@ -167,6 +167,9 @@ type RuntimeApprovalDecisionAuditPayload struct {
 	Issuer       string      `json:"issuer,omitempty"`
 	Subject      string      `json:"subject,omitempty"`
 	DecidedAt    metav1.Time `json:"decidedAt"`
+	// +kubebuilder:validation:Enum=bearer-token;action-api;standalone-api
+	Channel      string `json:"channel,omitempty"`
+	SelfApproved bool   `json:"selfApproved,omitempty"`
 }
 
 type RuntimeApprovalClaimant struct {

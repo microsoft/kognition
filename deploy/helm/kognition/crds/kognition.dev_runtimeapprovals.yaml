@@ -539,6 +539,9 @@ spec:
                         minLength: 1
                         maxLength: 128
                         type: string
+                      channel:
+                        enum: [bearer-token, action-api, standalone-api]
+                        type: string
                       decidedAt:
                         format: date-time
                         type: string
@@ -552,6 +555,8 @@ spec:
                       issuer:
                         maxLength: 512
                         type: string
+                      selfApproved:
+                        type: boolean
                       subject:
                         maxLength: 512
                         type: string

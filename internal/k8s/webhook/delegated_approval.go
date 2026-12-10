@@ -243,6 +243,13 @@ func NewDelegatedRuntimeApprovalDecisionHandler(config DelegatedApprovalConfig, 
 	}
 }
 
+// WithOwners makes the handler record, with each decision, whether the person the action server
+// attests owns the invocation the approval was raised for.
+func (h *DelegatedRuntimeApprovalDecisionHandler) WithOwners(owners actionrules.OwnerLookup) *DelegatedRuntimeApprovalDecisionHandler {
+	h.decider.WithOwners(owners)
+	return h
+}
+
 func (h *DelegatedRuntimeApprovalDecisionHandler) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 	var input delegatedDecisionRequest
 	if !readDelegatedRequest(response, request, &input) {
@@ -250,6 +257,7 @@ func (h *DelegatedRuntimeApprovalDecisionHandler) ServeHTTP(response http.Respon
 	}
 	decisionRequest := actionrules.ApprovalRequest{
 		Namespace: input.Namespace, Name: input.Name, InvocationID: input.InvocationID, Decision: input.Decision, ExpectedResourceVersion: input.ExpectedResourceVersion,
+		Channel: runtimeapproval.ChannelActionAPI,
 	}
 	if _, refusal := decisionRequest.Validate(); refusal != nil {
 		writeDelegatedRefusal(response, refusal)

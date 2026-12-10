@@ -1618,9 +1618,23 @@ func TestEnvtest_RuntimeApprovalStatusSubresourceCASAndImmutability(t *testing.T
 	approval.Status.DecisionAudit = &k8sapi.RuntimeApprovalDecisionAudit{ID: "rad-test", Payload: k8sapi.RuntimeApprovalDecisionAuditPayload{
 		Workspace: "default", InvocationID: approval.Spec.InvocationID, ApprovalUID: string(approval.UID), Decision: "Approved",
 		Issuer: approval.Status.DecidedByIssuer, Subject: approval.Status.DecidedBySubject, DecidedAt: decidedAt,
+		Channel: "action-api", SelfApproved: true,
 	}}
 	if err := envState.ctrlClient.Status().Update(ctx, approval); err != nil {
 		t.Fatalf("decide RuntimeApproval with atomic evidence: %v", err)
+	}
+	// The real CRD schema must keep the evidence: a field it does not declare is pruned silently.
+	persisted := &k8sapi.RuntimeApproval{}
+	if err := envState.ctrlClient.Get(ctx, client.ObjectKeyFromObject(approval), persisted); err != nil {
+		t.Fatal(err)
+	}
+	if got := persisted.Status.DecisionAudit.Payload; got.Channel != "action-api" || !got.SelfApproved {
+		t.Fatalf("the API server did not keep the decision evidence: channel %q, selfApproved %v", got.Channel, got.SelfApproved)
+	}
+	forged := persisted.DeepCopy()
+	forged.Status.DecisionAudit.Payload.SelfApproved = false
+	if err := envState.ctrlClient.Status().Update(ctx, forged); !apierrors.IsInvalid(err) {
+		t.Fatalf("rewriting the recorded evidence error = %v, want invalid", err)
 	}
 	stale.Status.DecisionState = "Rejected"
 	if err := envState.ctrlClient.Status().Update(ctx, stale); !apierrors.IsConflict(err) {

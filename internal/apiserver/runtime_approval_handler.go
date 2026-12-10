@@ -58,6 +58,7 @@ func (s *Server) handleRuntimeApprovalDecision(response http.ResponseWriter, req
 	}
 	updated, applied, err := s.runtimeApprovals.DecideRuntimeApproval(request.Context(), workspace, input.InvocationID, store.RuntimeApprovalDecision{
 		Decision: decision, ExpectedResourceVersion: input.ExpectedResourceVersion, Issuer: identity.Issuer, Subject: identity.Subject,
+		Channel: runtimeapproval.ChannelStandaloneAPI,
 	})
 	if err != nil {
 		writeRuntimeApprovalStoreError(response, err, "decision failed")

@@ -465,6 +465,8 @@ func equalRuntimeApprovalDecisionAudit(previous, current *api.RuntimeApprovalDec
 		previousPayload.Decision == currentPayload.Decision &&
 		previousPayload.Issuer == currentPayload.Issuer &&
 		previousPayload.Subject == currentPayload.Subject &&
+		previousPayload.Channel == currentPayload.Channel &&
+		previousPayload.SelfApproved == currentPayload.SelfApproved &&
 		previousPayload.DecidedAt.UTC().Truncate(time.Second).Equal(currentPayload.DecidedAt.UTC().Truncate(time.Second))
 }
 
