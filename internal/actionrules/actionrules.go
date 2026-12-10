@@ -127,13 +127,17 @@ type ApprovalStore interface {
 	DecideRuntimeApproval(ctx context.Context, namespace, invocationID string, decision store.RuntimeApprovalDecision) (approval api.RuntimeApproval, applied bool, err error)
 }
 
-// ApprovalRequest names the approval to decide, the decision and the version the caller saw.
+// ApprovalRequest names the approval to decide, the decision, the version the caller saw and the
+// channel the decision arrived by.
 type ApprovalRequest struct {
 	Namespace               string
 	Name                    string
 	InvocationID            string
 	Decision                string // "approve" or "reject"
 	ExpectedResourceVersion int64
+	// Channel is how the decision arrived (runtimeapproval.Channel*). Each entry point sets its
+	// own; it is recorded with the decision.
+	Channel string
 }
 
 // Validate checks the request is well formed and returns the stored decision value. It
@@ -142,6 +146,9 @@ type ApprovalRequest struct {
 func (r ApprovalRequest) Validate() (string, *Error) {
 	if r.Namespace == "" || r.Name == "" || r.InvocationID == "" || r.ExpectedResourceVersion <= 0 || r.Name != runtimeapproval.CanonicalName(r.Namespace, r.InvocationID) {
 		return "", &Error{Kind: KindInvalid, Message: "invalid RuntimeApproval target"}
+	}
+	if !runtimeapproval.ValidDecisionChannel(r.Channel) {
+		return "", &Error{Kind: KindInvalid, Message: "invalid decision channel"}
 	}
 	switch r.Decision {
 	case "approve":
@@ -152,6 +159,27 @@ func (r ApprovalRequest) Validate() (string, *Error) {
 	return "", &Error{Kind: KindInvalid, Message: "decision must be approve or reject"}
 }
 
+// Owner is who the aggregated action API recorded as the owner of an invocation. An empty
+// Username means none is recorded: the invocation was created some other way.
+type Owner struct {
+	Username string
+	UID      string
+}
+
+// IsCaller reports whether the caller is the owner. The username must be identical, and when a UID
+// was recorded it must be too, so a deleted and recreated account that reuses a name is not the
+// owner (the same rule as for reading a result, ADR-0035 decision 4).
+func (o Owner) IsCaller(caller Caller) bool {
+	return o.Username != "" && o.Username == caller.Username && (o.UID == "" || o.UID == caller.UID)
+}
+
+// OwnerLookup finds the owner of the invocation an approval was raised for. It returns the zero
+// Owner for an approval that was not raised for an owned invocation, store.ErrNotFound for an
+// approval that does not exist, and any other error for a lookup that cannot be answered.
+type OwnerLookup interface {
+	ApprovalOwner(ctx context.Context, namespace, invocationID string) (Owner, error)
+}
+
 // ApprovalDecider decides a RuntimeApproval for a Caller. It is the one decision function
 // that every channel calls; the webhook stays the only writer because only it constructs one
 // with a store.
@@ -159,6 +187,7 @@ type ApprovalDecider struct {
 	reviewer  Reviewer
 	store     ApprovalStore
 	forbidden map[string]struct{}
+	owners    OwnerLookup
 }
 
 // NewApprovalDecider builds the decider. forbiddenSubjects can never decide an approval
@@ -173,10 +202,18 @@ func NewApprovalDecider(reviewer Reviewer, approvals ApprovalStore, forbiddenSub
 	return &ApprovalDecider{reviewer: reviewer, store: approvals, forbidden: forbidden}
 }
 
+// WithOwners lets the decider record, with each decision, whether the person who made it owns the
+// invocation the approval was raised for. Without it nobody is recorded as the owner.
+func (d *ApprovalDecider) WithOwners(owners OwnerLookup) *ApprovalDecider {
+	d.owners = owners
+	return d
+}
+
 // Decide validates the request, refuses a forbidden subject, asks the cluster whether the
 // caller holds the verb on the approval's `decision` subresource, and records the decision
-// with the token-review issuer and the caller's username. Nothing is written unless every
-// check passed.
+// with the token-review issuer, the caller's username, the channel, and whether the caller owns
+// the invocation. Nothing is written unless every check passed, and the owner is looked up only
+// for a caller who has been authorized; a lookup that cannot be answered refuses the decision.
 func (d *ApprovalDecider) Decide(ctx context.Context, caller Caller, request ApprovalRequest) (api.RuntimeApproval, *Error) {
 	decision, refusal := request.Validate()
 	if refusal != nil {
@@ -200,8 +237,20 @@ func (d *ApprovalDecider) Decide(ctx context.Context, caller Caller, request App
 	if !allowed {
 		return api.RuntimeApproval{}, &Error{Kind: KindForbidden, Message: "forbidden"}
 	}
+	selfApproved := false
+	if d.owners != nil {
+		owner, err := d.owners.ApprovalOwner(ctx, request.Namespace, request.InvocationID)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			return api.RuntimeApproval{}, &Error{Kind: KindNotFound, Message: "RuntimeApproval not found"}
+		case err != nil:
+			return api.RuntimeApproval{}, &Error{Kind: KindUnavailable, Message: "owner lookup unavailable"}
+		}
+		selfApproved = owner.IsCaller(caller)
+	}
 	approval, applied, err := d.store.DecideRuntimeApproval(ctx, request.Namespace, request.InvocationID, store.RuntimeApprovalDecision{
 		Decision: decision, ExpectedResourceVersion: request.ExpectedResourceVersion, Issuer: TokenReviewIssuer, Subject: caller.Username,
+		Channel: request.Channel, SelfApproved: selfApproved,
 	})
 	switch {
 	case err == nil:

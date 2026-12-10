@@ -136,6 +136,7 @@ func runtimeApprovalStatusToK8s(in api.RuntimeApprovalStatus) k8s.RuntimeApprova
 				ApprovalUID: in.DecisionAudit.Payload.ApprovalUID, Decision: in.DecisionAudit.Payload.Decision,
 				Issuer: in.DecisionAudit.Payload.Issuer, Subject: in.DecisionAudit.Payload.Subject,
 				DecidedAt: metav1.NewTime(in.DecisionAudit.Payload.DecidedAt),
+				Channel:   in.DecisionAudit.Payload.Channel, SelfApproved: in.DecisionAudit.Payload.SelfApproved,
 			},
 		}
 	}
@@ -169,6 +170,7 @@ func runtimeApprovalStatusFromK8s(in k8s.RuntimeApprovalStatus) api.RuntimeAppro
 				ApprovalUID: in.DecisionAudit.Payload.ApprovalUID, Decision: in.DecisionAudit.Payload.Decision,
 				Issuer: in.DecisionAudit.Payload.Issuer, Subject: in.DecisionAudit.Payload.Subject,
 				DecidedAt: in.DecisionAudit.Payload.DecidedAt.Time,
+				Channel:   in.DecisionAudit.Payload.Channel, SelfApproved: in.DecisionAudit.Payload.SelfApproved,
 			},
 		}
 	}

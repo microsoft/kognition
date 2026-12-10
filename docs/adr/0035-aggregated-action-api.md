@@ -440,12 +440,32 @@ for a server that stores nothing.
    endpoints cannot be enabled), so the server's own token cannot decide through the
    bearer-token path either. The reconciliation handler of the bearer-token endpoint moved onto
    the same function, with unchanged messages. A test runs the independence rule through both
-   channels. **Not yet done:** the `channel` evidence field and the audit work (decision 8) are
-   slice 6c; until then a delegated decision is recorded exactly like a direct one, and the
-   endpoint is unreachable because nothing sets its two variables. **Do not set the two
-   variables on a real deployment before 6c lands:** a decision relayed by the action server
-   would be indistinguishable from a direct one, which weakens non-repudiation against a
-   compromised server.
+   channels. **Not yet done:** the audit work (decision 8) is slice 6c-3, and the
+   `requireIndependentApprover` policy is 6c-2. **Do not set the two
+   variables on a real deployment before 6c-3 lands:** the decision's evidence names the
+   channel now (below), but the audit trail does not yet attribute a relayed decision to the
+   server's account.
+
+   **Implemented (T-0462 slice 6c-1): decision evidence.** The decision's evidence
+   (`Status.DecisionAudit.Payload`, written atomically with the decision and frozen by the
+   admission validator and a CRD rule) gains two fields. `channel` is `bearer-token`,
+   `action-api` or `standalone-api`, set by the endpoint that took the request, never by the
+   caller; a value outside that set is refused by the store and by the CRD schema. `selfApproved`
+   is true when the decider is the owner the action API recorded on the exact `AgentInstance`
+   the approval references: the username must be identical and, when a UID was recorded, the UID
+   too (the rule for reading a result, decision 4), and an instance that is gone, recreated
+   under the same name (UID differs) or has no owner annotation has no owner. An absent
+   `selfApproved` means false, so evidence written before this change reads as "not the owner".
+   The lookup runs only after the caller has been authorized, so an unauthorized caller learns
+   nothing from it; a lookup that cannot be answered refuses the decision with `503` and writes
+   nothing, because the answer is evidence; an approval that does not exist has no owner here and
+   the decision itself answers for it. The lookup reads the `RuntimeApproval` and the
+   `AgentInstance` directly and never through the store's lookup, which can write (it recovers
+   the initial status of an approval that has none) and would change the version the caller is
+   about to decide against. It needs `get` on `runtimeapprovals` and `agentinstances`, which the
+   webhook's Role already holds, so the chart does not change. A webhook built without an
+   instance reader records `selfApproved` as false. This is distinct from the workflow-executor
+   initiator rule (`IsSelfDecision`), which still refuses unconditionally.
 
    **An approval raised by an agent has no initiator to compare with** (`IsSelfDecision`
    records none for approvals raised by an agent runtime), so a person who holds both
@@ -965,7 +985,8 @@ compromised action server.
 | OD-7n | Idempotency and existence disclosure. | **Confirmed 2026-12-04:** an owner-scoped `clientToken` makes create idempotent, and a non-owner's read is `404` (decision 12). | T-0462 |
 | OD-7o | Can a person approve an action raised by their own invocation? | **Decided 2026-12-04:** yes by default, as in agent frameworks and GitHub; an opt-in `requireIndependentApprover` policy flag makes the webhook refuse the invocation's owner (GitHub's "Prevent self-review", Azure Pipelines' setting); every decision records `selfApproved` (decision 5). | T-0462 |
 | OD-7p | The protected prefix and the rule's details, which the 2026-12-04 text left open ("the protected prefix (below)") or did not state. | **Proposed 2026-12-09, implemented in T-0462 slice 5 (#112), awaiting the owners' confirmation:** the prefix is `actions.kognition.dev/` with four keys (`owner`, `owner-uid`, `conversation-id`, `client-token`); the server's account is also refused an owner reference, any update, and a `conversation_id` that is not empty or derived; the `AgentJob` hook refuses the prefix and the controller leaves it out of the job-to-instance copy; the standalone API server refuses the prefix from everyone (`ReservedAnnotationGuard`), since it has no action server (decision 5). Cheap to change before the chart and the server's create path ship. | T-0462 |
-| OD-7q | What may the action server attest to the webhook, and when may the endpoint be enabled? | **Proposed 2026-12-09, implemented in T-0462 slice 6b, awaiting the owners' confirmation (the security review of 6b and 6c may settle it):** the attested identity must be a person's, not a `system:` username, not in `system:masters` or `system:unauthenticated`, with only printable characters; the audience of the server's token must not also authenticate against the API server (the webhook asks, with an audience-less `TokenReview`; a URL-shaped audience is also refused); the account is a forbidden subject on every approval endpoint as soon as it is named; and the two variables that enable the endpoint are not set on a real deployment before 6c (channel evidence and audit). A cluster-admin or a service account decides through the bearer-token endpoint. | T-0462 |
+| OD-7q | What may the action server attest to the webhook, and when may the endpoint be enabled? | **Proposed 2026-12-09, implemented in T-0462 slice 6b, awaiting the owners' confirmation (the security review of 6b and 6c may settle it):** the attested identity must be a person's, not a `system:` username, not in `system:masters` or `system:unauthenticated`, with only printable characters; the audience of the server's token must not also authenticate against the API server (the webhook asks, with an audience-less `TokenReview`; a URL-shaped audience is also refused); the account is a forbidden subject on every approval endpoint as soon as it is named; and the two variables that enable the endpoint are not set on a real deployment before 6c-3 (the audit work; the channel evidence landed in 6c-1). A cluster-admin or a service account decides through the bearer-token endpoint. | T-0462 |
+| OD-7r | What does the decision evidence say, and what if the owner cannot be determined? | **Proposed 2026-12-10, implemented in T-0462 slice 6c-1, awaiting the owners' confirmation:** `channel` (`bearer-token`, `action-api`, `standalone-api`) is set by the endpoint, never the caller; `selfApproved` is true only when the decider matches the owner recorded on the exact instance the approval references (same username; same UID when one was recorded); absent means false; a lookup that cannot be answered refuses the decision (`503`) instead of recording a guess; a webhook without an instance reader records false. Recorded in the frozen decision evidence, so no new object. | T-0462 |
 
 ## Owner decisions and review history
 

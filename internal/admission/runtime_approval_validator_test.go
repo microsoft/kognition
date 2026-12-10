@@ -707,6 +707,49 @@ func TestRuntimeApprovalValidatorRejectsTerminalActorAndEvidenceDrift(t *testing
 	}
 }
 
+func TestRuntimeApprovalValidatorFreezesTheDecisionChannelAndSelfApprovalEvidence(t *testing.T) {
+	const controllerUsername = "system:serviceaccount:kognition-system:kognition-k8s-controller"
+	const authority = "system:serviceaccount:kognition-system:kognition-resource-webhooks"
+	validator := NewRuntimeApprovalValidator(controllerUsername).WithDecisionAuthority(authority)
+	encode := func(value api.RuntimeApproval) []byte { data, _ := json.Marshal(value); return data }
+	terminal := admissionRuntimeApproval()
+	terminal.Status.DecisionState = api.RuntimeApprovalDecisionApproved
+	terminal.Status.DecidedByIssuer = "issuer"
+	terminal.Status.DecidedBySubject = "subject"
+	terminal.Status.DecidedAt = newTimePointer()
+	runtimeapproval.PopulateDecisionAudit(&terminal)
+	runtimeapproval.SetDecisionEvidence(&terminal, runtimeapproval.ChannelBearerToken, false)
+
+	with := func(mutate func(*api.RuntimeApprovalDecisionAuditPayload)) api.RuntimeApproval {
+		changed := terminal
+		changed.Status.DecisionAudit = &api.RuntimeApprovalDecisionAudit{}
+		*changed.Status.DecisionAudit = *terminal.Status.DecisionAudit
+		mutate(&changed.Status.DecisionAudit.Payload)
+		return changed
+	}
+	for name, mutate := range map[string]func(*api.RuntimeApprovalDecisionAuditPayload){
+		"the channel is rewritten": func(p *api.RuntimeApprovalDecisionAuditPayload) { p.Channel = runtimeapproval.ChannelActionAPI },
+		"the channel is removed":   func(p *api.RuntimeApprovalDecisionAuditPayload) { p.Channel = "" },
+		"self-approval is set":     func(p *api.RuntimeApprovalDecisionAuditPayload) { p.SelfApproved = true },
+	} {
+		for _, user := range []UserInfo{{Username: controllerUsername}, {Username: authority}, {Username: "mallory"}} {
+			if response := validator.Validate(context.Background(), &Request{Operation: OperationUpdate, Kind: "RuntimeApproval", Namespace: "team-a", Object: encode(with(mutate)), OldObject: encode(terminal), UserInfo: user}); response.Allowed {
+				t.Errorf("%s by %s was admitted: the decision evidence is frozen with the decision", name, user.Username)
+			}
+		}
+	}
+
+	// And a self-approval that was recorded cannot be erased.
+	selfApproved := terminal
+	selfApproved.Status.DecisionAudit = &api.RuntimeApprovalDecisionAudit{}
+	*selfApproved.Status.DecisionAudit = *terminal.Status.DecisionAudit
+	selfApproved.Status.DecisionAudit.Payload.SelfApproved = true
+	erased := terminal
+	if response := validator.Validate(context.Background(), &Request{Operation: OperationUpdate, Kind: "RuntimeApproval", Namespace: "team-a", Object: encode(erased), OldObject: encode(selfApproved), UserInfo: UserInfo{Username: authority}}); response.Allowed {
+		t.Error("a recorded self-approval was erased")
+	}
+}
+
 func TestRuntimeApprovalValidatorAllowsAuditTimestampCanonicalizationOnAcknowledgement(t *testing.T) {
 	const gatewayUsername = "system:serviceaccount:kognition-system:kognition-tool-gateway"
 	validator := NewRuntimeApprovalValidator(gatewayUsername)

@@ -141,6 +141,12 @@ type RuntimeApprovalDecision struct {
 	ExpectedResourceVersion int64
 	Issuer                  string
 	Subject                 string
+	// Channel is how the decision arrived (runtimeapproval.Channel*). Empty records none; any other
+	// value that is not a channel is refused.
+	Channel string
+	// SelfApproved is whether the decider owns the invocation the approval was raised for. The
+	// store records it with the decision and does not decide it.
+	SelfApproved bool
 }
 
 // RuntimeApprovalStore is the linearizable decision/replay foundation shared

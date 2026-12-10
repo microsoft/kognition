@@ -27,6 +27,7 @@ import (
 
 	k8s "github.com/kognition-ai/kognition/api/k8s/v1alpha1"
 	api "github.com/kognition-ai/kognition/api/v1alpha1"
+	"github.com/kognition-ai/kognition/internal/actionrules"
 	intadmission "github.com/kognition-ai/kognition/internal/admission"
 	"github.com/kognition-ai/kognition/internal/convert"
 	"github.com/kognition-ai/kognition/internal/observability"
@@ -54,6 +55,7 @@ type Handler struct {
 	runtimeApprovalDecisionStore runtimeApprovalOperationStore
 	runtimeApprovalForbidden     []string
 	delegatedApprovals           DelegatedApprovalConfig
+	instanceReader               client.Reader
 	workflowBindingNamespace     string
 	workflowBindingAdminGroups   []string
 	workflowBindingExecutors     []string
@@ -115,6 +117,13 @@ func WithRuntimeApprovalDecisionStore(decisionStore runtimeApprovalOperationStor
 // aggregated action server. They are registered only when the configuration is complete.
 func WithDelegatedApprovals(config DelegatedApprovalConfig) Option {
 	return func(handler *Handler) { handler.delegatedApprovals = config }
+}
+
+// WithInstanceOwners lets the decision endpoints read RuntimeApprovals and AgentInstances, to record
+// with each decision whether the person who made it owns the invocation the approval was raised
+// for. It needs `get` on both. Without it nobody is recorded as the owner.
+func WithInstanceOwners(reader client.Reader) Option {
+	return func(handler *Handler) { handler.instanceReader = reader }
 }
 
 func WithWorkflowBindingReader(reader client.Reader) Option {
@@ -479,11 +488,25 @@ func registerRuntimeApprovalEndpoints(srv handlerRegistrar, tokenReviews tokenRe
 	if configured.delegatedApprovals.Username != "" {
 		forbidden = append(append([]string(nil), forbidden...), configured.delegatedApprovals.Username)
 	}
-	srv.Register(RuntimeApprovalDecisionPath, NewRuntimeApprovalDecisionHandler(tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, forbidden...))
+	// The owner of the invocation an approval was raised for is recorded with each decision, when the
+	// webhook can read instances.
+	var owners actionrules.OwnerLookup
+	if configured.instanceReader != nil {
+		owners = NewApprovalOwnerLookup(configured.instanceReader)
+	}
+	decision := NewRuntimeApprovalDecisionHandler(tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, forbidden...)
+	if owners != nil {
+		decision.WithOwners(owners)
+	}
+	srv.Register(RuntimeApprovalDecisionPath, decision)
 	srv.Register(RuntimeApprovalReconciliationPath, NewRuntimeApprovalReconciliationHandler(tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, forbidden...))
 	if delegated {
-		srv.Register(DelegatedRuntimeApprovalDecisionPath, NewDelegatedRuntimeApprovalDecisionHandler(
-			configured.delegatedApprovals, tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, configured.runtimeApprovalForbidden...))
+		delegatedDecision := NewDelegatedRuntimeApprovalDecisionHandler(
+			configured.delegatedApprovals, tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, configured.runtimeApprovalForbidden...)
+		if owners != nil {
+			delegatedDecision.WithOwners(owners)
+		}
+		srv.Register(DelegatedRuntimeApprovalDecisionPath, delegatedDecision)
 		srv.Register(DelegatedRuntimeApprovalReconciliationPath, NewDelegatedRuntimeApprovalReconciliationHandler(
 			configured.delegatedApprovals, tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, configured.runtimeApprovalForbidden...))
 	}

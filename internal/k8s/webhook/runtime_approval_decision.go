@@ -61,6 +61,13 @@ func NewRuntimeApprovalDecisionHandler(tokenReviews tokenReviewer, accessReviews
 	}
 }
 
+// WithOwners makes the handler record, with each decision, whether the person who made it owns the
+// invocation the approval was raised for.
+func (h *RuntimeApprovalDecisionHandler) WithOwners(owners actionrules.OwnerLookup) *RuntimeApprovalDecisionHandler {
+	h.decider.WithOwners(owners)
+	return h
+}
+
 // decisionReviewer asks the cluster whether a caller holds a verb on a RuntimeApproval's
 // decision subresource. An error, an evaluation error or an empty answer is "unavailable",
 // and a denial is a denial, as the endpoint has always treated them.
@@ -98,6 +105,7 @@ func (h *RuntimeApprovalDecisionHandler) ServeHTTP(response http.ResponseWriter,
 	}
 	decisionRequest := actionrules.ApprovalRequest{
 		Namespace: input.Namespace, Name: input.Name, InvocationID: input.InvocationID, Decision: input.Decision, ExpectedResourceVersion: input.ExpectedResourceVersion,
+		Channel: runtimeapproval.ChannelBearerToken,
 	}
 	// A malformed request is refused before the credential is even looked at.
 	if _, refusal := decisionRequest.Validate(); refusal != nil {
