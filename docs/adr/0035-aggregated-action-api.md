@@ -575,7 +575,22 @@ for a server that stores nothing.
    outbox. T-0462 therefore:
    - extends the webhook's audit path so that an instance created by the action server
      records the owner from the annotation as the person, with the creating account as
-     the actor;
+     the actor. **Implemented (T-0462 slice 6c-3a).** When the webhook is given the
+     server's account (`KOGNITION_ACTION_SERVER_SERVICE_ACCOUNT`, the variable that already
+     names it as a forbidden decider), an `admission_attempt` entry for an `AgentInstance`
+     that account creates has the owner as its identity, and its details carry `actor` (the
+     account), `channel` (`action-api`) and `ownerUID` when one was recorded. Only that kind
+     and operation are attributed, because the server only creates instances and only the
+     instance rules guard the annotation from every other account: on any other kind, or for
+     an update or delete, the entry names the account. The
+     annotation is believed only from that exact account, because the audit webhook runs
+     beside the admission chain and not after it: a request with the annotation from anyone
+     else is recorded as theirs, with no attribution, and an owner that is not a clean
+     person's name (a trailing space, a non-printable or zero-width character, a `system:`
+     name, an over-long value) is not used, the request being audited under the account
+     instead. It is attempt evidence like every entry of this path (written before the
+     change persists, whatever another webhook decides). The real-cluster check, with a real
+     server creating an instance, is slice 12;
    - gives a delegated decision the same outbox evidence as the existing endpoint, naming
      the attested person and the channel;
    - gives reconciliation an equivalent record, because it has none today;
@@ -986,7 +1001,7 @@ compromised action server.
 | A NetworkPolicy blocks the kube-apiserver and the group goes unavailable | The chart refuses to render the policy without a way for the kube-apiserver to reach the server (decision 13) | A platform whose control plane cannot reach the port needs its own rule; the platform gate records it |
 | A caller floods the server | Size, rate, in-flight and time limits per caller (decision 9) | The in-flight count is read from the cluster and races between replicas by a small margin; the namespace quota is the hard cap |
 | A forged or replayed approval | Approval needs `approve` or `reject`, the independence rule, a current `expectedResourceVersion` and expiry, all by the shared package; the action is a single create the API server has already authenticated and authorized; the delegated call uses a token of its own audience, so a default-audience token for the server's account is refused (decision 5) | A bearer token stolen from its owner is the owner. Anyone who can mint tokens for the action server's account in the control namespace could present a token of that audience, so the control namespace is part of the trust boundary |
-| An action leaves no trace | The webhook writes the platform entry before the change persists, and the kube-apiserver records its own (decision 8). The webhook's attribution and the reconciliation record are new work, each verified by a test | Where a managed platform does not export reads or the audit policy omits the request, only the platform's entry exists; the guide says so |
+| An action leaves no trace | The webhook writes the platform entry before the change persists, and the kube-apiserver records its own (decision 8). The webhook's attribution (done, 6c-3a) and the reconciliation record are new work, each verified by a test | Where a managed platform does not export reads or the audit policy omits the request, only the platform's entry exists; the guide says so |
 | Content leaks through logs or metrics | Logs and labels never carry a prompt, result, credential or identity header (decision 14), and a test asserts it | A future change that logs a field is caught by the test, not by the compiler |
 | The aggregated API conflicts with a CRD | Separate group (decision 1) | None |
 | Version skew between the server, the CRDs and the chart | The server and the chart ship together; the server checks the CRD version it needs at start and reports not-ready (decision 12) | A mixed rollout can briefly refuse actions |

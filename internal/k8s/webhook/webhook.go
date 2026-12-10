@@ -71,8 +71,9 @@ type runtimeApprovalOperationStore interface {
 // AuditHandler records a resource mutation from admission metadata without
 // requiring a typed conversion for the resource being audited.
 type AuditHandler struct {
-	auditLog *observability.CognitiveAuditLog
-	logger   *zap.Logger
+	auditLog     *observability.CognitiveAuditLog
+	logger       *zap.Logger
+	actionServer string
 }
 
 type handlerMode uint8
@@ -147,6 +148,20 @@ func WithWorkflowBindingAdministrators(namespace string, groups, executorSubject
 // NewAuditHandler creates the generic write-ahead mutation audit handler.
 func NewAuditHandler(auditLog *observability.CognitiveAuditLog, logger *zap.Logger) *AuditHandler {
 	return &AuditHandler{auditLog: auditLog, logger: logger}
+}
+
+// WithActionServer names the aggregated action server's service account. A request that account
+// makes is attributed to the person it was made for (the owner it recorded), with the account kept
+// as the actor; see actionServerPerson.
+func (h *AuditHandler) WithActionServer(username string) *AuditHandler {
+	h.actionServer = username
+	return h
+}
+
+// newConfiguredAuditHandler builds the audit handler the way the webhook server registers it: it
+// attributes the action server's requests when that account is named.
+func newConfiguredAuditHandler(configured *Handler, logger *zap.Logger) *AuditHandler {
+	return NewAuditHandler(configured.auditLog, logger).WithActionServer(configured.delegatedApprovals.Username)
 }
 
 func newHandlerForMode(chain *intadmission.Chain, scheme *runtime.Scheme, logger *zap.Logger, mode handlerMode, options ...Option) *Handler {
@@ -426,7 +441,7 @@ func (h *Handler) authorizeWorkflowBindingConfiguration(ctx context.Context, req
 	if h.auditLog == nil {
 		return admission.Errored(http.StatusInternalServerError, fmt.Errorf("binding administration requires durable audit storage"))
 	}
-	if err := recordResourceAudit(ctx, h.auditLog, req, "ConfigMap", operation); err != nil {
+	if err := recordResourceAudit(ctx, h.auditLog, req, "ConfigMap", operation, ""); err != nil {
 		return admission.Errored(http.StatusInternalServerError, fmt.Errorf("binding administration audit durability failed"))
 	}
 	return admission.Allowed("")
@@ -444,7 +459,7 @@ func (h *AuditHandler) Handle(ctx context.Context, req admission.Request) admiss
 	if err != nil {
 		return admission.Errored(http.StatusBadRequest, err)
 	}
-	if err := recordResourceAudit(ctx, h.auditLog, req, req.Kind.Kind, op); err != nil {
+	if err := recordResourceAudit(ctx, h.auditLog, req, req.Kind.Kind, op, h.actionServer); err != nil {
 		h.logger.Error("failed to persist Kubernetes resource audit entry",
 			zap.String("kind", req.Kind.Kind), zap.String("namespace", req.Namespace), zap.String("name", req.Name), zap.Error(err), requestid.ZapField(ctx))
 		return admission.Errored(http.StatusInternalServerError, err)
@@ -462,7 +477,7 @@ func SetupWithManager(mgr ctrl.Manager, chain *intadmission.Chain, logger *zap.L
 	srv.Register("/mutate", &webhook.Admission{Handler: newHandlerForMode(chain, scheme, logger, modeMutate, options...)})
 	srv.Register("/validate", &webhook.Admission{Handler: newHandlerForMode(chain, scheme, logger, modeValidate, options...)})
 	if configured.auditLog != nil {
-		srv.Register("/audit", &webhook.Admission{Handler: NewAuditHandler(configured.auditLog, logger)})
+		srv.Register("/audit", &webhook.Admission{Handler: newConfiguredAuditHandler(configured, logger)})
 	}
 	if configured.runtimeApprovalDecisionStore != nil {
 		clientset, err := kubernetes.NewForConfig(mgr.GetConfig())
@@ -515,7 +530,7 @@ func registerRuntimeApprovalEndpoints(srv handlerRegistrar, tokenReviews tokenRe
 	}
 }
 
-func recordResourceAudit(ctx context.Context, auditLog *observability.CognitiveAuditLog, req admission.Request, kind string, operation intadmission.Operation) error {
+func recordResourceAudit(ctx context.Context, auditLog *observability.CognitiveAuditLog, req admission.Request, kind string, operation intadmission.Operation, actionServer string) error {
 	if auditLog == nil {
 		return nil
 	}
@@ -523,13 +538,25 @@ func recordResourceAudit(ctx context.Context, auditLog *observability.CognitiveA
 	if workspace == "" {
 		workspace = "cluster"
 	}
-	details, err := json.Marshal(map[string]string{"phase": "admission", "outcome": "attempt"})
+	who := req.UserInfo.Username
+	attributes := map[string]string{"phase": "admission", "outcome": "attempt"}
+	// A request the action server makes is the person's: they are the identity of the entry, and the
+	// server's account, which is all the API server authenticated, is kept as the actor.
+	if person, ok := actionServerPerson(req, actionServer); ok {
+		who = person.username
+		attributes["actor"] = req.UserInfo.Username
+		attributes["channel"] = auditChannelActionAPI
+		if person.uid != "" {
+			attributes["ownerUID"] = person.uid
+		}
+	}
+	details, err := json.Marshal(attributes)
 	if err != nil {
 		return fmt.Errorf("marshal admission audit details: %w", err)
 	}
 	return auditLog.RecordBeforeExec(ctx, observability.AuditEntry{
 		Workspace:     workspace,
-		AgentIdentity: req.UserInfo.Username,
+		AgentIdentity: who,
 		EventType:     observability.AuditAdmissionAttempt,
 		SubjectKind:   kind,
 		SubjectRef:    req.Namespace + "/" + req.Name,

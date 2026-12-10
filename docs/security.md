@@ -451,6 +451,24 @@ labels and only a nonempty `binaryData["entries.json"]` payload of at most
 and deletion are denied independently of the webhook process and its RBAC.
 Controller/platform state behavior and the disabled-webhook profile are unchanged.
 
+When `KOGNITION_ACTION_SERVER_SERVICE_ACCOUNT` names the aggregated action server's account, the
+admission audit attributes the `AgentInstance` creates that account makes to the person they were
+made for (ADR-0035 decision 8). The API server authenticates only the server's account, so the
+entry would otherwise name the account for every invocation. Only that kind and operation are
+attributed, because the server only creates instances and only the instance rules guard the
+annotation from every other account; anything else the account does is recorded as the account.
+The entry's identity is the owner the
+server recorded in the `actions.kognition.dev/owner` annotation, and its details carry
+`actor` (the server's account), `channel` (`action-api`) and the owner's UID when one was
+recorded. The annotation is believed only from that exact account: the audit webhook runs
+beside the admission chain rather than after it, so a request with the annotation from anyone
+else is recorded as theirs, with no attribution. An owner that is not a clean person's name (a
+trailing space, a non-printable or zero-width character, a `system:` name, an over-long value)
+is not used either, and the request is still audited under the account. Like every entry of
+this path it is an `admission_attempt`, written before the change persists, so a request that
+another webhook later refuses is still recorded. This covers instances the server creates;
+decisions and reconciliations made through the server are separate work (slice 6c-3b).
+
 This boundary does not authenticate audit content or limit the number of
 otherwise permitted batches. A compromised writer can still forge audit-shaped
 records, consume storage, read installation ConfigMaps and exercise its separate
