@@ -1658,6 +1658,33 @@ func TestEnvtest_RuntimeApprovalStatusSubresourceCASAndImmutability(t *testing.T
 	}
 }
 
+// A real API server must keep requireIndependentApprover: a field the CRD schema does not declare is
+// pruned silently, which would turn the rule off without anyone noticing.
+func TestEnvtest_AutonomyClassKeepsTheIndependentApproverPolicy(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	waitForWebhookReady(t, ctx)
+	installHooks(nil, nil)
+
+	class := &k8sapi.AutonomyClass{
+		TypeMeta:   metav1.TypeMeta{Kind: "AutonomyClass", APIVersion: "kognition.dev/v1alpha1"},
+		ObjectMeta: metav1.ObjectMeta{Name: "independent-approver-class"},
+		Spec: k8sapi.AutonomyClassSpec{Level: 1, RequiresApproval: true,
+			ApprovalPolicy: &k8sapi.ApprovalPolicy{ToolInvocation: "always", RequireIndependentApprover: true}},
+	}
+	if err := envState.ctrlClient.Create(ctx, class); err != nil {
+		t.Fatalf("create AutonomyClass: %v", err)
+	}
+	t.Cleanup(func() { _ = envState.ctrlClient.Delete(context.Background(), class) })
+	persisted := &k8sapi.AutonomyClass{}
+	if err := envState.ctrlClient.Get(ctx, client.ObjectKeyFromObject(class), persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Spec.ApprovalPolicy == nil || !persisted.Spec.ApprovalPolicy.RequireIndependentApprover {
+		t.Fatalf("the API server did not keep requireIndependentApprover: %#v", persisted.Spec.ApprovalPolicy)
+	}
+}
+
 func TestEnvtest_TrustProfileAgentIncarnationIsImmutable(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

@@ -61,10 +61,11 @@ func NewRuntimeApprovalDecisionHandler(tokenReviews tokenReviewer, accessReviews
 	}
 }
 
-// WithOwners makes the handler record, with each decision, whether the person who made it owns the
-// invocation the approval was raised for.
-func (h *RuntimeApprovalDecisionHandler) WithOwners(owners actionrules.OwnerLookup) *RuntimeApprovalDecisionHandler {
-	h.decider.WithOwners(owners)
+// WithFacts makes the handler record, with each decision, whether the person who made it owns the
+// invocation the approval was raised for, and refuse the owner where the approval's policy
+// requires an independent approver.
+func (h *RuntimeApprovalDecisionHandler) WithFacts(facts actionrules.ApprovalFactsLookup) *RuntimeApprovalDecisionHandler {
+	h.decider.WithFacts(facts)
 	return h
 }
 

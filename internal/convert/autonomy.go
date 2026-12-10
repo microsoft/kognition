@@ -27,10 +27,11 @@ func AutonomyClassToK8s(in *api.AutonomyClass) *k8s.AutonomyClass {
 	}
 	if in.Spec.ApprovalPolicy != nil {
 		out.Spec.ApprovalPolicy = &k8s.ApprovalPolicy{
-			ToolInvocation:        in.Spec.ApprovalPolicy.ToolInvocation,
-			MemoryWrite:           in.Spec.ApprovalPolicy.MemoryWrite,
-			ExternalCommunication: in.Spec.ApprovalPolicy.ExternalCommunication,
-			CostThreshold:         in.Spec.ApprovalPolicy.CostThreshold,
+			ToolInvocation:             in.Spec.ApprovalPolicy.ToolInvocation,
+			MemoryWrite:                in.Spec.ApprovalPolicy.MemoryWrite,
+			ExternalCommunication:      in.Spec.ApprovalPolicy.ExternalCommunication,
+			CostThreshold:              in.Spec.ApprovalPolicy.CostThreshold,
+			RequireIndependentApprover: in.Spec.ApprovalPolicy.RequireIndependentApprover,
 		}
 	}
 	if in.Spec.Constraints != nil {
@@ -59,10 +60,11 @@ func AutonomyClassFromK8s(in *k8s.AutonomyClass) *api.AutonomyClass {
 	}
 	if in.Spec.ApprovalPolicy != nil {
 		out.Spec.ApprovalPolicy = &api.ApprovalPolicy{
-			ToolInvocation:        in.Spec.ApprovalPolicy.ToolInvocation,
-			MemoryWrite:           in.Spec.ApprovalPolicy.MemoryWrite,
-			ExternalCommunication: in.Spec.ApprovalPolicy.ExternalCommunication,
-			CostThreshold:         in.Spec.ApprovalPolicy.CostThreshold,
+			ToolInvocation:             in.Spec.ApprovalPolicy.ToolInvocation,
+			MemoryWrite:                in.Spec.ApprovalPolicy.MemoryWrite,
+			ExternalCommunication:      in.Spec.ApprovalPolicy.ExternalCommunication,
+			CostThreshold:              in.Spec.ApprovalPolicy.CostThreshold,
+			RequireIndependentApprover: in.Spec.ApprovalPolicy.RequireIndependentApprover,
 		}
 	}
 	if in.Spec.Constraints != nil {

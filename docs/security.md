@@ -362,7 +362,14 @@ that took the request, and `selfApproved`: whether the decider is the owner the 
 recorded on the exact `AgentInstance` the approval references (the same username and, when one
 was recorded, the same UID; an instance that is gone or was recreated has no owner). The owner
 is looked up only after the caller is authorized, and a lookup that cannot be answered refuses
-the decision with `503`, because the answer is evidence. Do not enable the delegated
+the decision with `503`, because the answer is evidence. An `AutonomyClass` can also set
+`spec.approvalPolicy.requireIndependentApprover`: where it does, the owner of the invocation
+cannot **approve** the approval, whichever endpoint the request arrives through (`403`, with the
+reason, and nothing written); rejecting stays allowed. The class is read when the decision is made,
+from the incarnation the approval pinned and only for an owned invocation, and a class that is gone
+or was replaced refuses the decision with `503` rather than dropping the rule. The class is
+cluster-scoped, so only a cluster administrator can set or clear the flag; it is not separation of
+duties by itself, because the owner can ask a colleague. Do not enable the delegated
 endpoints on a real deployment until the platform also writes the audit
 entries for them (slice 6c-3): the evidence names the channel, but the audit trail does not yet
 attribute a relayed decision to the server's account. Whoever controls the action server can attest any person who is not refused above and

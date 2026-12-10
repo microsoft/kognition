@@ -91,19 +91,29 @@ func validRequest() ApprovalRequest {
 	return ApprovalRequest{Namespace: "team-a", InvocationID: "inv-1", Name: runtimeapproval.CanonicalName("team-a", "inv-1"), Decision: "approve", ExpectedResourceVersion: 7, Channel: runtimeapproval.ChannelBearerToken}
 }
 
-// fakeOwners answers who owns the invocation an approval was raised for.
-type fakeOwners struct {
-	owner  Owner
-	err    error
-	called int
-	asked  struct{ namespace, invocationID string }
+// fakeFacts answers what is known about the invocation an approval was raised for.
+type fakeFacts struct {
+	facts       ApprovalFacts // the owner; the policy comes from required and policyErr below
+	err         error
+	called      int
+	asked       struct{ namespace, invocationID string }
+	required    bool
+	policyErr   error
+	policyCalls int
 }
 
-func (f *fakeOwners) ApprovalOwner(_ context.Context, namespace, invocationID string) (Owner, error) {
+func (f *fakeFacts) ApprovalFacts(_ context.Context, namespace, invocationID string) (ApprovalFacts, error) {
 	f.called++
 	f.asked.namespace, f.asked.invocationID = namespace, invocationID
-	return f.owner, f.err
+	facts := f.facts
+	facts.RequireIndependentApprover = func(context.Context) (bool, error) {
+		f.policyCalls++
+		return f.required, f.policyErr
+	}
+	return facts, f.err
 }
+
+func ownedBy(owner Owner) *fakeFacts { return &fakeFacts{facts: ApprovalFacts{Owner: owner}} }
 
 // Every decision records how it arrived, and whether the person who made it owns the invocation
 // the approval was raised for. The owner is looked up after the person has been authorized, and
@@ -111,22 +121,22 @@ func (f *fakeOwners) ApprovalOwner(_ context.Context, namespace, invocationID st
 func TestDecideApprovalRecordsTheChannelAndWhetherTheDeciderOwnsTheInvocation(t *testing.T) {
 	caller := Caller{Username: "carol", UID: "u-2"}
 	for name, test := range map[string]struct {
-		owners  *fakeOwners
+		owners  *fakeFacts
 		channel string
 		self    bool
 	}{
-		"the owner decides":                   {&fakeOwners{owner: Owner{Username: "carol"}}, runtimeapproval.ChannelActionAPI, true},
-		"the owner decides, UIDs agree":       {&fakeOwners{owner: Owner{Username: "carol", UID: "u-2"}}, runtimeapproval.ChannelBearerToken, true},
-		"another person owns it":              {&fakeOwners{owner: Owner{Username: "alice"}}, runtimeapproval.ChannelActionAPI, false},
-		"the owner's name, another UID":       {&fakeOwners{owner: Owner{Username: "carol", UID: "other"}}, runtimeapproval.ChannelActionAPI, false},
-		"nobody is recorded as the owner":     {&fakeOwners{}, runtimeapproval.ChannelBearerToken, false},
-		"a look-alike name":                   {&fakeOwners{owner: Owner{Username: "Carol"}}, runtimeapproval.ChannelBearerToken, false},
+		"the owner decides":                   {ownedBy(Owner{Username: "carol"}), runtimeapproval.ChannelActionAPI, true},
+		"the owner decides, UIDs agree":       {ownedBy(Owner{Username: "carol", UID: "u-2"}), runtimeapproval.ChannelBearerToken, true},
+		"another person owns it":              {ownedBy(Owner{Username: "alice"}), runtimeapproval.ChannelActionAPI, false},
+		"the owner's name, another UID":       {ownedBy(Owner{Username: "carol", UID: "other"}), runtimeapproval.ChannelActionAPI, false},
+		"nobody is recorded as the owner":     {&fakeFacts{}, runtimeapproval.ChannelBearerToken, false},
+		"a look-alike name":                   {ownedBy(Owner{Username: "Carol"}), runtimeapproval.ChannelBearerToken, false},
 		"no owner lookup is configured (nil)": {nil, runtimeapproval.ChannelStandaloneAPI, false},
 	} {
 		approvals := &recordingStore{}
 		decider := NewApprovalDecider(&recordingReviewer{allowed: true}, approvals)
 		if test.owners != nil {
-			decider = decider.WithOwners(test.owners)
+			decider = decider.WithFacts(test.owners)
 		}
 		request := validRequest()
 		request.Channel = test.channel
@@ -142,6 +152,58 @@ func TestDecideApprovalRecordsTheChannelAndWhetherTheDeciderOwnsTheInvocation(t 
 	}
 }
 
+// Where the approval's policy requires an independent approver, the owner of the invocation cannot
+// approve it, and nothing is written. Rejecting is always allowed (it is the safe direction), and
+// the rule never touches anyone who is not the owner, or an approval whose policy does not ask. The
+// policy is resolved only when it can matter (the owner approving), so a class that cannot be read
+// never blocks a rejection or another person's approval.
+func TestDecideApprovalRefusesTheOwnerWhereThePolicyRequiresAnIndependentApprover(t *testing.T) {
+	caller := Caller{Username: "carol", UID: "u-2"}
+	required := func(owner Owner) *fakeFacts { return &fakeFacts{facts: ApprovalFacts{Owner: owner}, required: true} }
+	unreadable := func(owner Owner) *fakeFacts {
+		return &fakeFacts{facts: ApprovalFacts{Owner: owner}, required: true, policyErr: errors.New("class gone")}
+	}
+	for name, test := range map[string]struct {
+		facts       *fakeFacts
+		decision    string
+		kind        Kind // the refusal, or "" for a decision that is recorded
+		self        bool
+		policyCalls int
+	}{
+		"the owner approves":                        {required(Owner{Username: "carol"}), "approve", KindForbidden, false, 1},
+		"the owner approves, UIDs agree":            {required(Owner{Username: "carol", UID: "u-2"}), "approve", KindForbidden, false, 1},
+		"the owner rejects":                         {required(Owner{Username: "carol"}), "reject", "", true, 0},
+		"another person approves":                   {required(Owner{Username: "alice"}), "approve", "", false, 0},
+		"the owner's name with another UID":         {required(Owner{Username: "carol", UID: "other"}), "approve", "", false, 0},
+		"nobody owns the invocation":                {required(Owner{}), "approve", "", false, 0},
+		"the owner approves, the policy is off":     {ownedBy(Owner{Username: "carol"}), "approve", "", true, 1},
+		"the owner rejects, the policy is off":      {ownedBy(Owner{Username: "carol"}), "reject", "", true, 0},
+		"the owner approves, the policy is unknown": {unreadable(Owner{Username: "carol"}), "approve", KindUnavailable, false, 1},
+		"the owner rejects, the policy is unknown":  {unreadable(Owner{Username: "carol"}), "reject", "", true, 0},
+		"another approves, the policy is unknown":   {unreadable(Owner{Username: "alice"}), "approve", "", false, 0},
+	} {
+		approvals := &recordingStore{}
+		request := validRequest()
+		request.Decision = test.decision
+		_, refusal := NewApprovalDecider(&recordingReviewer{allowed: true}, approvals).WithFacts(test.facts).Decide(context.Background(), caller, request)
+		if test.facts.policyCalls != test.policyCalls {
+			t.Errorf("%s: the policy was resolved %d times, want %d", name, test.facts.policyCalls, test.policyCalls)
+		}
+		if test.kind != "" {
+			if refusal == nil || refusal.Kind != test.kind || approvals.called != 0 {
+				t.Errorf("%s: got %+v, store calls %d, want %s and no write", name, refusal, approvals.called, test.kind)
+			}
+			if test.kind == KindForbidden && !strings.Contains(refusal.Message, "other than the invocation's owner") {
+				t.Errorf("%s: the refusal does not say why: %q", name, refusal.Message)
+			}
+			continue
+		}
+		if refusal != nil || approvals.called != 1 || approvals.decision.SelfApproved != test.self {
+			t.Errorf("%s: got %+v, store calls %d, self %v, want a decision recorded with self %v", name, refusal, approvals.called, approvals.decision.SelfApproved, test.self)
+		}
+	}
+}
+
 // The owner is looked up only for a person who has been authorized, and a lookup that cannot be
 // answered refuses the decision: the evidence must not be guessed.
 func TestDecideApprovalOwnerLookupFailsClosedAndComesAfterAuthorization(t *testing.T) {
@@ -153,8 +215,8 @@ func TestDecideApprovalOwnerLookupFailsClosedAndComesAfterAuthorization(t *testi
 		"the approval is not found":     {store.ErrNotFound, KindNotFound},
 		"the lookup reports a conflict": {store.ErrConflict, KindUnavailable},
 	} {
-		owners, approvals := &fakeOwners{err: test.err}, &recordingStore{}
-		_, refusal := NewApprovalDecider(&recordingReviewer{allowed: true}, approvals).WithOwners(owners).Decide(context.Background(), Caller{Username: "carol"}, validRequest())
+		owners, approvals := &fakeFacts{err: test.err}, &recordingStore{}
+		_, refusal := NewApprovalDecider(&recordingReviewer{allowed: true}, approvals).WithFacts(owners).Decide(context.Background(), Caller{Username: "carol"}, validRequest())
 		if refusal == nil || refusal.Kind != test.kind {
 			t.Errorf("%s: got %+v, want %s", name, refusal, test.kind)
 		}
@@ -171,8 +233,8 @@ func TestDecideApprovalOwnerLookupFailsClosedAndComesAfterAuthorization(t *testi
 		"forbidden":    {&recordingReviewer{allowed: true}, Caller{Username: "system:serviceaccount:kognition-system:kognition-action-server"}},
 		"no username":  {&recordingReviewer{allowed: true}, Caller{}},
 	} {
-		owners := &fakeOwners{}
-		_, _ = NewApprovalDecider(test.reviewer, &recordingStore{}, "system:serviceaccount:kognition-system:kognition-action-server").WithOwners(owners).Decide(context.Background(), test.caller, validRequest())
+		owners := &fakeFacts{}
+		_, _ = NewApprovalDecider(test.reviewer, &recordingStore{}, "system:serviceaccount:kognition-system:kognition-action-server").WithFacts(owners).Decide(context.Background(), test.caller, validRequest())
 		if owners.called != 0 {
 			t.Errorf("%s: the owner was looked up for a caller who was refused", name)
 		}

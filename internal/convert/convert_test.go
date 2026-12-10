@@ -871,10 +871,11 @@ func TestAutonomyClassRoundTrip(t *testing.T) {
 			MaxCostPerAction: 250,
 			AllowedTools:     []string{"readonly", "search"},
 			ApprovalPolicy: &api.ApprovalPolicy{
-				ToolInvocation:        "high-risk-only",
-				MemoryWrite:           "always",
-				ExternalCommunication: "always",
-				CostThreshold:         100,
+				ToolInvocation:             "high-risk-only",
+				MemoryWrite:                "always",
+				ExternalCommunication:      "always",
+				CostThreshold:              100,
+				RequireIndependentApprover: true,
 			},
 			Constraints: &api.AutonomyConstraints{
 				MaxConcurrentActions:    2,

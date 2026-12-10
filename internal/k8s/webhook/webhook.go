@@ -55,7 +55,7 @@ type Handler struct {
 	runtimeApprovalDecisionStore runtimeApprovalOperationStore
 	runtimeApprovalForbidden     []string
 	delegatedApprovals           DelegatedApprovalConfig
-	instanceReader               client.Reader
+	approvalFactsReader          client.Reader
 	workflowBindingNamespace     string
 	workflowBindingAdminGroups   []string
 	workflowBindingExecutors     []string
@@ -119,11 +119,13 @@ func WithDelegatedApprovals(config DelegatedApprovalConfig) Option {
 	return func(handler *Handler) { handler.delegatedApprovals = config }
 }
 
-// WithInstanceOwners lets the decision endpoints read RuntimeApprovals and AgentInstances, to record
-// with each decision whether the person who made it owns the invocation the approval was raised
-// for. It needs `get` on both. Without it nobody is recorded as the owner.
-func WithInstanceOwners(reader client.Reader) Option {
-	return func(handler *Handler) { handler.instanceReader = reader }
+// WithApprovalFacts lets the decision endpoints read RuntimeApprovals, AgentInstances and
+// AutonomyClasses, to record with each decision whether the person who made it owns the invocation
+// the approval was raised for, and to refuse the owner where the approval's autonomy class requires
+// an independent approver. It needs `get` on all three. Without it nobody is recorded as the owner
+// and no such policy applies.
+func WithApprovalFacts(reader client.Reader) Option {
+	return func(handler *Handler) { handler.approvalFactsReader = reader }
 }
 
 func WithWorkflowBindingReader(reader client.Reader) Option {
@@ -488,23 +490,24 @@ func registerRuntimeApprovalEndpoints(srv handlerRegistrar, tokenReviews tokenRe
 	if configured.delegatedApprovals.Username != "" {
 		forbidden = append(append([]string(nil), forbidden...), configured.delegatedApprovals.Username)
 	}
-	// The owner of the invocation an approval was raised for is recorded with each decision, when the
-	// webhook can read instances.
-	var owners actionrules.OwnerLookup
-	if configured.instanceReader != nil {
-		owners = NewApprovalOwnerLookup(configured.instanceReader)
+	// What a decision needs to know about the invocation an approval was raised for (its owner, and
+	// whether its autonomy class requires an independent approver) is looked up when the webhook can
+	// read it.
+	var facts actionrules.ApprovalFactsLookup
+	if configured.approvalFactsReader != nil {
+		facts = NewApprovalFactsLookup(configured.approvalFactsReader)
 	}
 	decision := NewRuntimeApprovalDecisionHandler(tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, forbidden...)
-	if owners != nil {
-		decision.WithOwners(owners)
+	if facts != nil {
+		decision.WithFacts(facts)
 	}
 	srv.Register(RuntimeApprovalDecisionPath, decision)
 	srv.Register(RuntimeApprovalReconciliationPath, NewRuntimeApprovalReconciliationHandler(tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, forbidden...))
 	if delegated {
 		delegatedDecision := NewDelegatedRuntimeApprovalDecisionHandler(
 			configured.delegatedApprovals, tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, configured.runtimeApprovalForbidden...)
-		if owners != nil {
-			delegatedDecision.WithOwners(owners)
+		if facts != nil {
+			delegatedDecision.WithFacts(facts)
 		}
 		srv.Register(DelegatedRuntimeApprovalDecisionPath, delegatedDecision)
 		srv.Register(DelegatedRuntimeApprovalReconciliationPath, NewDelegatedRuntimeApprovalReconciliationHandler(
