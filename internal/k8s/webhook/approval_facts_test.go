@@ -210,6 +210,21 @@ func TestApprovalFactsLookupReadsTheIndependentApproverPolicyFromThePinnedClass(
 	}
 }
 
+// The facts carry the decision the approval already holds, so that the person who made it can repeat
+// it after a lost response without the policy of today being applied to it.
+func TestApprovalFactsLookupCarriesTheDecisionAlreadyRecorded(t *testing.T) {
+	approval := approvalFor("chat-1", "inst-uid")
+	approval.Status = k8s.RuntimeApprovalStatus{DecisionState: "Approved", DecidedByIssuer: actionrules.TokenReviewIssuer, DecidedBySubject: "alice"}
+	cluster := &fakeCluster{approval: approval, instance: instanceOwnedBy("inst-uid", map[string]string{actionrules.OwnerAnnotation: "alice"}), class: classWith("class-uid", true)}
+	facts, err := NewApprovalFactsLookup(cluster).ApprovalFacts(context.Background(), "team-a", "inv-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if facts.Current.DecisionState != "Approved" || facts.Current.DecidedByIssuer != actionrules.TokenReviewIssuer || facts.Current.DecidedBySubject != "alice" {
+		t.Fatalf("the recorded decision was not carried: %+v", facts.Current)
+	}
+}
+
 // Each channel records how the decision arrived and whether the person owns the invocation, and a
 // lookup that cannot be answered refuses the decision before anything is written. Where the
 // approval's class requires an independent approver, the owner cannot approve through either
@@ -306,5 +321,18 @@ func TestDecisionsRecordTheirChannelAndWhetherTheDeciderOwnsTheInvocation(t *tes
 	}
 	if response := delegated(orphaned, "carol", "approve"); response.Code != http.StatusOK || orphaned.decisions.calls != 2 {
 		t.Errorf("another person approving when the class is gone: status %d, store calls %d", response.Code, orphaned.decisions.calls)
+	}
+
+	// The owner approved while the policy was off, and repeats it after a lost response once the policy
+	// is on, or the class is gone: the recorded decision is answered, not refused.
+	recorded := k8s.RuntimeApprovalStatus{DecisionState: "Approved", DecidedByIssuer: actionrules.TokenReviewIssuer, DecidedBySubject: "alice"}
+	for name, cluster := range map[string]*fakeCluster{"the policy is on now": ownedByAlice(true), "the class is gone now": gone} {
+		cluster.approval.Status = recorded
+		retry := setup(cluster)
+		retry.decisions.notApplied = true
+		retry.decisions.result = api.RuntimeApproval{Status: api.RuntimeApprovalStatus{DecisionState: "Approved", DecidedByIssuer: actionrules.TokenReviewIssuer, DecidedBySubject: "alice"}}
+		if response := bearer(retry, "approve"); response.Code != http.StatusOK || retry.decisions.calls != 1 {
+			t.Errorf("the owner repeating a recorded approval when %s: status %d, store calls %d", name, response.Code, retry.decisions.calls)
+		}
 	}
 }

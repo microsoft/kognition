@@ -481,18 +481,28 @@ for a server that stores nothing.
      to the per-action policies). The approval already pins that class by name and UID, the
      class is what decides whether an approval is raised at all, and it is cluster-scoped, so
      only a cluster administrator can set or clear it (a namespace administrator cannot loosen
-     it for their own workspace). The webhook reads the class when the decision is made, not
-     when the approval was raised, so a change applies to approvals that are still pending, as
-     with GitHub's protection rules and Azure Pipelines' approval checks. When the flag is set
+     it for their own workspace). The webhook reads the class when the decision is made. For every
+     approval that can still run that is the policy it was raised under: the class's
+     `resourceVersion` is part of the signed action binding (an instance's version is tolerated,
+     a class's is not), so **any edit of the class, this flag included, stops an action pending
+     under the old version from resuming**; the call is re-issued and bound to the new version
+     (the existing ADR-0014 behaviour, now pinned by a test). A decision on such a stranded
+     approval is moot, so judging it by the live flag changes nothing that could run. When the
+     flag is set
      and the decider is the owner of the invocation (the same match as for `selfApproved`), an
      **approval** is refused with `403` and the reason, and nothing is written; **rejecting is
      still allowed**, because it is the safe direction and the owner may want to cancel their
-     own request. The decision is the same function for the bearer-token and the delegated
-     endpoints. The class is read only for an invocation that has an owner, and only from the
-     incarnation the approval pinned: a class that is gone, or has been replaced by another
-     incarnation, fails the lookup, so the decision is refused with `503` instead of the rule
+     own request. A person repeating a decision the approval already holds for them (a lost
+     response) is answered from the record, and the policy is not applied to it, so turning the
+     flag on, or deleting the class, afterwards cannot turn a recorded success into a `403` or a
+     `503`; a decision that would be new is judged. The decision is the same function for the
+     bearer-token and the delegated
+     endpoints. The class is read only when it can matter, that is when the owner is the one
+     approving, and only from the incarnation the approval pinned: a class that is gone, or has
+     been replaced by another incarnation, refuses that approval with `503` instead of the rule
      silently falling away (the approval is bound to that class and could not run under the
-     replacement anyway). The synthetic `supervised` class the resolver falls back to when none
+     replacement anyway). A rejection, and an approval by anyone else, never depend on the class,
+     so a missing class cannot stop a pending approval from being cancelled. The synthetic `supervised` class the resolver falls back to when none
      is installed is not an object and sets no policy, so a cluster that wants the rule installs
      a real class. The standalone API server has no owner concept and no action server, so the
      rule does not apply to it. Workflow-executor approvals keep their unconditional initiator
@@ -1003,7 +1013,7 @@ compromised action server.
 | OD-7p | The protected prefix and the rule's details, which the 2026-12-04 text left open ("the protected prefix (below)") or did not state. | **Proposed 2026-12-09, implemented in T-0462 slice 5 (#112), awaiting the owners' confirmation:** the prefix is `actions.kognition.dev/` with four keys (`owner`, `owner-uid`, `conversation-id`, `client-token`); the server's account is also refused an owner reference, any update, and a `conversation_id` that is not empty or derived; the `AgentJob` hook refuses the prefix and the controller leaves it out of the job-to-instance copy; the standalone API server refuses the prefix from everyone (`ReservedAnnotationGuard`), since it has no action server (decision 5). Cheap to change before the chart and the server's create path ship. | T-0462 |
 | OD-7q | What may the action server attest to the webhook, and when may the endpoint be enabled? | **Proposed 2026-12-09, implemented in T-0462 slice 6b, awaiting the owners' confirmation (the security review of 6b and 6c may settle it):** the attested identity must be a person's, not a `system:` username, not in `system:masters` or `system:unauthenticated`, with only printable characters; the audience of the server's token must not also authenticate against the API server (the webhook asks, with an audience-less `TokenReview`; a URL-shaped audience is also refused); the account is a forbidden subject on every approval endpoint as soon as it is named; and the two variables that enable the endpoint are not set on a real deployment before 6c-3 (the audit work; the channel evidence landed in 6c-1). A cluster-admin or a service account decides through the bearer-token endpoint. | T-0462 |
 | OD-7r | What does the decision evidence say, and what if the owner cannot be determined? | **Proposed 2026-12-10, implemented in T-0462 slice 6c-1, awaiting the owners' confirmation:** `channel` (`bearer-token`, `action-api`, `standalone-api`) is set by the endpoint, never the caller; `selfApproved` is true only when the decider matches the owner recorded on the exact instance the approval references (same username; same UID when one was recorded); absent means false; a lookup that cannot be answered refuses the decision (`503`) instead of recording a guess; a webhook without an instance reader records false. Recorded in the frozen decision evidence, so no new object. | T-0462 |
-| OD-7s | Where does `requireIndependentApprover` live, and what exactly does it refuse? | **Proposed 2026-12-10, implemented in T-0462 slice 6c-2, awaiting the owners' confirmation:** on the approval's `AutonomyClass` (`spec.approvalPolicy.requireIndependentApprover`, default false): the approval already pins the class, the class already carries the approval policy, and being cluster-scoped it can be set only by a cluster administrator. It is judged when the decision is made (a change applies to pending approvals), against the class incarnation the approval pinned (a gone or replaced class refuses the decision with `503` rather than dropping the rule). It refuses only **approving** by the invocation's owner; rejecting stays allowed. The alternative, a snapshot of the flag in the approval's spec, would put a new field in the HMAC-bound action and change all three gateways; it can be added later if pinned-at-creation semantics are wanted. | T-0462 |
+| OD-7s | Where does `requireIndependentApprover` live, and what exactly does it refuse? | **Proposed 2026-12-10, implemented in T-0462 slice 6c-2, awaiting the owners' confirmation:** on the approval's `AutonomyClass` (`spec.approvalPolicy.requireIndependentApprover`, default false): the approval already pins the class, the class already carries the approval policy, and being cluster-scoped it can be set only by a cluster administrator. It is judged when the decision is made, against the class incarnation the approval pinned. Because the class's `resourceVersion` is part of the signed action binding, any edit of the class (this flag included) stops an action pending under the old version from resuming, as for every class change since ADR-0014, so the live flag and the flag the approval was raised under agree for everything that can still run. A gone or replaced class refuses the owner's approval with `503` rather than dropping the rule; it is read only when the owner approves a decision that would be new, so it never blocks a rejection, someone else's approval, or the repeat of a recorded decision. It refuses only **approving** by the invocation's owner; rejecting stays allowed. The alternative, a snapshot of the flag in the approval's spec, would put a new field in the HMAC-bound action and change all three gateways; it can be added later if pinned-at-creation semantics are wanted. | T-0462 |
 
 ## Owner decisions and review history
 

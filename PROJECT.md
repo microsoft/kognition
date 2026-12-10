@@ -1631,7 +1631,9 @@ weaken the action-specific policy.
 an agent for an invocation made through the aggregated action API (ADR-0035, OD-7o and OD-7s). When
 it is `true`, the person who owns that invocation cannot approve the approval; rejecting stays
 allowed, and every decision records `selfApproved` whatever the class says. The class is read when
-the decision is made, so a change applies to approvals that are still pending. Because the class is
+the decision is made. Editing a class, this flag included, changes its `resourceVersion`, which the
+signed action binding carries, so an action that is pending under the old version cannot resume and
+is re-issued under the new one (as for any class change since ADR-0014). Because the class is
 cluster-scoped, only a cluster administrator can set or clear it. It is not separation of duties by
 itself: the owner can ask a colleague, so real four-eyes also needs the invoker and approver roles
 on different people.

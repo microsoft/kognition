@@ -178,6 +178,10 @@ func (o Owner) IsCaller(caller Caller) bool {
 type ApprovalFacts struct {
 	// Owner is who the aggregated action API recorded as the owner of the invocation.
 	Owner Owner
+	// Current is the approval's decision as last read, the zero value when it is not known. A person
+	// repeating a decision already recorded for them is answered from the record, so a policy that
+	// changed since is not applied to it.
+	Current api.RuntimeApprovalStatus
 	// RequireIndependentApprover reports whether the approval's autonomy class requires that the
 	// owner of the invocation does not approve it (ADR-0035, OD-7s). It is a function, and nil means
 	// no policy applies, because resolving it can fail (the class may be gone) and the decision asks
@@ -263,7 +267,11 @@ func (d *ApprovalDecider) Decide(ctx context.Context, caller Caller, request App
 			return api.RuntimeApproval{}, &Error{Kind: KindUnavailable, Message: "approval policy lookup unavailable"}
 		}
 		selfApproved = facts.Owner.IsCaller(caller)
-		if selfApproved && decision == api.RuntimeApprovalDecisionApproved && facts.RequireIndependentApprover != nil {
+		// A repeat of a decision the store already holds for this person is answered from the record
+		// below, so the policy, which may have changed since, is judged only for a decision that
+		// would be new.
+		repeat := DecisionOutcome(api.RuntimeApproval{Status: facts.Current}, false, decision, TokenReviewIssuer, caller.Username) == nil
+		if selfApproved && !repeat && decision == api.RuntimeApprovalDecisionApproved && facts.RequireIndependentApprover != nil {
 			required, err := facts.RequireIndependentApprover(ctx)
 			if err != nil {
 				return api.RuntimeApproval{}, &Error{Kind: KindUnavailable, Message: "approval policy lookup unavailable"}

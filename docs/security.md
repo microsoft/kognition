@@ -366,8 +366,12 @@ the decision with `503`, because the answer is evidence. An `AutonomyClass` can 
 `spec.approvalPolicy.requireIndependentApprover`: where it does, the owner of the invocation
 cannot **approve** the approval, whichever endpoint the request arrives through (`403`, with the
 reason, and nothing written); rejecting stays allowed. The class is read when the decision is made,
-from the incarnation the approval pinned and only for an owned invocation, and a class that is gone
-or was replaced refuses the decision with `503` rather than dropping the rule. The class is
+from the incarnation the approval pinned and only when the owner is approving, and a class that is
+gone or was replaced refuses that approval with `503` rather than dropping the rule; it never
+blocks a rejection, someone else's approval, or a person repeating a decision already recorded for
+them (answered from the record, whatever the policy says now). Editing the class, this flag
+included, changes its `resourceVersion`, which the signed action binding carries, so an action
+pending under the old version cannot resume and is re-issued (as for any class change). The class is
 cluster-scoped, so only a cluster administrator can set or clear the flag; it is not separation of
 duties by itself, because the owner can ask a colleague. Do not enable the delegated
 endpoints on a real deployment until the platform also writes the audit

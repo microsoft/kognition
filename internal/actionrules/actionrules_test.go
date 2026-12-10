@@ -204,6 +204,43 @@ func TestDecideApprovalRefusesTheOwnerWhereThePolicyRequiresAnIndependentApprove
 	}
 }
 
+// The policy is judged for a decision that would be new. A person repeating, after a lost response,
+// the decision the store already recorded for them is answered from the record, whatever the policy
+// says now (it may have been turned on, or its class deleted, since): refusing it would contradict a
+// decision that was legitimately made.
+func TestDecideApprovalPolicyDoesNotRefuseTheRetryOfADecisionAlreadyRecorded(t *testing.T) {
+	caller := Caller{Username: "carol", UID: "u-2"}
+	decided := func(state, by string) api.RuntimeApprovalStatus {
+		return api.RuntimeApprovalStatus{DecisionState: state, DecidedByIssuer: TokenReviewIssuer, DecidedBySubject: by}
+	}
+	for name, test := range map[string]struct {
+		current   api.RuntimeApprovalStatus
+		policyErr error
+		kind      Kind // the refusal, or "" for an answer from the record
+		calls     int
+	}{
+		"the owner repeats their approval, the policy is on now":  {decided(api.RuntimeApprovalDecisionApproved, "carol"), nil, "", 0},
+		"the owner repeats their approval, the class is gone now": {decided(api.RuntimeApprovalDecisionApproved, "carol"), errors.New("class gone"), "", 0},
+		"the owner's approval had expired at decision time":       {decided(api.RuntimeApprovalDecisionExpired, "carol"), nil, "", 0},
+		"another person approved first":                           {decided(api.RuntimeApprovalDecisionApproved, "alice"), nil, KindForbidden, 1},
+		"the owner rejected first, then approves":                 {decided(api.RuntimeApprovalDecisionRejected, "carol"), nil, KindForbidden, 1},
+		"the approval is still pending":                           {api.RuntimeApprovalStatus{DecisionState: api.RuntimeApprovalDecisionPending}, nil, KindForbidden, 1},
+	} {
+		facts := &fakeFacts{facts: ApprovalFacts{Owner: Owner{Username: "carol"}, Current: test.current}, required: true, policyErr: test.policyErr}
+		approvals := &recordingStore{notApplied: true, result: api.RuntimeApproval{Status: test.current}}
+		_, refusal := NewApprovalDecider(&recordingReviewer{allowed: true}, approvals).WithFacts(facts).Decide(context.Background(), caller, validRequest())
+		if facts.policyCalls != test.calls {
+			t.Errorf("%s: the policy was resolved %d times, want %d", name, facts.policyCalls, test.calls)
+		}
+		if test.kind == "" && (refusal != nil || approvals.called != 1) {
+			t.Errorf("%s: got %+v, store calls %d, want the recorded answer", name, refusal, approvals.called)
+		}
+		if test.kind != "" && (refusal == nil || refusal.Kind != test.kind || approvals.called != 0) {
+			t.Errorf("%s: got %+v, store calls %d, want %s and no store call", name, refusal, approvals.called, test.kind)
+		}
+	}
+}
+
 // The owner is looked up only for a person who has been authorized, and a lookup that cannot be
 // answered refuses the decision: the evidence must not be guessed.
 func TestDecideApprovalOwnerLookupFailsClosedAndComesAfterAuthorization(t *testing.T) {

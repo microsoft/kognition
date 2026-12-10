@@ -11,6 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	k8s "github.com/kognition-ai/kognition/api/k8s/v1alpha1"
+	api "github.com/kognition-ai/kognition/api/v1alpha1"
 	"github.com/kognition-ai/kognition/internal/actionrules"
 	"github.com/kognition-ai/kognition/internal/runtimeapproval"
 )
@@ -59,8 +60,11 @@ func (l approvalFactsLookup) ApprovalFacts(ctx context.Context, namespace, invoc
 		return actionrules.ApprovalFacts{}, err
 	}
 	class := approval.Spec.AutonomyClassRef
+	status := approval.Status
 	return actionrules.ApprovalFacts{
 		Owner: owner,
+		// Only what answers a repeat of the decision: its state and who made it.
+		Current: api.RuntimeApprovalStatus{DecisionState: status.DecisionState, DecidedByIssuer: status.DecidedByIssuer, DecidedBySubject: status.DecidedBySubject},
 		RequireIndependentApprover: func(ctx context.Context) (bool, error) {
 			return l.requiresIndependentApprover(ctx, class)
 		},
