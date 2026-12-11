@@ -24,8 +24,10 @@ func (a *AgentInstanceAuthorizer) WithActionServer(username string) *AgentInstan
 // validateActionServer is the whole rule for the action server's account. It never reviews
 // `invoke`, because the server asked the cluster about the person; what it checks is that the
 // server asked for nothing but an invocation that has an owner, since the person's authority, and
-// not the server's, is what the instance runs on.
-func validateActionServer(operation Operation, instance *v1alpha1.AgentInstance) *Response {
+// not the server's, is what the instance runs on. The creator stamp admission writes on every
+// instance (CreatedByAnnotation, which the mutating step has already set to the account itself) is
+// the one annotation it may carry besides its own, and only with that value.
+func validateActionServer(operation Operation, username string, instance *v1alpha1.AgentInstance) *Response {
 	if operation != OperationCreate {
 		return solutionDenied("the action server creates instances and never changes them")
 	}
@@ -37,7 +39,10 @@ func validateActionServer(operation Operation, instance *v1alpha1.AgentInstance)
 	for _, key := range actionrules.ServerAnnotations {
 		allowed[key] = struct{}{}
 	}
-	for key := range instance.ObjectMeta.Annotations {
+	for key, value := range instance.ObjectMeta.Annotations {
+		if key == CreatedByAnnotation && value == username {
+			continue
+		}
 		if _, ok := allowed[key]; !ok {
 			return solutionDenied("the action server may set only the %s annotations, not %q", actionrules.AnnotationPrefix, key)
 		}

@@ -361,7 +361,7 @@ records its `channel` (`bearer-token`, `action-api` or `standalone-api`), set by
 that took the request, and `selfApproved`: whether the decider is the owner of the invocation, by
 username alone (a UID that differs or is missing never makes the owner someone else). The owner is
 the one the action API recorded on the exact `AgentInstance` the approval references or, for an
-instance a person created directly, the creator admission recorded in `kognition.dev/submitted-by`
+instance a person created directly, the creator admission recorded in `kognition.dev/created-by`
 (set from the authenticated requester, never settable or changeable by anyone; the controller
 supplies it only for an instance it starts for an `AgentJob`, copying the creator recorded on the
 job). An instance with neither (created before this was recorded, gone, recreated, or created

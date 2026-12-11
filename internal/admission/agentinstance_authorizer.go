@@ -63,7 +63,7 @@ func (a *AgentInstanceAuthorizer) Validate(ctx context.Context, req *Request) *R
 	// The action server's account is judged by its own rule before the exemption, so listing it
 	// among the exempt usernames by mistake does not skip the rule.
 	if a.actionServer != "" && req.UserInfo.Username == a.actionServer {
-		return validateActionServer(req.Operation, &instance)
+		return validateActionServer(req.Operation, req.UserInfo.Username, &instance)
 	}
 	if _, exempt := a.exempt[req.UserInfo.Username]; exempt {
 		return &Response{Allowed: true}

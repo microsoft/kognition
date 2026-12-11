@@ -209,7 +209,7 @@ checks that it can.
 - Approvals raised by an agent runtime record no person in the approval itself.
   An `AutonomyClass` can set `spec.approvalPolicy.requireIndependentApprover`
   (default false): the person who owns the invocation, which is the person who
-  created its `AgentInstance` (recorded in `kognition.dev/submitted-by`, or by
+  created its `AgentInstance` (recorded in `kognition.dev/created-by`, or by
   the action API), then cannot approve the approval, though they can still
   reject it. Where nobody can be named as the owner, for example an instance
   created before you upgraded, the approval is refused too. A job's instance

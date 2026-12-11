@@ -435,7 +435,7 @@ func TestAgentJobReconciler_CarriesTheJobsCreatorToTheInstance(t *testing.T) {
 	s := newMemStore()
 	r := NewAgentJobReconciler(s, zaptest.NewLogger(t))
 	job := makeAgentJob("default", "job-creator")
-	job.ObjectMeta.Annotations = map[string]string{admission.SubmittedByAnnotation: "alice"}
+	job.ObjectMeta.Annotations = map[string]string{admission.CreatedByAnnotation: "alice"}
 	storeJob(t, s, job)
 	for i := 0; i < 2; i++ {
 		if _, err := r.Reconcile(context.Background(), Request{Namespace: "default", Name: "job-creator", Kind: "AgentJob"}); err != nil {
@@ -443,7 +443,7 @@ func TestAgentJobReconciler_CarriesTheJobsCreatorToTheInstance(t *testing.T) {
 		}
 	}
 	instances := listJobInstances(t, s, "default")
-	if len(instances) != 1 || instances[0].ObjectMeta.Annotations[admission.SubmittedByAnnotation] != "alice" {
+	if len(instances) != 1 || instances[0].ObjectMeta.Annotations[admission.CreatedByAnnotation] != "alice" {
 		t.Fatalf("the instance does not carry the job's creator: %+v", instances)
 	}
 }

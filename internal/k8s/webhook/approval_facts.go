@@ -23,7 +23,7 @@ import (
 // raised for (ADR-0035):
 //   - who owns it. That is the person the aggregated action API recorded on the exact AgentInstance
 //     the approval references, or else the person admission recorded as its creator
-//     (kognition.dev/submitted-by), so an instance someone created directly has an owner too. The
+//     (kognition.dev/created-by), so an instance someone created directly has an owner too. The
 //     reference is to one incarnation. An instance that has the same name but another UID, one that
 //     is gone, one created before the creator was recorded, and one the action server created
 //     without naming an owner have none that can be named: the facts say the owner is unknown, and an
@@ -155,7 +155,7 @@ func (l approvalFactsLookup) owner(ctx context.Context, namespace string, refere
 	if username := instance.Annotations[actionrules.OwnerAnnotation]; username != "" {
 		return actionrules.Owner{Username: username, UID: instance.Annotations[actionrules.OwnerUIDAnnotation]}, false, nil
 	}
-	creator := instance.Annotations[intadmission.SubmittedByAnnotation]
+	creator := instance.Annotations[intadmission.CreatedByAnnotation]
 	if _, platform := l.platformCreators[creator]; platform {
 		return actionrules.Owner{}, false, nil
 	}

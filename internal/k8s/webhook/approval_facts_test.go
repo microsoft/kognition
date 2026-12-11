@@ -111,7 +111,7 @@ func classWith(uid string, requireIndependent bool) *k8s.AutonomyClass {
 func TestApprovalFactsLookupReadsTheOwnerRecordedOnTheExactInstance(t *testing.T) {
 	const controller = "system:serviceaccount:kognition-system:kognition-controller"
 	owned := map[string]string{actionrules.OwnerAnnotation: "alice", actionrules.OwnerUIDAnnotation: "uid-alice"}
-	createdBy := func(who string) map[string]string { return map[string]string{intadmission.SubmittedByAnnotation: who} }
+	createdBy := func(who string) map[string]string { return map[string]string{intadmission.CreatedByAnnotation: who} }
 	boom := errors.New("api server unavailable")
 	otherInvocation := approvalFor("chat-1", "inst-uid")
 	otherInvocation.Spec.InvocationID = "another"
@@ -123,21 +123,23 @@ func TestApprovalFactsLookupReadsTheOwnerRecordedOnTheExactInstance(t *testing.T
 		wantErr       bool
 		wantInstReads int
 	}{
-		"an owner with a UID":                        {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instance: instanceOwnedBy("inst-uid", owned), class: class}, actionrules.Owner{Username: "alice", UID: "uid-alice"}, false, false, 1},
-		"an owner without a UID":                     {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instance: instanceOwnedBy("inst-uid", map[string]string{actionrules.OwnerAnnotation: "alice"}), class: class}, actionrules.Owner{Username: "alice"}, false, false, 1},
-		"the owner wins over the creator":            {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instance: instanceOwnedBy("inst-uid", map[string]string{actionrules.OwnerAnnotation: "alice", intadmission.SubmittedByAnnotation: delegatedUsername}), class: class}, actionrules.Owner{Username: "alice"}, false, false, 1},
-		"a person who created it directly":           {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instance: instanceOwnedBy("inst-uid", createdBy("bob")), class: class}, actionrules.Owner{Username: "bob"}, false, false, 1},
-		"the controller created it":                  {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instance: instanceOwnedBy("inst-uid", createdBy(controller)), class: class}, actionrules.Owner{}, false, false, 1},
-		"the action server created it with no owner": {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instance: instanceOwnedBy("inst-uid", createdBy(delegatedUsername)), class: class}, actionrules.Owner{}, true, false, 1},
-		"an instance nobody recorded an owner on":    {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instance: instanceOwnedBy("inst-uid", map[string]string{"note": "x"}), class: class}, actionrules.Owner{}, true, false, 1},
-		"another incarnation of the name":            {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instance: instanceOwnedBy("recreated", owned), class: class}, actionrules.Owner{}, true, false, 1},
-		"the instance is gone":                       {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), class: class}, actionrules.Owner{}, true, false, 1},
-		"an approval that names no instance":         {&fakeCluster{approval: approvalFor("", ""), instance: instanceOwnedBy("inst-uid", owned), class: class}, actionrules.Owner{}, false, false, 0},
-		"an approval that is gone":                   {&fakeCluster{instance: instanceOwnedBy("inst-uid", owned), class: class}, actionrules.Owner{}, false, true, 0},
-		"an approval for another invocation":         {&fakeCluster{approval: otherInvocation, instance: instanceOwnedBy("inst-uid", owned), class: class}, actionrules.Owner{}, false, true, 0},
-		"the approval cannot be read":                {&fakeCluster{approvalErr: boom}, actionrules.Owner{}, false, true, 0},
-		"the instance cannot be read":                {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instanceErr: boom}, actionrules.Owner{}, false, true, 1},
-		"the instance read is refused":               {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instanceErr: apierrors.NewForbidden(schema.GroupResource{Resource: "agentinstances"}, "chat-1", errors.New("no"))}, actionrules.Owner{}, false, true, 1},
+		"an owner with a UID":                                               {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instance: instanceOwnedBy("inst-uid", owned), class: class}, actionrules.Owner{Username: "alice", UID: "uid-alice"}, false, false, 1},
+		"an owner without a UID":                                            {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instance: instanceOwnedBy("inst-uid", map[string]string{actionrules.OwnerAnnotation: "alice"}), class: class}, actionrules.Owner{Username: "alice"}, false, false, 1},
+		"the owner wins over the creator":                                   {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instance: instanceOwnedBy("inst-uid", map[string]string{actionrules.OwnerAnnotation: "alice", intadmission.CreatedByAnnotation: delegatedUsername}), class: class}, actionrules.Owner{Username: "alice"}, false, false, 1},
+		"a stamp from before the creator was recorded names a person":       {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instance: instanceOwnedBy("inst-uid", map[string]string{intadmission.SubmittedByAnnotation: "bob"}), class: class}, actionrules.Owner{}, true, false, 1},
+		"a stamp from before the creator was recorded names the controller": {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instance: instanceOwnedBy("inst-uid", map[string]string{intadmission.SubmittedByAnnotation: controller}), class: class}, actionrules.Owner{}, true, false, 1},
+		"a person who created it directly":                                  {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instance: instanceOwnedBy("inst-uid", createdBy("bob")), class: class}, actionrules.Owner{Username: "bob"}, false, false, 1},
+		"the controller created it":                                         {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instance: instanceOwnedBy("inst-uid", createdBy(controller)), class: class}, actionrules.Owner{}, false, false, 1},
+		"the action server created it with no owner":                        {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instance: instanceOwnedBy("inst-uid", createdBy(delegatedUsername)), class: class}, actionrules.Owner{}, true, false, 1},
+		"an instance nobody recorded an owner on":                           {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instance: instanceOwnedBy("inst-uid", map[string]string{"note": "x"}), class: class}, actionrules.Owner{}, true, false, 1},
+		"another incarnation of the name":                                   {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instance: instanceOwnedBy("recreated", owned), class: class}, actionrules.Owner{}, true, false, 1},
+		"the instance is gone":                                              {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), class: class}, actionrules.Owner{}, true, false, 1},
+		"an approval that names no instance":                                {&fakeCluster{approval: approvalFor("", ""), instance: instanceOwnedBy("inst-uid", owned), class: class}, actionrules.Owner{}, false, false, 0},
+		"an approval that is gone":                                          {&fakeCluster{instance: instanceOwnedBy("inst-uid", owned), class: class}, actionrules.Owner{}, false, true, 0},
+		"an approval for another invocation":                                {&fakeCluster{approval: otherInvocation, instance: instanceOwnedBy("inst-uid", owned), class: class}, actionrules.Owner{}, false, true, 0},
+		"the approval cannot be read":                                       {&fakeCluster{approvalErr: boom}, actionrules.Owner{}, false, true, 0},
+		"the instance cannot be read":                                       {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instanceErr: boom}, actionrules.Owner{}, false, true, 1},
+		"the instance read is refused":                                      {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instanceErr: apierrors.NewForbidden(schema.GroupResource{Resource: "agentinstances"}, "chat-1", errors.New("no"))}, actionrules.Owner{}, false, true, 1},
 	} {
 		facts, err := NewApprovalFactsLookup(test.cluster, []string{controller}, delegatedUsername).ApprovalFacts(context.Background(), "team-a", "inv-1")
 		if (err != nil) != test.wantErr {
@@ -191,7 +193,7 @@ func TestApprovalFactsLookupReadsTheIndependentApproverPolicyFromThePinnedClass(
 		"an instance with no owner is unknown": {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instance: instanceOwnedBy("inst-uid", nil), classErr: boom}, true, false, true, 1},
 		"a missing instance is unknown":        {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), classErr: boom}, true, false, true, 1},
 		"another instance incarnation unknown": {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instance: instanceOwnedBy("recreated", map[string]string{actionrules.OwnerAnnotation: "alice"}), classErr: boom}, true, false, true, 1},
-		"the controller's instance has none":   {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instance: instanceOwnedBy("inst-uid", map[string]string{intadmission.SubmittedByAnnotation: "controller"}), classErr: boom}, false, false, false, 0},
+		"the controller's instance has none":   {&fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instance: instanceOwnedBy("inst-uid", map[string]string{intadmission.CreatedByAnnotation: "controller"}), classErr: boom}, false, false, false, 0},
 		"an approval that names no instance":   {&fakeCluster{approval: approvalFor("", ""), classErr: boom}, false, false, false, 0},
 	} {
 		facts, err := NewApprovalFactsLookup(test.cluster, []string{"controller"}, delegatedUsername).ApprovalFacts(context.Background(), "team-a", "inv-1")
