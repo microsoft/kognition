@@ -17,6 +17,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"unicode"
 
 	api "github.com/kognition-ai/kognition/api/v1alpha1"
 	"github.com/kognition-ai/kognition/internal/runtimeapproval"
@@ -144,7 +145,7 @@ type ApprovalRequest struct {
 // reads nothing and decides nothing, so an entry point can call it before it
 // authenticates the caller.
 func (r ApprovalRequest) Validate() (string, *Error) {
-	if r.Namespace == "" || r.Name == "" || r.InvocationID == "" || r.ExpectedResourceVersion <= 0 || r.Name != runtimeapproval.CanonicalName(r.Namespace, r.InvocationID) {
+	if !validApprovalTarget(r.Namespace, r.Name, r.InvocationID) || r.ExpectedResourceVersion <= 0 {
 		return "", &Error{Kind: KindInvalid, Message: "invalid RuntimeApproval target"}
 	}
 	if !runtimeapproval.ValidDecisionChannel(r.Channel) {
@@ -157,6 +158,42 @@ func (r ApprovalRequest) Validate() (string, *Error) {
 		return api.RuntimeApprovalDecisionRejected, nil
 	}
 	return "", &Error{Kind: KindInvalid, Message: "decision must be approve or reject"}
+}
+
+// maxInvocationID and maxNamespace bound what a request may name. They are what the platform issues
+// (an approval's invocation id is at most 128 bytes, a namespace is a DNS subdomain), and they keep
+// a caller from choosing what an audit entry holds. maxUsername and maxUID bound the caller the same
+// way, as the store bounds the actor it records.
+const (
+	maxInvocationID = 128
+	maxNamespace    = 253
+	maxUsername     = 512
+	maxUID          = 256
+)
+
+// validCaller reports whether the caller's name and UID are ones the platform could have recorded.
+func validCaller(caller Caller) bool {
+	return caller.Username != "" && len(caller.Username) <= maxUsername && len(caller.UID) <= maxUID &&
+		printableText(caller.Username) && printableText(caller.UID)
+}
+
+// validApprovalTarget reports whether the names identify an approval the platform could have
+// issued: bounded, printable, and the canonical name of that namespace and invocation.
+func validApprovalTarget(namespace, name, invocationID string) bool {
+	return namespace != "" && name != "" && invocationID != "" &&
+		len(namespace) <= maxNamespace && len(invocationID) <= maxInvocationID && printableText(namespace) && printableText(invocationID) &&
+		name == runtimeapproval.CanonicalName(namespace, invocationID)
+}
+
+// printableText reports whether a value has only printable characters: a control, zero-width or
+// bidirectional formatting character would let a value look like another while comparing differently.
+func printableText(value string) bool {
+	for _, r := range value {
+		if !unicode.IsPrint(r) {
+			return false
+		}
+	}
+	return true
 }
 
 // Owner is who the aggregated action API recorded as the owner of an invocation. An empty
@@ -178,6 +215,13 @@ func (o Owner) IsCaller(caller Caller) bool {
 type ApprovalFacts struct {
 	// Owner is who the aggregated action API recorded as the owner of the invocation.
 	Owner Owner
+	// Initiator is who initiated the workflow run an approval was raised for, if it was: that person
+	// cannot decide it, and the store refuses them. Empty for an approval an agent raised.
+	Initiator Initiator
+	// ResourceVersion is the approval's version as last read, 0 when it is not known. A call that
+	// names another version cannot change an approval that is still pending (or waiting for its
+	// status), and is refused before it is recorded.
+	ResourceVersion int64
 	// Current is the approval's decision as last read, the zero value when it is not known. A person
 	// repeating a decision already recorded for them is answered from the record, so a policy that
 	// changed since is not applied to it.
@@ -188,6 +232,18 @@ type ApprovalFacts struct {
 	// only when it can matter: the owner approving. A rejection, or another person's approval, never
 	// depends on it.
 	RequireIndependentApprover func(ctx context.Context) (bool, error)
+}
+
+// Initiator is the identity that initiated a workflow run, as the approval records it.
+type Initiator struct {
+	Issuer  string
+	Subject string
+}
+
+// IsCaller reports whether the caller is the initiator, as the store's own rule does: both fields
+// must be present and equal to the issuer every channel records and the caller's username.
+func (i Initiator) IsCaller(caller Caller) bool {
+	return i.Issuer != "" && i.Subject != "" && i.Issuer == TokenReviewIssuer && i.Subject == caller.Username
 }
 
 // ApprovalFactsLookup finds the facts about the invocation an approval was raised for. It returns
@@ -205,6 +261,7 @@ type ApprovalDecider struct {
 	store     ApprovalStore
 	forbidden map[string]struct{}
 	facts     ApprovalFactsLookup
+	audit     AuditSink
 }
 
 // NewApprovalDecider builds the decider. forbiddenSubjects can never decide an approval
@@ -227,6 +284,30 @@ func (d *ApprovalDecider) WithFacts(facts ApprovalFactsLookup) *ApprovalDecider 
 	return d
 }
 
+// WithAudit makes the decider record each authorized decision, and each refusal of one, in the
+// platform's audit log before anything is written. Without it nothing is recorded (the standalone
+// server has no such log in this path).
+func (d *ApprovalDecider) WithAudit(audit AuditSink) *ApprovalDecider {
+	d.audit = audit
+	return d
+}
+
+// record writes an audit record when a sink is configured. A record that cannot be written stops the
+// request: the answer is "unavailable" and nothing has been changed.
+func (d *ApprovalDecider) record(ctx context.Context, record AuditRecord) *Error {
+	return recordAudit(ctx, d.audit, record)
+}
+
+func recordAudit(ctx context.Context, sink AuditSink, record AuditRecord) *Error {
+	if sink == nil {
+		return nil
+	}
+	if err := sink.RecordApprovalAction(ctx, record); err != nil {
+		return &Error{Kind: KindUnavailable, Message: "audit unavailable"}
+	}
+	return nil
+}
+
 // Decide validates the request, refuses a forbidden subject, asks the cluster whether the
 // caller holds the verb on the approval's `decision` subresource, and records the decision
 // with the token-review issuer, the caller's username, the channel, and whether the caller owns
@@ -239,7 +320,7 @@ func (d *ApprovalDecider) Decide(ctx context.Context, caller Caller, request App
 	if refusal != nil {
 		return api.RuntimeApproval{}, refusal
 	}
-	if caller.Username == "" {
+	if !validCaller(caller) {
 		return api.RuntimeApproval{}, &Error{Kind: KindUnauthenticated, Message: "invalid credentials"}
 	}
 	if _, forbidden := d.forbidden[caller.Username]; forbidden {
@@ -258,6 +339,10 @@ func (d *ApprovalDecider) Decide(ctx context.Context, caller Caller, request App
 		return api.RuntimeApproval{}, &Error{Kind: KindForbidden, Message: "forbidden"}
 	}
 	selfApproved := false
+	// changeable is whether this call can still change the approval. Only such a call is recorded: an
+	// approval that is already decided cannot be decided again (a terminal state never reverts, so
+	// this read cannot go stale), and recording the rest would let anyone who may decide fill the log.
+	changeable := true
 	if d.facts != nil {
 		facts, err := d.facts.ApprovalFacts(ctx, request.Namespace, request.InvocationID)
 		switch {
@@ -265,6 +350,25 @@ func (d *ApprovalDecider) Decide(ctx context.Context, caller Caller, request App
 			return api.RuntimeApproval{}, &Error{Kind: KindNotFound, Message: "RuntimeApproval not found"}
 		case err != nil:
 			return api.RuntimeApproval{}, &Error{Kind: KindUnavailable, Message: "approval policy lookup unavailable"}
+		}
+		changeable = facts.Current.DecisionState == "" || facts.Current.DecisionState == api.RuntimeApprovalDecisionPending
+		// A pending approval, or one still waiting for its initial status, is decided at its current
+		// version only. A call at another is a conflict here, before it is recorded, so repeating it
+		// cannot fill the audit log; the store answers the same, as it compares the version before it
+		// recovers that status, and enforces it too. A decided approval keeps the answer from its
+		// record: the retry of a decision carries the version from before it.
+		if changeable && facts.ResourceVersion > 0 && request.ExpectedResourceVersion != facts.ResourceVersion {
+			return api.RuntimeApproval{}, &Error{Kind: KindConflict, Message: "RuntimeApproval conflict"}
+		}
+		// The initiator of a workflow run cannot decide its approval; the store refuses it with
+		// nothing changed, and so does this, before the call is recorded as an attempt.
+		if changeable && facts.Initiator.IsCaller(caller) {
+			if refusal := d.record(ctx, AuditRecord{Action: decisionAuditAction(decision), Outcome: AuditOutcomeRefused, ReasonCode: AuditReasonInitiatorCannotDecide,
+				Caller: caller, Channel: request.Channel, Namespace: request.Namespace, Name: request.Name, InvocationID: request.InvocationID,
+				ExpectedResourceVersion: request.ExpectedResourceVersion}); refusal != nil {
+				return api.RuntimeApproval{}, refusal
+			}
+			return api.RuntimeApproval{}, &Error{Kind: KindForbidden, Message: "forbidden"}
 		}
 		selfApproved = facts.Owner.IsCaller(caller)
 		// A repeat of a decision the store already holds for this person is answered from the record
@@ -277,8 +381,24 @@ func (d *ApprovalDecider) Decide(ctx context.Context, caller Caller, request App
 				return api.RuntimeApproval{}, &Error{Kind: KindUnavailable, Message: "approval policy lookup unavailable"}
 			}
 			if required {
+				if changeable {
+					if refusal := d.record(ctx, AuditRecord{Action: AuditActionApprove, Outcome: AuditOutcomeRefused, ReasonCode: AuditReasonIndependentApproverRequired,
+						Caller: caller, Channel: request.Channel, Namespace: request.Namespace, Name: request.Name, InvocationID: request.InvocationID,
+						ExpectedResourceVersion: request.ExpectedResourceVersion, SelfApproved: true}); refusal != nil {
+						return api.RuntimeApproval{}, refusal
+					}
+				}
 				return api.RuntimeApproval{}, &Error{Kind: KindForbidden, Message: "this approval's policy requires an approver other than the invocation's owner"}
 			}
+		}
+	}
+	// The decision is recorded before it is written, and not made if the record cannot be.
+	action := decisionAuditAction(decision)
+	if changeable {
+		if refusal := d.record(ctx, AuditRecord{Action: action, Outcome: AuditOutcomeAttempt, Caller: caller, Channel: request.Channel,
+			Namespace: request.Namespace, Name: request.Name, InvocationID: request.InvocationID,
+			ExpectedResourceVersion: request.ExpectedResourceVersion, SelfApproved: selfApproved}); refusal != nil {
+			return api.RuntimeApproval{}, refusal
 		}
 	}
 	approval, applied, err := d.store.DecideRuntimeApproval(ctx, request.Namespace, request.InvocationID, store.RuntimeApprovalDecision{

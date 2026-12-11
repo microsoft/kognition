@@ -373,10 +373,28 @@ them (answered from the record, whatever the policy says now). Editing the class
 included, changes its `resourceVersion`, which the signed action binding carries, so an action
 pending under the old version cannot resume and is re-issued (as for any class change). The class is
 cluster-scoped, so only a cluster administrator can set or clear the flag; it is not separation of
-duties by itself, because the owner can ask a colleague. Do not enable the delegated
-endpoints on a real deployment until the platform also writes the audit
-entries for them (slice 6c-3): the evidence names the channel, but the audit trail does not yet
-attribute a relayed decision to the server's account. Whoever controls the action server can attest any person who is not refused above and
+duties by itself, because the owner can ask a colleague. Every decision and reconciliation by an
+authorized person that can still change the approval, and every refusal of an owner's approval,
+is recorded in the platform's audit log **before** the change (event types `approval_decision` and
+`approval_reconciliation`), naming
+the person, with the action server's account as `actor` when it relayed the request; if the entry
+cannot be written the request answers `503` and nothing changes. The entry holds identifiers and
+references only, bounded before it is recorded (an invocation id, namespace, name or UID the
+platform could not have issued is refused, and so is an entry the evidence class would not project),
+and outlives the approval, which is compacted after its retention. Nothing is
+recorded for a caller who is not authorized, because these endpoints are not API-server requests
+and a stream of refused calls would fill the log; the webhook's own log has them. Nor is anything
+recorded for an approval that does not exist (a `404`), one that is already decided (answered from
+its record), or an execution that is not `Uncertain` (a conflict, answered before the store), or a
+call that names a version the approval has moved past (the same conflict). The initiator of a
+workflow run is refused before the call is recorded as an attempt, and the refusals that remain
+repeatable at the current version (that one, and an owner under an independent-approver policy) are
+recorded once per approval, version, person, channel and reason per ten minutes, by a bounded
+in-memory limiter per webhook replica; an attempt is never skipped. This
+covers the webhook's endpoints, the bearer-token and the delegated ones; the standalone API server
+writes no such entry. The delegated
+endpoints are registered only when the webhook has an audit log. Do not enable them on a real
+deployment until the chart installs the server and slice 6 has had its security review. Whoever controls the action server can attest any person who is not refused above and
 could decide (ADR-0035 records this residual); the webhook's own review bounds it to people who
 could already decide. The control namespace is part of the trust boundary: the webhook's port
 is open to every source, and the token is the only gate.
@@ -467,7 +485,11 @@ trailing space, a non-printable or zero-width character, a `system:` name, an ov
 is not used either, and the request is still audited under the account. Like every entry of
 this path it is an `admission_attempt`, written before the change persists, so a request that
 another webhook later refuses is still recorded. This covers instances the server creates;
-decisions and reconciliations made through the server are separate work (slice 6c-3b).
+decisions and reconciliations are recorded by the decision endpoints themselves (see "RuntimeApproval
+Writer Authority"), not by this path: the rule here matches resources and not their `status`
+subresource, so the webhook's own status writes do not reach it. That is deliberate, and a test
+checks it with the API server's own rule matcher, because widening it would also audit every status
+write the controllers and gateways make.
 
 This boundary does not authenticate audit content or limit the number of
 otherwise permitted batches. A compromised writer can still forge audit-shaped

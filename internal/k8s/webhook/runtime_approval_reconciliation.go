@@ -40,11 +40,27 @@ type runtimeApprovalReconciliationRequest struct {
 	ExpectedResourceVersion int64  `json:"expectedResourceVersion"`
 }
 
-func (r runtimeApprovalReconciliationRequest) rules() actionrules.ReconcileRequest {
+// rules is the request the shared function takes. The channel is the endpoint's, never the caller's.
+func (r runtimeApprovalReconciliationRequest) rules(channel string) actionrules.ReconcileRequest {
 	return actionrules.ReconcileRequest{
 		Namespace: r.Namespace, Name: r.Name, InvocationID: r.InvocationID, Disposition: r.Disposition,
-		EvidenceRef: r.EvidenceRef, ExpectedResourceVersion: r.ExpectedResourceVersion,
+		EvidenceRef: r.EvidenceRef, ExpectedResourceVersion: r.ExpectedResourceVersion, Channel: channel,
 	}
+}
+
+// WithAudit makes the handler record each authorized reconciliation in the platform's audit log
+// before it is written.
+func (h *RuntimeApprovalReconciliationHandler) WithAudit(audit actionrules.AuditSink) *RuntimeApprovalReconciliationHandler {
+	h.reconciler.WithAudit(audit)
+	return h
+}
+
+// WithFacts lets the handler see the approval first: a 404 for one that is not there, and a conflict
+// for one whose execution is not Uncertain, so only a reconciliation that can change something is
+// recorded and written.
+func (h *RuntimeApprovalReconciliationHandler) WithFacts(facts actionrules.ApprovalFactsLookup) *RuntimeApprovalReconciliationHandler {
+	h.reconciler.WithFacts(facts)
+	return h
 }
 
 // NewRuntimeApprovalReconciliationHandler serves the bearer-token reconciliation endpoint. It
@@ -74,7 +90,7 @@ func (h *RuntimeApprovalReconciliationHandler) ServeHTTP(response http.ResponseW
 		http.Error(response, "invalid reconciliation request", http.StatusBadRequest)
 		return
 	}
-	reconcileRequest := input.rules()
+	reconcileRequest := input.rules(runtimeapproval.ChannelBearerToken)
 	// A malformed request is refused before the credential is even looked at.
 	if refusal := reconcileRequest.Validate(); refusal != nil {
 		http.Error(response, refusal.Message, refusal.HTTPStatus())

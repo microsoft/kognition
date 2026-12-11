@@ -29,6 +29,11 @@ const (
 	// denied by another validating webhook. It must not be interpreted as a
 	// committed resource mutation.
 	AuditAdmissionAttempt AuditEventType = "admission_attempt"
+	// AuditApprovalDecision records a person's authorized decision on a RuntimeApproval, or the
+	// refusal of one, through the webhook's decision endpoints. It is attempt evidence: the approval
+	// holds what landed. AuditApprovalReconciliation is the same for a reconciliation (ADR-0035).
+	AuditApprovalDecision       AuditEventType = "approval_decision"
+	AuditApprovalReconciliation AuditEventType = "approval_reconciliation"
 )
 
 // AuditEntry represents a single CognitiveAuditLog entry.
