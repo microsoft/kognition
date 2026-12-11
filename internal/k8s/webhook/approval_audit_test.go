@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -273,9 +274,72 @@ func TestApprovalEndpointsRecordNothingForACallThatCannotChangeAnApproval(t *tes
 // What is written to the audit log never exceeds what the evidence class will project: an entry
 // the projector would refuse is not appended at all (the decision then answers "unavailable"), so a
 // value that slipped past request validation cannot make an entry that is stored and then hidden.
+// A refusal changes nothing, so repeating it must not fill the audit log: the same refusal (the same
+// person, channel, action, reason and approval at the same version) is recorded once per window, while
+// every attempt that goes on to the store is recorded each time, because an attempt cannot be skipped
+// before it is known not to change anything. A refusal whose record failed is tried again.
+func TestApprovalAuditSinkRecordsARepeatedRefusalOncePerWindow(t *testing.T) {
+	store := &countingAuditStore{}
+	limiter := newRefusalLimiter(10*time.Minute, 100)
+	sink := newApprovalAuditSink(observability.NewCognitiveAuditLog(store), "", limiter)
+	base := actionrules.AuditRecord{Action: actionrules.AuditActionApprove, Outcome: actionrules.AuditOutcomeRefused, ReasonCode: actionrules.AuditReasonIndependentApproverRequired,
+		Caller: actionrules.Caller{Username: "alice"}, Channel: runtimeapproval.ChannelBearerToken, Namespace: "team-a", Name: runtimeapproval.CanonicalName("team-a", "inv-1"),
+		InvocationID: "inv-1", ExpectedResourceVersion: 7}
+	for i := 0; i < 5; i++ {
+		if err := sink.RecordApprovalAction(context.Background(), base); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if store.appends != 1 {
+		t.Fatalf("five identical refusals made %d entries, want 1", store.appends)
+	}
+	for name, change := range map[string]func(*actionrules.AuditRecord){
+		"another channel": func(r *actionrules.AuditRecord) { r.Channel = runtimeapproval.ChannelActionAPI },
+		"another person":  func(r *actionrules.AuditRecord) { r.Caller.Username = "bob" },
+		"another UID":     func(r *actionrules.AuditRecord) { r.Caller.UID = "u-2" },
+		"another version": func(r *actionrules.AuditRecord) { r.ExpectedResourceVersion = 8 },
+		"another reason":  func(r *actionrules.AuditRecord) { r.ReasonCode = actionrules.AuditReasonInitiatorCannotDecide },
+		"another action":  func(r *actionrules.AuditRecord) { r.Action = actionrules.AuditActionReject },
+		"another approval": func(r *actionrules.AuditRecord) {
+			r.Name, r.InvocationID = runtimeapproval.CanonicalName("team-a", "inv-2"), "inv-2"
+		},
+	} {
+		before := store.appends
+		other := base
+		change(&other)
+		if err := sink.RecordApprovalAction(context.Background(), other); err != nil || store.appends != before+1 {
+			t.Errorf("%s: error %v, appends %d -> %d, want a new entry", name, err, before, store.appends)
+		}
+	}
+
+	attempts := &countingAuditStore{}
+	attemptSink := newApprovalAuditSink(observability.NewCognitiveAuditLog(attempts), "", limiter)
+	attempt := base
+	attempt.Outcome, attempt.ReasonCode = actionrules.AuditOutcomeAttempt, ""
+	for i := 0; i < 3; i++ {
+		if err := attemptSink.RecordApprovalAction(context.Background(), attempt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if attempts.appends != 3 {
+		t.Fatalf("three identical attempts made %d entries, want 3: an attempt is never skipped", attempts.appends)
+	}
+
+	failing := &countingAuditStore{auditStore: auditStore{err: errors.New("audit store down")}}
+	retrying := newApprovalAuditSink(observability.NewCognitiveAuditLog(failing), "", newRefusalLimiter(10*time.Minute, 100))
+	for i := 0; i < 2; i++ {
+		if err := retrying.RecordApprovalAction(context.Background(), base); err == nil {
+			t.Fatal("a refusal whose record could not be written reported success")
+		}
+	}
+	if failing.appends != 2 {
+		t.Fatalf("a refusal whose record failed was tried %d times, want 2", failing.appends)
+	}
+}
+
 func TestApprovalAuditSinkWritesNothingTheEvidenceClassWouldRefuse(t *testing.T) {
 	store := &countingAuditStore{}
-	sink := newApprovalAuditSink(observability.NewCognitiveAuditLog(store), "")
+	sink := newApprovalAuditSink(observability.NewCognitiveAuditLog(store), "", nil)
 	record := actionrules.AuditRecord{Action: actionrules.AuditActionApprove, Outcome: actionrules.AuditOutcomeAttempt, Caller: actionrules.Caller{Username: "alice"},
 		Channel: runtimeapproval.ChannelBearerToken, Namespace: "team-a", Name: runtimeapproval.CanonicalName("team-a", "inv-1"), InvocationID: "inv-1", ExpectedResourceVersion: 7}
 	if err := sink.RecordApprovalAction(context.Background(), record); err != nil || store.appends != 1 {
@@ -308,6 +372,109 @@ type countingAuditStore struct {
 func (s *countingAuditStore) Append(ctx context.Context, entry observability.AuditEntry) error {
 	s.appends++
 	return s.auditStore.Append(ctx, entry)
+}
+
+// A call that can only be refused again must not fill the audit log, however often an authorized
+// person repeats it: a version the approval has moved past is a conflict that is never recorded, and
+// the same refusal (an owner under the policy, a workflow's initiator) is recorded once per window.
+// Every call below is repeated; what the log holds is what happened, not how often it was tried.
+func TestRepeatedCallsThatCanOnlyBeRefusedDoNotFillTheAuditLog(t *testing.T) {
+	// A pending approval at version 12, and a person who keeps naming another.
+	pending := approvalFor("chat-1", "inst-uid")
+	pending.ResourceVersion = "12"
+	pending.Status = k8s.RuntimeApprovalStatus{DecisionState: "Pending"}
+	stale := approvalAuditSetup(true, &fakeCluster{approval: pending}, nil)
+	for i := 0; i < 5; i++ {
+		if status := stale.bearerDecision(t, "approve"); status != http.StatusConflict {
+			t.Fatalf("a stale version, call %d: status %d, want 409", i, status)
+		}
+		if status := stale.delegatedDecision(t, "carol", "reject"); status != http.StatusConflict {
+			t.Fatalf("a stale version through the action API, call %d: status %d, want 409", i, status)
+		}
+	}
+	if len(stale.audit.entries) != 0 || stale.decisions.calls != 0 {
+		t.Fatalf("stale versions made %d entries and %d store calls, want none", len(stale.audit.entries), stale.decisions.calls)
+	}
+	// The same call at the version the approval has is recorded and reaches the store.
+	pending.ResourceVersion = "7"
+	current := approvalAuditSetup(true, &fakeCluster{approval: pending}, nil)
+	if status := current.bearerDecision(t, "approve"); status != http.StatusOK || len(current.audit.entries) != 1 || current.decisions.calls != 1 {
+		t.Fatalf("the current version: status %d, %d entries, %d store calls", status, len(current.audit.entries), current.decisions.calls)
+	}
+
+	// An uncertain execution at version 12, reconciled at 7.
+	uncertain := approvalFor("chat-1", "inst-uid")
+	uncertain.ResourceVersion = "12"
+	uncertain.Status = k8s.RuntimeApprovalStatus{DecisionState: "Approved", ExecutionState: "Uncertain"}
+	reconcile := approvalAuditSetup(true, &fakeCluster{approval: uncertain}, nil)
+	for i := 0; i < 5; i++ {
+		if status := reconcile.bearerReconcile(t); status != http.StatusConflict {
+			t.Fatalf("a stale reconciliation, call %d: status %d, want 409", i, status)
+		}
+	}
+	if len(reconcile.audit.entries) != 0 || reconcile.reconciliations.calls != 0 {
+		t.Fatalf("stale reconciliations made %d entries and %d writes, want none", len(reconcile.audit.entries), reconcile.reconciliations.calls)
+	}
+
+	// An owner under the policy, repeating the call at the current version: refused every time,
+	// recorded once per channel.
+	owned := approvalFor("chat-1", "inst-uid")
+	owned.ResourceVersion = "7"
+	owned.Status = k8s.RuntimeApprovalStatus{DecisionState: "Pending"}
+	strict := approvalAuditSetup(true, &fakeCluster{approval: owned, instance: instanceOwnedBy("inst-uid", map[string]string{actionrules.OwnerAnnotation: "alice"}), class: classWith("class-uid", true)}, nil)
+	for i := 0; i < 5; i++ {
+		if status := strict.bearerDecision(t, "approve"); status != http.StatusForbidden {
+			t.Fatalf("the owner under the policy, call %d: status %d, want 403", i, status)
+		}
+	}
+	if len(strict.audit.entries) != 1 || strict.audit.entries[0].Verb != "refuse_approve" {
+		t.Fatalf("five identical refusals made %d entries: %+v", len(strict.audit.entries), strict.audit.entries)
+	}
+	if status := strict.delegatedDecision(t, "alice", "approve"); status != http.StatusForbidden || len(strict.audit.entries) != 2 {
+		t.Fatalf("the same refusal through the action API: status %d, %d entries, want a second entry (another channel)", status, len(strict.audit.entries))
+	}
+	if strict.decisions.calls != 0 {
+		t.Fatalf("a refused call reached the store %d times", strict.decisions.calls)
+	}
+
+	// The initiator of a workflow run, refused by the store as well: made here, and recorded once.
+	workflow := approvalFor("", "")
+	workflow.ResourceVersion = "7"
+	workflow.Status = k8s.RuntimeApprovalStatus{DecisionState: "Pending"}
+	workflow.Spec.ExecutorAction = &k8s.WorkflowExecutorActionReference{Initiator: k8s.WorkflowExecutorPrincipal{Method: "token", Issuer: actionrules.TokenReviewIssuer, Subject: "alice"}}
+	initiator := approvalAuditSetup(true, &fakeCluster{approval: workflow}, nil)
+	for i := 0; i < 5; i++ {
+		if status := initiator.bearerDecision(t, "approve"); status != http.StatusForbidden {
+			t.Fatalf("the initiator, call %d: status %d, want 403", i, status)
+		}
+	}
+	if len(initiator.audit.entries) != 1 || initiator.decisions.calls != 0 {
+		t.Fatalf("five calls by the initiator made %d entries and %d store calls, want 1 and 0", len(initiator.audit.entries), initiator.decisions.calls)
+	}
+	if details := entryDetails(t, initiator.audit.entries[0]); details["reasonCode"] != actionrules.AuditReasonInitiatorCannotDecide || details["outcome"] != "refused" {
+		t.Fatalf("the initiator's refusal details = %v", details)
+	}
+}
+
+// What a decision needs to know about an approval's version and initiator comes from the approval
+// itself, read with the rest of the facts and not guessed: a version that does not parse is "not known"
+// (0), never a number that would make every call a conflict.
+func TestApprovalFactsCarryTheVersionAndTheInitiator(t *testing.T) {
+	for name, test := range map[string]struct {
+		version string
+		want    int64
+	}{"a version": {"12", 12}, "no version": {"", 0}, "a version that does not parse": {"abc", 0}, "a negative version": {"-3", 0}} {
+		approval := approvalFor("chat-1", "inst-uid")
+		approval.ResourceVersion = test.version
+		approval.Spec.ExecutorAction = &k8s.WorkflowExecutorActionReference{Initiator: k8s.WorkflowExecutorPrincipal{Issuer: "issuer-a", Subject: "alice"}}
+		facts, err := NewApprovalFactsLookup(&fakeCluster{approval: approval}).ApprovalFacts(context.Background(), "team-a", "inv-1")
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if facts.ResourceVersion != test.want || facts.Initiator.Issuer != "issuer-a" || facts.Initiator.Subject != "alice" {
+			t.Errorf("%s: version %d, initiator %+v, want %d and issuer-a/alice", name, facts.ResourceVersion, facts.Initiator, test.want)
+		}
+	}
 }
 
 // The delegated endpoints can relay a person's decision, so they exist only where the platform can

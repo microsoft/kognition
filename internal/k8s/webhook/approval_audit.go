@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
+	"strings"
 
 	"github.com/kognition-ai/kognition/internal/actionrules"
 	"github.com/kognition-ai/kognition/internal/observability"
@@ -28,17 +30,43 @@ type approvalAuditSink struct {
 	log *observability.CognitiveAuditLog
 	// actor is the account that relays the request, empty for a person's own token.
 	actor string
+	// limiter records an identical refusal once per window; nil records every one.
+	limiter *refusalLimiter
 }
 
 // newApprovalAuditSink returns nil without a log, so a handler built without one records nothing.
-func newApprovalAuditSink(log *observability.CognitiveAuditLog, actor string) actionrules.AuditSink {
+func newApprovalAuditSink(log *observability.CognitiveAuditLog, actor string, limiter *refusalLimiter) actionrules.AuditSink {
 	if log == nil {
 		return nil
 	}
-	return approvalAuditSink{log: log, actor: actor}
+	return approvalAuditSink{log: log, actor: actor, limiter: limiter}
+}
+
+// refusalKey names a refusal for the limiter: the same person, through the same channel, refused for
+// the same reason on the same action at the same version of the same approval.
+func refusalKey(record actionrules.AuditRecord) string {
+	return strings.Join([]string{record.Channel, record.Action, record.ReasonCode, record.Namespace, record.Name,
+		strconv.FormatInt(record.ExpectedResourceVersion, 10), record.Caller.Username, record.Caller.UID}, "\x00")
 }
 
 func (s approvalAuditSink) RecordApprovalAction(ctx context.Context, record actionrules.AuditRecord) error {
+	var key string
+	// A refusal changes nothing, so an identical one inside the window is not written again. The
+	// request is still refused: only the record is skipped. An attempt is never skipped.
+	if record.Outcome == actionrules.AuditOutcomeRefused && s.limiter != nil {
+		key = refusalKey(record)
+		if !s.limiter.allow(key) {
+			return nil
+		}
+	}
+	err := s.record(ctx, record)
+	if err != nil && key != "" {
+		s.limiter.forget(key)
+	}
+	return err
+}
+
+func (s approvalAuditSink) record(ctx context.Context, record actionrules.AuditRecord) error {
 	event := observability.AuditApprovalDecision
 	if record.Action == actionrules.AuditActionReconcile {
 		event = observability.AuditApprovalReconciliation

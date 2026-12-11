@@ -516,8 +516,10 @@ func registerRuntimeApprovalEndpoints(srv handlerRegistrar, tokenReviews tokenRe
 		facts = NewApprovalFactsLookup(configured.approvalFactsReader)
 	}
 	// An authorized decision or reconciliation is recorded in the platform's audit log before it is
-	// written, when the webhook has one.
-	audit := newApprovalAuditSink(configured.auditLog, "")
+	// written, when the webhook has one. A refusal is recorded once per window, however often it is
+	// repeated, and the limiter is shared so that it spans the endpoints.
+	limiter := newRefusalLimiter(refusalRecordWindow, refusalRecordCapacity)
+	audit := newApprovalAuditSink(configured.auditLog, "", limiter)
 	decision := NewRuntimeApprovalDecisionHandler(tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, forbidden...).WithAudit(audit)
 	if facts != nil {
 		decision.WithFacts(facts)
@@ -529,7 +531,7 @@ func registerRuntimeApprovalEndpoints(srv handlerRegistrar, tokenReviews tokenRe
 	}
 	srv.Register(RuntimeApprovalReconciliationPath, reconciliation)
 	if delegated {
-		relayed := newApprovalAuditSink(configured.auditLog, configured.delegatedApprovals.Username)
+		relayed := newApprovalAuditSink(configured.auditLog, configured.delegatedApprovals.Username, limiter)
 		delegatedDecision := NewDelegatedRuntimeApprovalDecisionHandler(
 			configured.delegatedApprovals, tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, configured.runtimeApprovalForbidden...).WithAudit(relayed)
 		delegatedReconciliation := NewDelegatedRuntimeApprovalReconciliationHandler(

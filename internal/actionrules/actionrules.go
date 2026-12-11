@@ -215,6 +215,13 @@ func (o Owner) IsCaller(caller Caller) bool {
 type ApprovalFacts struct {
 	// Owner is who the aggregated action API recorded as the owner of the invocation.
 	Owner Owner
+	// Initiator is who initiated the workflow run an approval was raised for, if it was: that person
+	// cannot decide it, and the store refuses them. Empty for an approval an agent raised.
+	Initiator Initiator
+	// ResourceVersion is the approval's version as last read, 0 when it is not known. A call that
+	// names another version cannot change an approval that is still pending (or waiting for its
+	// status), and is refused before it is recorded.
+	ResourceVersion int64
 	// Current is the approval's decision as last read, the zero value when it is not known. A person
 	// repeating a decision already recorded for them is answered from the record, so a policy that
 	// changed since is not applied to it.
@@ -225,6 +232,18 @@ type ApprovalFacts struct {
 	// only when it can matter: the owner approving. A rejection, or another person's approval, never
 	// depends on it.
 	RequireIndependentApprover func(ctx context.Context) (bool, error)
+}
+
+// Initiator is the identity that initiated a workflow run, as the approval records it.
+type Initiator struct {
+	Issuer  string
+	Subject string
+}
+
+// IsCaller reports whether the caller is the initiator, as the store's own rule does: both fields
+// must be present and equal to the issuer every channel records and the caller's username.
+func (i Initiator) IsCaller(caller Caller) bool {
+	return i.Issuer != "" && i.Subject != "" && i.Issuer == TokenReviewIssuer && i.Subject == caller.Username
 }
 
 // ApprovalFactsLookup finds the facts about the invocation an approval was raised for. It returns
@@ -333,6 +352,24 @@ func (d *ApprovalDecider) Decide(ctx context.Context, caller Caller, request App
 			return api.RuntimeApproval{}, &Error{Kind: KindUnavailable, Message: "approval policy lookup unavailable"}
 		}
 		changeable = facts.Current.DecisionState == "" || facts.Current.DecisionState == api.RuntimeApprovalDecisionPending
+		// A pending approval, or one still waiting for its initial status, is decided at its current
+		// version only. A call at another is a conflict here, before it is recorded, so repeating it
+		// cannot fill the audit log; the store answers the same, as it compares the version before it
+		// recovers that status, and enforces it too. A decided approval keeps the answer from its
+		// record: the retry of a decision carries the version from before it.
+		if changeable && facts.ResourceVersion > 0 && request.ExpectedResourceVersion != facts.ResourceVersion {
+			return api.RuntimeApproval{}, &Error{Kind: KindConflict, Message: "RuntimeApproval conflict"}
+		}
+		// The initiator of a workflow run cannot decide its approval; the store refuses it with
+		// nothing changed, and so does this, before the call is recorded as an attempt.
+		if changeable && facts.Initiator.IsCaller(caller) {
+			if refusal := d.record(ctx, AuditRecord{Action: decisionAuditAction(decision), Outcome: AuditOutcomeRefused, ReasonCode: AuditReasonInitiatorCannotDecide,
+				Caller: caller, Channel: request.Channel, Namespace: request.Namespace, Name: request.Name, InvocationID: request.InvocationID,
+				ExpectedResourceVersion: request.ExpectedResourceVersion}); refusal != nil {
+				return api.RuntimeApproval{}, refusal
+			}
+			return api.RuntimeApproval{}, &Error{Kind: KindForbidden, Message: "forbidden"}
+		}
 		selfApproved = facts.Owner.IsCaller(caller)
 		// A repeat of a decision the store already holds for this person is answered from the record
 		// below, so the policy, which may have changed since, is judged only for a decision that
@@ -356,10 +393,7 @@ func (d *ApprovalDecider) Decide(ctx context.Context, caller Caller, request App
 		}
 	}
 	// The decision is recorded before it is written, and not made if the record cannot be.
-	action := AuditActionReject
-	if decision == api.RuntimeApprovalDecisionApproved {
-		action = AuditActionApprove
-	}
+	action := decisionAuditAction(decision)
 	if changeable {
 		if refusal := d.record(ctx, AuditRecord{Action: action, Outcome: AuditOutcomeAttempt, Caller: caller, Channel: request.Channel,
 			Namespace: request.Namespace, Name: request.Name, InvocationID: request.InvocationID,

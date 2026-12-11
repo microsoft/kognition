@@ -264,6 +264,113 @@ func TestReconcileRecordsAndWritesOnlyWhileTheExecutionIsUncertain(t *testing.T)
 	}
 }
 
+// A version the approval has already moved past can only be refused, and refusing it again and again
+// must not fill the audit log: a known mismatch is a conflict answered before anything is recorded or
+// written, while the store keeps enforcing the version itself. The check is made wherever the call
+// could otherwise change the approval, a pending one and one still waiting for its initial status (the
+// store compares the version before it recovers that status, so it answers the same), and not for a
+// decided one, whose retry after a lost response legitimately carries the version from before the
+// decision.
+func TestADecisionOrReconciliationAtAStaleVersionIsAConflictBeforeItIsRecorded(t *testing.T) {
+	caller := Caller{Username: "carol", UID: "u-2"}
+	pending := func(version int64) *fakeFacts {
+		return &fakeFacts{facts: ApprovalFacts{ResourceVersion: version, Current: api.RuntimeApprovalStatus{DecisionState: api.RuntimeApprovalDecisionPending}}}
+	}
+	for name, test := range map[string]struct {
+		facts    *fakeFacts
+		conflict bool
+	}{
+		"a stale version":                                 {pending(9), true},
+		"the current version":                             {pending(7), false},
+		"a version that is not known":                     {pending(0), false},
+		"an approval waiting for status, a stale version": {&fakeFacts{facts: ApprovalFacts{ResourceVersion: 9}}, true},
+		"an approval waiting for status, the current":     {&fakeFacts{facts: ApprovalFacts{ResourceVersion: 7}}, false},
+		"an approval already decided":                     {&fakeFacts{facts: ApprovalFacts{ResourceVersion: 9, Current: api.RuntimeApprovalStatus{DecisionState: api.RuntimeApprovalDecisionApproved}}}, false},
+	} {
+		audit, approvals := &recordingAudit{}, &recordingStore{notApplied: true}
+		_, refusal := NewApprovalDecider(&recordingReviewer{allowed: true}, approvals).WithFacts(test.facts).WithAudit(audit).Decide(context.Background(), caller, validRequest())
+		if test.conflict {
+			if refusal == nil || refusal.Kind != KindConflict || len(audit.records) != 0 || approvals.called != 0 {
+				t.Errorf("decision, %s: refusal %+v, records %d, store calls %d, want a conflict and nothing recorded or written", name, refusal, len(audit.records), approvals.called)
+			}
+			continue
+		}
+		if approvals.called != 1 {
+			t.Errorf("decision, %s: store calls %d, want the store to answer", name, approvals.called)
+		}
+	}
+
+	uncertain := func(version int64) *fakeFacts {
+		return &fakeFacts{facts: ApprovalFacts{ResourceVersion: version, Current: api.RuntimeApprovalStatus{ExecutionState: api.RuntimeApprovalExecutionUncertain}}}
+	}
+	for name, test := range map[string]struct {
+		facts    *fakeFacts
+		conflict bool
+	}{
+		"a stale version":             {uncertain(9), true},
+		"the current version":         {uncertain(7), false},
+		"a version that is not known": {uncertain(0), false},
+	} {
+		audit, reconciliations := &recordingAudit{}, &recordingReconciliationStore{}
+		_, refusal := NewApprovalReconciler(&recordingReviewer{allowed: true}, reconciliations).WithFacts(test.facts).WithAudit(audit).Reconcile(context.Background(), Caller{Username: "olga"}, validReconcileRequest())
+		if test.conflict {
+			if refusal == nil || refusal.Kind != KindConflict || len(audit.records) != 0 || reconciliations.called != 0 {
+				t.Errorf("reconcile, %s: refusal %+v, records %d, store calls %d, want a conflict and nothing recorded or written", name, refusal, len(audit.records), reconciliations.called)
+			}
+			continue
+		}
+		if refusal != nil || len(audit.records) != 1 || reconciliations.called != 1 {
+			t.Errorf("reconcile, %s: refusal %v, records %d, store calls %d, want one record and one write", name, refusal, len(audit.records), reconciliations.called)
+		}
+	}
+}
+
+// The person who initiated a workflow run cannot decide the approval it raised, and the store refuses
+// it. That refusal is repeatable at the current version and changes nothing, so it is made here, before
+// anything is recorded, and recorded as the refusal it is (the sink limits how often); the store still
+// enforces it. Any decision is refused, as the store does, and only while the approval can still change.
+func TestTheInitiatorOfAWorkflowApprovalIsRefusedBeforeItIsRecordedAsAnAttempt(t *testing.T) {
+	initiator := Caller{Username: "carol", UID: "u-2"}
+	pending := api.RuntimeApprovalStatus{DecisionState: api.RuntimeApprovalDecisionPending}
+	facts := func(status api.RuntimeApprovalStatus) *fakeFacts {
+		return &fakeFacts{facts: ApprovalFacts{Initiator: Initiator{Issuer: TokenReviewIssuer, Subject: "carol"}, Current: status}}
+	}
+	for _, decision := range []string{"approve", "reject"} {
+		audit, approvals := &recordingAudit{}, &recordingStore{}
+		request := validRequest()
+		request.Decision = decision
+		_, refusal := NewApprovalDecider(&recordingReviewer{allowed: true}, approvals).WithFacts(facts(pending)).WithAudit(audit).Decide(context.Background(), initiator, request)
+		if refusal == nil || refusal.Kind != KindForbidden || refusal.Message != "forbidden" || approvals.called != 0 {
+			t.Fatalf("%s by the initiator: refusal %+v, store calls %d", decision, refusal, approvals.called)
+		}
+		if len(audit.records) != 1 || audit.records[0].Outcome != AuditOutcomeRefused || audit.records[0].ReasonCode != AuditReasonInitiatorCannotDecide || audit.records[0].Action != map[string]string{"approve": AuditActionApprove, "reject": AuditActionReject}[decision] {
+			t.Fatalf("%s by the initiator: records %+v, want one refusal naming the reason", decision, audit.records)
+		}
+	}
+
+	// Somebody else, an approval that is no longer pending, and one with no initiator are not refused here.
+	for name, test := range map[string]struct {
+		caller Caller
+		facts  *fakeFacts
+	}{
+		"another person":      {Caller{Username: "dave"}, facts(pending)},
+		"an approval decided": {initiator, facts(api.RuntimeApprovalStatus{DecisionState: api.RuntimeApprovalDecisionApproved})},
+		"no initiator":        {initiator, &fakeFacts{facts: ApprovalFacts{Current: pending}}},
+		"another issuer":      {initiator, &fakeFacts{facts: ApprovalFacts{Initiator: Initiator{Issuer: "https://issuer.example", Subject: "carol"}, Current: pending}}},
+	} {
+		approvals := &recordingStore{notApplied: true}
+		if _, _ = NewApprovalDecider(&recordingReviewer{allowed: true}, approvals).WithFacts(test.facts).Decide(context.Background(), test.caller, validRequest()); approvals.called != 1 {
+			t.Errorf("%s: the store was called %d times, want it to answer", name, approvals.called)
+		}
+	}
+
+	// A refusal whose record cannot be written is unavailable, like the policy's.
+	failing := &recordingAudit{err: errors.New("audit store down")}
+	if _, refusal := NewApprovalDecider(&recordingReviewer{allowed: true}, &recordingStore{}).WithFacts(facts(pending)).WithAudit(failing).Decide(context.Background(), initiator, validRequest()); refusal == nil || refusal.Kind != KindUnavailable {
+		t.Fatalf("a refusal whose record could not be written: %+v, want unavailable", refusal)
+	}
+}
+
 // A caller whose name or UID the platform could never have recorded is not authenticated as far as
 // these rules go: the entry would carry a value the evidence cannot hold, and the store would refuse
 // the actor anyway. Nothing is recorded or written for one.

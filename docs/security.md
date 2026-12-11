@@ -385,7 +385,12 @@ and outlives the approval, which is compacted after its retention. Nothing is
 recorded for a caller who is not authorized, because these endpoints are not API-server requests
 and a stream of refused calls would fill the log; the webhook's own log has them. Nor is anything
 recorded for an approval that does not exist (a `404`), one that is already decided (answered from
-its record), or an execution that is not `Uncertain` (a conflict, answered before the store). This
+its record), or an execution that is not `Uncertain` (a conflict, answered before the store), or a
+call that names a version the approval has moved past (the same conflict). The initiator of a
+workflow run is refused before the call is recorded as an attempt, and the refusals that remain
+repeatable at the current version (that one, and an owner under an independent-approver policy) are
+recorded once per approval, version, person, channel and reason per ten minutes, by a bounded
+in-memory limiter per webhook replica; an attempt is never skipped. This
 covers the webhook's endpoints, the bearer-token and the delegated ones; the standalone API server
 writes no such entry. The delegated
 endpoints are registered only when the webhook has an audit log. Do not enable them on a real

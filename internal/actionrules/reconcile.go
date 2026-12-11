@@ -129,6 +129,11 @@ func (r *ApprovalReconciler) Reconcile(ctx context.Context, caller Caller, reque
 		if facts.Current.ExecutionState != api.RuntimeApprovalExecutionUncertain {
 			return api.RuntimeApproval{}, &Error{Kind: KindConflict, Message: "RuntimeApproval conflict"}
 		}
+		// And only at its current version: a call at another is a conflict here, before it is recorded,
+		// so repeating it cannot fill the audit log. The store enforces the version too.
+		if facts.ResourceVersion > 0 && request.ExpectedResourceVersion != facts.ResourceVersion {
+			return api.RuntimeApproval{}, &Error{Kind: KindConflict, Message: "RuntimeApproval conflict"}
+		}
 	}
 	if refusal := recordAudit(ctx, r.audit, AuditRecord{Action: AuditActionReconcile, Outcome: AuditOutcomeAttempt, Caller: caller, Channel: request.Channel,
 		Namespace: request.Namespace, Name: request.Name, InvocationID: request.InvocationID, ExpectedResourceVersion: request.ExpectedResourceVersion,

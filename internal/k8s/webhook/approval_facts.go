@@ -6,6 +6,7 @@ package webhook
 import (
 	"context"
 	"fmt"
+	"strconv"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -62,12 +63,20 @@ func (l approvalFactsLookup) ApprovalFacts(ctx context.Context, namespace, invoc
 	}
 	status := approval.Status
 	facts := actionrules.ApprovalFacts{
+		// The version a call must name to change this approval. One that is missing, does not parse or
+		// is not positive is "not known" (0), so it can never turn every call into a conflict.
+		ResourceVersion: parseResourceVersion(approval.ResourceVersion),
 		// Only what answers a repeat of the decision (its state and who made it) and what decides
 		// whether a reconciliation can change anything (the execution state). It is carried whether or
 		// not anyone owns the invocation: the endpoints use it to record only a call that can change
 		// the approval.
 		Current: api.RuntimeApprovalStatus{DecisionState: status.DecisionState, DecidedByIssuer: status.DecidedByIssuer, DecidedBySubject: status.DecidedBySubject,
 			ExecutionState: status.ExecutionState},
+	}
+	// Who initiated the workflow run the approval was raised for, as the store's own self-decision rule
+	// reads it.
+	if action := approval.Spec.ExecutorAction; action != nil {
+		facts.Initiator = actionrules.Initiator{Issuer: action.Initiator.Issuer, Subject: action.Initiator.Subject}
 	}
 	owner, err := l.owner(ctx, namespace, approval.Spec.AgentInstanceRef)
 	if err != nil {
@@ -82,6 +91,16 @@ func (l approvalFactsLookup) ApprovalFacts(ctx context.Context, namespace, invoc
 		return l.requiresIndependentApprover(ctx, class)
 	}
 	return facts, nil
+}
+
+// parseResourceVersion reads an object's resource version the way the stores do: a positive integer,
+// and anything else is not known (0).
+func parseResourceVersion(value string) int64 {
+	version, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || version <= 0 {
+		return 0
+	}
+	return version
 }
 
 func (l approvalFactsLookup) owner(ctx context.Context, namespace string, reference k8s.RuntimeApprovalReference) (actionrules.Owner, error) {
