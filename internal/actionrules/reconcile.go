@@ -60,6 +60,15 @@ type ApprovalReconciler struct {
 	forbidden map[string]struct{}
 	audit     AuditSink
 	facts     ApprovalFactsLookup
+	attempts  AttemptLimiter
+}
+
+// WithAttemptLimit bounds how many reconciliations one person may have recorded against one
+// approval, per window, as for decisions (see AttemptLimiter). It has an effect only with an audit
+// sink.
+func (r *ApprovalReconciler) WithAttemptLimit(limiter AttemptLimiter) *ApprovalReconciler {
+	r.attempts = limiter
+	return r
 }
 
 // WithFacts lets the reconciler see the approval before it acts, for two things only: an approval
@@ -112,7 +121,7 @@ func (r *ApprovalReconciler) Reconcile(ctx context.Context, caller Caller, reque
 		Namespace: request.Namespace, Group: apiGroup, Resource: "runtimeapprovals", Subresource: "reconcile", Verb: "reconcile", Name: request.Name,
 	})
 	if err != nil {
-		return api.RuntimeApproval{}, &Error{Kind: KindUnavailable, Message: "authorization unavailable"}
+		return api.RuntimeApproval{}, &Error{Kind: KindUnavailable, Message: "authorization unavailable", Cause: err}
 	}
 	if !allowed {
 		return api.RuntimeApproval{}, &Error{Kind: KindForbidden, Message: "forbidden"}
@@ -123,7 +132,7 @@ func (r *ApprovalReconciler) Reconcile(ctx context.Context, caller Caller, reque
 		case errors.Is(err, store.ErrNotFound):
 			return api.RuntimeApproval{}, &Error{Kind: KindNotFound, Message: "RuntimeApproval not found"}
 		case err != nil:
-			return api.RuntimeApproval{}, &Error{Kind: KindUnavailable, Message: "approval lookup unavailable"}
+			return api.RuntimeApproval{}, &Error{Kind: KindUnavailable, Message: "approval lookup unavailable", Cause: err}
 		}
 		// Only an Uncertain execution can be reconciled; the store refuses the rest as a conflict.
 		if facts.Current.ExecutionState != api.RuntimeApprovalExecutionUncertain {
@@ -135,7 +144,7 @@ func (r *ApprovalReconciler) Reconcile(ctx context.Context, caller Caller, reque
 			return api.RuntimeApproval{}, &Error{Kind: KindConflict, Message: "RuntimeApproval conflict"}
 		}
 	}
-	if refusal := recordAudit(ctx, r.audit, AuditRecord{Action: AuditActionReconcile, Outcome: AuditOutcomeAttempt, Caller: caller, Channel: request.Channel,
+	if refusal := limitedRecord(ctx, r.audit, r.attempts, AuditRecord{Action: AuditActionReconcile, Outcome: AuditOutcomeAttempt, Caller: caller, Channel: request.Channel,
 		Namespace: request.Namespace, Name: request.Name, InvocationID: request.InvocationID, ExpectedResourceVersion: request.ExpectedResourceVersion,
 		Disposition: request.Disposition, EvidenceRef: request.EvidenceRef}); refusal != nil {
 		return api.RuntimeApproval{}, refusal
@@ -149,6 +158,6 @@ func (r *ApprovalReconciler) Reconcile(ctx context.Context, caller Caller, reque
 	case errors.Is(err, store.ErrConflict):
 		return api.RuntimeApproval{}, &Error{Kind: KindConflict, Message: "RuntimeApproval conflict"}
 	default:
-		return api.RuntimeApproval{}, &Error{Kind: KindInternal, Message: "reconciliation failed"}
+		return api.RuntimeApproval{}, &Error{Kind: KindInternal, Message: "reconciliation failed", Cause: err}
 	}
 }

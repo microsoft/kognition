@@ -17,6 +17,7 @@ import (
 // recordingAudit is an AuditSink that remembers what it was given and what the store had seen by then.
 type recordingAudit struct {
 	err     error
+	skip    bool // the sink deduplicates: it writes nothing and says so (ErrRecordSkipped)
 	records []AuditRecord
 	// writesSeen is the number of store writes already made when each record arrived: a write-ahead
 	// record must come before every one of them.
@@ -28,6 +29,9 @@ func (a *recordingAudit) RecordApprovalAction(_ context.Context, record AuditRec
 	a.records = append(a.records, record)
 	if a.writes != nil {
 		a.writesSeen = append(a.writesSeen, a.writes())
+	}
+	if a.skip {
+		return ErrRecordSkipped
 	}
 	return a.err
 }

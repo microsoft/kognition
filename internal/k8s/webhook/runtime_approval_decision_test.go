@@ -270,6 +270,8 @@ type recordingSubjectAccessReviewer struct {
 	wideCalls   int
 	wideSpec    authorizationv1.SubjectAccessReviewSpec
 	realReviews int
+	// wideResponse, when set, is what the cluster-wide question gets back (an evaluation error, say).
+	wideResponse *authorizationv1.SubjectAccessReview
 }
 
 // clusterWide reports whether a review asks about every verb on every resource in every group,
@@ -286,6 +288,9 @@ func (r *recordingSubjectAccessReviewer) Create(_ context.Context, review *autho
 		r.wideSpec = review.Spec
 		if r.wideErr != nil {
 			return nil, r.wideErr
+		}
+		if r.wideResponse != nil {
+			return r.wideResponse, nil
 		}
 		return &authorizationv1.SubjectAccessReview{Status: authorizationv1.SubjectAccessReviewStatus{Allowed: r.admin}}, nil
 	}

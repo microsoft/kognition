@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 
+	"go.uber.org/zap"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -86,7 +87,7 @@ func (a actionServerAuthenticator) authenticate(ctx context.Context, authorizati
 		Token: token, Audiences: []string{a.config.Audience},
 	}}, metav1.CreateOptions{})
 	if err != nil {
-		return &actionrules.Error{Kind: actionrules.KindUnavailable, Message: "authentication unavailable"}
+		return &actionrules.Error{Kind: actionrules.KindUnavailable, Message: "authentication unavailable", Cause: err}
 	}
 	invalid := &actionrules.Error{Kind: actionrules.KindUnauthenticated, Message: "invalid credentials"}
 	if review == nil || !review.Status.Authenticated || review.Status.User.Username == "" || !containsString(review.Status.Audiences, a.config.Audience) {
@@ -106,7 +107,7 @@ func (a actionServerAuthenticator) authenticate(ctx context.Context, authorizati
 	// the server's therefore refuses every call, which is visible, instead of accepting them all.
 	apiReview, err := a.tokenReviews.Create(ctx, &authenticationv1.TokenReview{Spec: authenticationv1.TokenReviewSpec{Token: token}}, metav1.CreateOptions{})
 	if err != nil || apiReview == nil {
-		return &actionrules.Error{Kind: actionrules.KindUnavailable, Message: "authentication unavailable"}
+		return &actionrules.Error{Kind: actionrules.KindUnavailable, Message: "authentication unavailable", Cause: err}
 	}
 	if apiReview.Status.Authenticated {
 		return invalid
@@ -174,10 +175,10 @@ func (i *attestedIdentity) caller() (actionrules.Caller, *actionrules.Error) {
 // body decoded strictly. It writes the refusal itself and reports whether the caller may go on.
 // A dry run is refused because a handler that ignored it would let `kubectl create
 // --dry-run=server` commit a decision.
-func readDelegatedRequest(response http.ResponseWriter, request *http.Request, into any) bool {
+func readDelegatedRequest(response http.ResponseWriter, request *http.Request, trace *approvalTrace, into any) bool {
 	if request.Method != http.MethodPost {
 		response.Header().Set("Allow", http.MethodPost)
-		http.Error(response, "method not allowed", http.StatusMethodNotAllowed)
+		trace.refuse(response, http.StatusMethodNotAllowed, "method not allowed", "method not allowed", nil)
 		return false
 	}
 	// URL.Query() drops a malformed pair without a word, so `?dryRun=All%ZZ` or `?dryRun=All;x=1`
@@ -185,29 +186,25 @@ func readDelegatedRequest(response http.ResponseWriter, request *http.Request, i
 	// one that does not parse.
 	query, err := url.ParseQuery(request.URL.RawQuery)
 	if err != nil {
-		http.Error(response, "invalid request", http.StatusBadRequest)
+		trace.refuse(response, http.StatusBadRequest, "invalid request", "malformed query", nil)
 		return false
 	}
 	for key := range query {
 		if strings.EqualFold(key, "dryRun") {
-			http.Error(response, "dryRun is not supported", http.StatusBadRequest)
+			trace.refuse(response, http.StatusBadRequest, "dryRun is not supported", "dry run refused", nil)
 			return false
 		}
 	}
 	raw, err := io.ReadAll(io.LimitReader(request.Body, maxDelegatedRequestBytes+1))
 	if err != nil || len(raw) > maxDelegatedRequestBytes {
-		http.Error(response, "invalid request", http.StatusBadRequest)
+		trace.refuse(response, http.StatusBadRequest, "invalid request", "malformed request", err)
 		return false
 	}
 	if err := runtimeapproval.DecodeStrictJSON(raw, into); err != nil {
-		http.Error(response, "invalid request", http.StatusBadRequest)
+		trace.refuse(response, http.StatusBadRequest, "invalid request", "malformed request", nil)
 		return false
 	}
 	return true
-}
-
-func writeDelegatedRefusal(response http.ResponseWriter, refusal *actionrules.Error) {
-	http.Error(response, refusal.Message, refusal.HTTPStatus())
 }
 
 type delegatedDecisionRequest struct {
@@ -219,6 +216,7 @@ type delegatedDecisionRequest struct {
 type DelegatedRuntimeApprovalDecisionHandler struct {
 	authenticator actionServerAuthenticator
 	decider       *actionrules.ApprovalDecider
+	log           approvalLogger
 }
 
 // NewDelegatedRuntimeApprovalDecisionHandler builds the handler. The action server's own account is
@@ -227,7 +225,22 @@ func NewDelegatedRuntimeApprovalDecisionHandler(config DelegatedApprovalConfig, 
 	return &DelegatedRuntimeApprovalDecisionHandler{
 		authenticator: actionServerAuthenticator{tokenReviews: tokenReviews, config: config},
 		decider:       actionrules.NewApprovalDecider(actionrules.WithoutClusterAdministrators(decisionReviewer{accessReviews}), decisionStore, append(append([]string(nil), forbiddenSubjects...), config.Username)...),
+		log:           newApprovalLogger(DelegatedRuntimeApprovalDecisionPath, runtimeapproval.ChannelActionAPI),
 	}
+}
+
+// WithLogger makes the handler write one line per call to the webhook's own log (see approval_log.go).
+// Without one it logs nowhere.
+func (h *DelegatedRuntimeApprovalDecisionHandler) WithLogger(logger *zap.Logger) *DelegatedRuntimeApprovalDecisionHandler {
+	h.log = h.log.withLogger(logger)
+	return h
+}
+
+// WithAttemptLimit bounds how many calls one person may have recorded against one approval, and how
+// many anyone may, which is what bounds a server that can name any person it likes.
+func (h *DelegatedRuntimeApprovalDecisionHandler) WithAttemptLimit(limiter actionrules.AttemptLimiter) *DelegatedRuntimeApprovalDecisionHandler {
+	h.decider.WithAttemptLimit(limiter)
+	return h
 }
 
 // WithFacts makes the handler record, with each decision, whether the person the action server
@@ -246,8 +259,12 @@ func (h *DelegatedRuntimeApprovalDecisionHandler) WithAudit(audit actionrules.Au
 }
 
 func (h *DelegatedRuntimeApprovalDecisionHandler) ServeHTTP(response http.ResponseWriter, request *http.Request) {
+	h.log.serve(response, request, h.serve)
+}
+
+func (h *DelegatedRuntimeApprovalDecisionHandler) serve(response http.ResponseWriter, request *http.Request, trace *approvalTrace) {
 	var input delegatedDecisionRequest
-	if !readDelegatedRequest(response, request, &input) {
+	if !readDelegatedRequest(response, request, trace, &input) {
 		return
 	}
 	decisionRequest := actionrules.ApprovalRequest{
@@ -255,21 +272,22 @@ func (h *DelegatedRuntimeApprovalDecisionHandler) ServeHTTP(response http.Respon
 		Channel: runtimeapproval.ChannelActionAPI,
 	}
 	if _, refusal := decisionRequest.Validate(); refusal != nil {
-		writeDelegatedRefusal(response, refusal)
+		trace.refuseWith(response, refusal)
 		return
 	}
+	trace.target(input.Namespace, input.Name)
 	caller, refusal := input.Identity.caller()
 	if refusal != nil {
-		writeDelegatedRefusal(response, refusal)
+		trace.refuseWith(response, refusal)
 		return
 	}
 	if refusal := h.authenticator.authenticate(request.Context(), request.Header.Get("Authorization")); refusal != nil {
-		writeDelegatedRefusal(response, refusal)
+		trace.refuseWith(response, refusal)
 		return
 	}
 	approval, refusal := h.decider.Decide(request.Context(), caller, decisionRequest)
 	if refusal != nil {
-		writeDelegatedRefusal(response, refusal)
+		trace.refuseWith(response, refusal)
 		return
 	}
 	response.Header().Set("Content-Type", "application/json")
@@ -286,6 +304,7 @@ type delegatedReconciliationRequest struct {
 type DelegatedRuntimeApprovalReconciliationHandler struct {
 	authenticator actionServerAuthenticator
 	reconciler    *actionrules.ApprovalReconciler
+	log           approvalLogger
 }
 
 // NewDelegatedRuntimeApprovalReconciliationHandler builds the handler. As for decisions, the action
@@ -294,7 +313,22 @@ func NewDelegatedRuntimeApprovalReconciliationHandler(config DelegatedApprovalCo
 	return &DelegatedRuntimeApprovalReconciliationHandler{
 		authenticator: actionServerAuthenticator{tokenReviews: tokenReviews, config: config},
 		reconciler:    actionrules.NewApprovalReconciler(actionrules.WithoutClusterAdministrators(decisionReviewer{accessReviews}), reconciliationStore, append(append([]string(nil), forbiddenSubjects...), config.Username)...),
+		log:           newApprovalLogger(DelegatedRuntimeApprovalReconciliationPath, runtimeapproval.ChannelActionAPI),
 	}
+}
+
+// WithLogger makes the handler write one line per call to the webhook's own log (see approval_log.go).
+// Without one it logs nowhere.
+func (h *DelegatedRuntimeApprovalReconciliationHandler) WithLogger(logger *zap.Logger) *DelegatedRuntimeApprovalReconciliationHandler {
+	h.log = h.log.withLogger(logger)
+	return h
+}
+
+// WithAttemptLimit bounds how many reconciliations one person may have recorded against one
+// approval, and how many anyone may.
+func (h *DelegatedRuntimeApprovalReconciliationHandler) WithAttemptLimit(limiter actionrules.AttemptLimiter) *DelegatedRuntimeApprovalReconciliationHandler {
+	h.reconciler.WithAttemptLimit(limiter)
+	return h
 }
 
 // WithAudit makes the handler record each authorized reconciliation in the platform's audit log
@@ -311,27 +345,32 @@ func (h *DelegatedRuntimeApprovalReconciliationHandler) WithFacts(facts actionru
 }
 
 func (h *DelegatedRuntimeApprovalReconciliationHandler) ServeHTTP(response http.ResponseWriter, request *http.Request) {
+	h.log.serve(response, request, h.serve)
+}
+
+func (h *DelegatedRuntimeApprovalReconciliationHandler) serve(response http.ResponseWriter, request *http.Request, trace *approvalTrace) {
 	var input delegatedReconciliationRequest
-	if !readDelegatedRequest(response, request, &input) {
+	if !readDelegatedRequest(response, request, trace, &input) {
 		return
 	}
 	reconcileRequest := input.runtimeApprovalReconciliationRequest.rules(runtimeapproval.ChannelActionAPI)
 	if refusal := reconcileRequest.Validate(); refusal != nil {
-		writeDelegatedRefusal(response, refusal)
+		trace.refuseWith(response, refusal)
 		return
 	}
+	trace.target(input.Namespace, input.Name)
 	caller, refusal := input.Identity.caller()
 	if refusal != nil {
-		writeDelegatedRefusal(response, refusal)
+		trace.refuseWith(response, refusal)
 		return
 	}
 	if refusal := h.authenticator.authenticate(request.Context(), request.Header.Get("Authorization")); refusal != nil {
-		writeDelegatedRefusal(response, refusal)
+		trace.refuseWith(response, refusal)
 		return
 	}
 	approval, refusal := h.reconciler.Reconcile(request.Context(), caller, reconcileRequest)
 	if refusal != nil {
-		writeDelegatedRefusal(response, refusal)
+		trace.refuseWith(response, refusal)
 		return
 	}
 	response.Header().Set("Content-Type", "application/json")

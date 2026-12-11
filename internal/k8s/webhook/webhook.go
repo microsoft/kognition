@@ -525,13 +525,16 @@ func registerRuntimeApprovalEndpoints(srv handlerRegistrar, tokenReviews tokenRe
 	// written, when the webhook has one. A refusal is recorded once per window, however often it is
 	// repeated, and the limiter is shared so that it spans the endpoints.
 	limiter := newRefusalLimiter(refusalRecordWindow, refusalRecordCapacity)
+	// How many calls may be recorded per person and per approval is bounded the same way, across the
+	// endpoints and whichever channel a call arrives by, since a record is what a repeated call costs.
+	attempts := newAttemptLimiter(attemptWindow, attemptsPerPerson, attemptsPerApproval, attemptPersonCapacity, attemptApprovalCapacity)
 	audit := newApprovalAuditSink(configured.auditLog, "", limiter)
-	decision := NewRuntimeApprovalDecisionHandler(tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, forbidden...).WithAudit(audit)
+	decision := NewRuntimeApprovalDecisionHandler(tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, forbidden...).WithAudit(audit).WithAttemptLimit(attempts).WithLogger(configured.logger)
 	if facts != nil {
 		decision.WithFacts(facts)
 	}
 	srv.Register(RuntimeApprovalDecisionPath, decision)
-	reconciliation := NewRuntimeApprovalReconciliationHandler(tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, forbidden...).WithAudit(audit)
+	reconciliation := NewRuntimeApprovalReconciliationHandler(tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, forbidden...).WithAudit(audit).WithAttemptLimit(attempts).WithLogger(configured.logger)
 	if facts != nil {
 		reconciliation.WithFacts(facts)
 	}
@@ -539,9 +542,9 @@ func registerRuntimeApprovalEndpoints(srv handlerRegistrar, tokenReviews tokenRe
 	if delegated {
 		relayed := newApprovalAuditSink(configured.auditLog, configured.delegatedApprovals.Username, limiter)
 		delegatedDecision := NewDelegatedRuntimeApprovalDecisionHandler(
-			configured.delegatedApprovals, tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, configured.runtimeApprovalForbidden...).WithAudit(relayed)
+			configured.delegatedApprovals, tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, configured.runtimeApprovalForbidden...).WithAudit(relayed).WithAttemptLimit(attempts).WithLogger(configured.logger)
 		delegatedReconciliation := NewDelegatedRuntimeApprovalReconciliationHandler(
-			configured.delegatedApprovals, tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, configured.runtimeApprovalForbidden...).WithAudit(relayed)
+			configured.delegatedApprovals, tokenReviews, accessReviews, configured.runtimeApprovalDecisionStore, configured.runtimeApprovalForbidden...).WithAudit(relayed).WithAttemptLimit(attempts).WithLogger(configured.logger)
 		if facts != nil {
 			delegatedDecision.WithFacts(facts)
 			delegatedReconciliation.WithFacts(facts)
