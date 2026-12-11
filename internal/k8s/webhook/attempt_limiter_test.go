@@ -13,11 +13,100 @@ type fakeClock struct{ at time.Time }
 
 func (c *fakeClock) now() time.Time { return c.at }
 
-func newTestAttemptLimiter(perPerson, perApproval, personCapacity, approvalCapacity int) (*attemptLimiter, *fakeClock) {
+// testLimiter is the limiter under test, with the refund of each allowed call kept so that a test can
+// give a place back by key, as it would say it. The real refund belongs to the call that took the
+// place; these tests that use the real one directly say so.
+type testLimiter struct {
+	*attemptLimiter
+	held map[[2]string][]func()
+}
+
+func (l *testLimiter) Allow(approval, person string) (bool, time.Duration) {
+	ok, wait, refund := l.attemptLimiter.Allow(approval, person)
+	if ok {
+		key := [2]string{approval, person}
+		l.held[key] = append(l.held[key], refund)
+	}
+	return ok, wait
+}
+
+// Refund gives back the latest place taken under the keys, and does nothing if none is held.
+func (l *testLimiter) Refund(approval, person string) {
+	key := [2]string{approval, person}
+	if held := l.held[key]; len(held) > 0 {
+		held[len(held)-1]()
+		l.held[key] = held[:len(held)-1]
+	}
+}
+
+func newTestAttemptLimiter(perPerson, perApproval, personCapacity, approvalCapacity int) (*testLimiter, *fakeClock) {
 	clock := &fakeClock{at: time.Unix(1_700_000_000, 0)}
 	limiter := newAttemptLimiter(10*time.Minute, perPerson, perApproval, personCapacity, approvalCapacity)
 	limiter.now = clock.now
-	return limiter, clock
+	return &testLimiter{attemptLimiter: limiter, held: map[[2]string][]func(){}}, clock
+}
+
+// A place is given back to the window it was taken in and to nothing else. A call admitted just
+// before its window ends can finish its write after the counters were started again, or evicted and
+// started again; giving its place back then would take one from the new window's count and let more
+// calls be recorded than the limit allows.
+func TestAttemptLimiterRefundsOnlyTheWindowThePlaceWasTakenIn(t *testing.T) {
+	approval, person := carol("team-a/ra-1")
+
+	t.Run("a window that has ended and started again", func(t *testing.T) {
+		limiter, clock := newTestAttemptLimiter(1, 100, 100, 100)
+		_, _, late := limiter.attemptLimiter.Allow(approval, person)
+		clock.at = clock.at.Add(11 * time.Minute)
+		if ok, _, _ := limiter.attemptLimiter.Allow(approval, person); !ok {
+			t.Fatal("the new window was not open")
+		}
+		late()
+		if ok, _, _ := limiter.attemptLimiter.Allow(approval, person); ok {
+			t.Fatal("the place of a call from the last window was taken out of this one")
+		}
+	})
+
+	t.Run("a counter that was evicted and started again", func(t *testing.T) {
+		limiter, _ := newTestAttemptLimiter(1, 100, 1, 100)
+		_, _, first := limiter.attemptLimiter.Allow(approval, person)
+		other, otherPerson := carol("team-a/ra-2")
+		limiter.attemptLimiter.Allow(other, otherPerson) // the person counters hold one: this evicts the first
+		if ok, _, _ := limiter.attemptLimiter.Allow(approval, person); !ok {
+			t.Fatal("the person's counter was not started again")
+		}
+		first()
+		if ok, _, _ := limiter.attemptLimiter.Allow(approval, person); ok {
+			t.Fatal("the place of a call whose counter was evicted was taken out of the new counter")
+		}
+	})
+
+	t.Run("an approval counter that was evicted and started again", func(t *testing.T) {
+		limiter, _ := newTestAttemptLimiter(100, 1, 100, 1)
+		_, _, first := limiter.attemptLimiter.Allow(approval, person)
+		other, otherPerson := carol("team-a/ra-2")
+		limiter.attemptLimiter.Allow(other, otherPerson)
+		if ok, _, _ := limiter.attemptLimiter.Allow(approval, person); !ok {
+			t.Fatal("the approval's counter was not started again")
+		}
+		first()
+		if ok, _, _ := limiter.attemptLimiter.Allow(approval, "team-a/ra-1\x00decide\x00dave"); ok {
+			t.Fatal("the place of a call whose approval counter was evicted was taken out of the new counter")
+		}
+	})
+
+	t.Run("a place is given back once", func(t *testing.T) {
+		limiter, _ := newTestAttemptLimiter(2, 100, 100, 100)
+		_, _, refund := limiter.attemptLimiter.Allow(approval, person)
+		limiter.attemptLimiter.Allow(approval, person)
+		refund()
+		refund()
+		if ok, _, _ := limiter.attemptLimiter.Allow(approval, person); !ok {
+			t.Fatal("the place was not given back")
+		}
+		if ok, _, _ := limiter.attemptLimiter.Allow(approval, person); ok {
+			t.Fatal("giving a place back twice freed two")
+		}
+	})
 }
 
 func carol(approval string) (string, string) { return approval, approval + "\x00decide\x00carol" }

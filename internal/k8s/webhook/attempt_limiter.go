@@ -76,8 +76,10 @@ func newAttemptLimiter(window time.Duration, perPerson, perApproval, personCapac
 
 // Allow takes a place for one more recorded call by the person (person) on the approval (approval),
 // if both budgets have one. If not, it says how long until the one that blocked the call frees up (the
-// later of the two, if both did).
-func (l *attemptLimiter) Allow(approval, person string) (bool, time.Duration) {
+// later of the two, if both did). A call that was allowed gets a refund: it gives that place back,
+// once, to the very counters the place was taken from. A counter that has since expired, been
+// evicted or been started again is another window's, and a refund never reaches it.
+func (l *attemptLimiter) Allow(approval, person string) (bool, time.Duration, func()) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
@@ -94,30 +96,27 @@ func (l *attemptLimiter) Allow(approval, person string) (bool, time.Duration) {
 				wait = remaining
 			}
 		}
-		return false, wait
+		return false, wait, nil
 	}
-	l.count(l.approvals, l.approvalCapacity, approval, approvals, now)
-	l.count(l.people, l.personCapacity, person, people, now)
-	return true, 0
-}
-
-// Refund gives back the place a call took, when it then wrote nothing. A counter that has expired, or
-// that was never held, has nothing to give back.
-func (l *attemptLimiter) Refund(approval, person string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	now := l.now()
-	l.release(l.approvals, approval, now)
-	l.release(l.people, person, now)
-}
-
-func (l *attemptLimiter) release(counts map[string]*attemptCount, key string, now time.Time) {
-	count := l.live(counts, key, now)
-	if count == nil {
-		return
+	taken := [2]*attemptCount{
+		l.count(l.approvals, l.approvalCapacity, approval, approvals, now),
+		l.count(l.people, l.personCapacity, person, people, now),
 	}
-	if count.n--; count.n <= 0 {
-		delete(counts, key)
+	keys := [2]string{approval, person}
+	maps := [2]map[string]*attemptCount{l.approvals, l.people}
+	var refunded bool
+	return true, 0, func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if refunded {
+			return
+		}
+		refunded = true
+		for i, count := range taken {
+			if count.n--; count.n <= 0 && maps[i][keys[i]] == count {
+				delete(maps[i], keys[i])
+			}
+		}
 	}
 }
 
@@ -135,16 +134,19 @@ func (l *attemptLimiter) remaining(count *attemptCount, now time.Time) time.Dura
 	return count.start.Add(l.window).Sub(now)
 }
 
-// count adds one to a counter, starting it, and making room for it, if it is not live.
-func (l *attemptLimiter) count(counts map[string]*attemptCount, capacity int, key string, live *attemptCount, now time.Time) {
+// count adds one to a counter, starting it, and making room for it, if it is not live. It returns
+// the counter the place was taken from.
+func (l *attemptLimiter) count(counts map[string]*attemptCount, capacity int, key string, live *attemptCount, now time.Time) *attemptCount {
 	if live != nil {
 		live.n++
-		return
+		return live
 	}
 	if _, held := counts[key]; !held && len(counts) >= capacity {
 		l.makeRoom(counts, capacity, now)
 	}
-	counts[key] = &attemptCount{start: now, n: 1}
+	started := &attemptCount{start: now, n: 1}
+	counts[key] = started
+	return started
 }
 
 // makeRoom drops the counters that have expired and, if that frees nothing, the oldest one.

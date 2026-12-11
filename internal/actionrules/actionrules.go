@@ -273,13 +273,14 @@ type ApprovalFactsLookup interface {
 // Allow takes a place for one more call, if there is one: both keys are always given, approval names
 // the approval ("namespace/name") and person names the person's calls of one kind on it, and a
 // limiter may bound either or both. Over the limit it reports how long until a place frees up, and
-// the call is refused with KindRateLimited, with nothing recorded or written. Refund gives a place
-// back, for a call that then certainly wrote nothing (the sink skipped it, or knows it was not
-// persisted: ErrRecordSkipped, ErrRecordNotWritten), so a store that is down does not lock the
-// person out for the window once it recovers. A write whose outcome is unknown keeps its place.
+// the call is refused with KindRateLimited, with nothing recorded or written. An allowed call gets a
+// refund, which gives its place back, for a call that then certainly wrote nothing (the sink skipped
+// it, or knows it was not persisted: ErrRecordSkipped, ErrRecordNotWritten), so a store that is down
+// does not lock the person out for the window once it recovers. The refund belongs to the place that
+// was taken: if its window has ended by the time it runs, it must not touch the next window's count,
+// and calling it twice gives back one place. A write whose outcome is unknown keeps its place.
 type AttemptLimiter interface {
-	Allow(approval, person string) (allowed bool, retryAfter time.Duration)
-	Refund(approval, person string)
+	Allow(approval, person string) (allowed bool, retryAfter time.Duration, refund func())
 }
 
 // rateLimited is the refusal for a call over the limit. It names neither the person nor the approval.
@@ -295,17 +296,19 @@ func limitedRecord(ctx context.Context, sink AuditSink, limiter AttemptLimiter, 
 	if sink == nil {
 		return nil
 	}
-	var approval, person string
+	var refund func()
 	if limiter != nil {
 		kind := "decide"
 		if record.Action == AuditActionReconcile {
 			kind = "reconcile"
 		}
-		approval = record.Namespace + "/" + record.Name
-		person = approval + "\x00" + kind + "\x00" + record.Caller.Username
-		if allowed, retryAfter := limiter.Allow(approval, person); !allowed {
+		approval := record.Namespace + "/" + record.Name
+		person := approval + "\x00" + kind + "\x00" + record.Caller.Username
+		allowed, retryAfter, give := limiter.Allow(approval, person)
+		if !allowed {
 			return rateLimited(retryAfter)
 		}
+		refund = give
 	}
 	err := sink.RecordApprovalAction(ctx, record)
 	if err == nil {
@@ -313,8 +316,8 @@ func limitedRecord(ctx context.Context, sink AuditSink, limiter AttemptLimiter, 
 	}
 	skipped := errors.Is(err, ErrRecordSkipped)
 	// Only a call that certainly wrote nothing gives its place back.
-	if limiter != nil && (skipped || errors.Is(err, ErrRecordNotWritten)) {
-		limiter.Refund(approval, person)
+	if refund != nil && (skipped || errors.Is(err, ErrRecordNotWritten)) {
+		refund()
 	}
 	if skipped {
 		return nil

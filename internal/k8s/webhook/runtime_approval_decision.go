@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 
 	"go.uber.org/zap"
@@ -94,8 +96,13 @@ func (h *RuntimeApprovalDecisionHandler) WithAudit(audit actionrules.AuditSink) 
 
 // decisionReviewer asks the cluster whether a caller holds a verb on a RuntimeApproval's
 // decision subresource. An error, an evaluation error or an empty answer is "unavailable",
-// and a denial is a denial, as the endpoint has always treated them.
+// and a denial is a denial, as the endpoint has always treated them. What failed is kept in the
+// error, for the log (the shared rules carry it as the refusal's cause and never show it), without
+// the caller's name, UID or groups, which an authorizer's message may repeat.
 type decisionReviewer struct{ reviews subjectAccessReviewer }
+
+// maxReviewDiagnostic bounds what an authorizer's message adds to a log line.
+const maxReviewDiagnostic = 256
 
 func (r decisionReviewer) Allowed(ctx context.Context, caller actionrules.Caller, access actionrules.Access) (bool, error) {
 	review, err := r.reviews.Create(ctx, &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
@@ -104,10 +111,36 @@ func (r decisionReviewer) Allowed(ctx context.Context, caller actionrules.Caller
 			Namespace: access.Namespace, Verb: access.Verb, Group: access.Group, Resource: access.Resource, Subresource: access.Subresource, Name: access.Name,
 		},
 	}}, metav1.CreateOptions{})
-	if err != nil || review == nil || review.Status.EvaluationError != "" {
-		return false, errors.New("SubjectAccessReview could not be evaluated")
+	switch {
+	case err != nil:
+		return false, fmt.Errorf("SubjectAccessReview request failed: %s", reviewDiagnostic(err.Error(), caller))
+	case review == nil:
+		return false, errors.New("SubjectAccessReview returned no answer")
+	case review.Status.EvaluationError != "":
+		return false, fmt.Errorf("SubjectAccessReview could not be evaluated: %s", reviewDiagnostic(review.Status.EvaluationError, caller))
 	}
 	return review.Status.Allowed && !review.Status.Denied, nil
+}
+
+// reviewDiagnostic makes what the API server or an authorizer said fit for a log line: every name the
+// caller has (username, UID, groups, the values of its extra attributes) is replaced, the longest
+// first so that a name that contains another leaves no fragment, as the message is the caller's to
+// repeat, and it is cut short afterwards, so the cut cannot leave half a name.
+func reviewDiagnostic(text string, caller actionrules.Caller) string {
+	names := append([]string{caller.Username, caller.UID}, caller.Groups...)
+	for _, values := range caller.Extra {
+		names = append(names, values...)
+	}
+	sort.SliceStable(names, func(i, j int) bool { return len(names[i]) > len(names[j]) })
+	for _, name := range names {
+		if name != "" {
+			text = strings.ReplaceAll(text, name, "<caller>")
+		}
+	}
+	if len(text) > maxReviewDiagnostic {
+		text = strings.ToValidUTF8(text[:maxReviewDiagnostic], "") + "..."
+	}
+	return text
 }
 
 func (h *RuntimeApprovalDecisionHandler) ServeHTTP(response http.ResponseWriter, request *http.Request) {

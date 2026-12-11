@@ -23,13 +23,12 @@ type recordingLimiter struct {
 	refunds [][2]string
 }
 
-func (l *recordingLimiter) Allow(approval, person string) (bool, time.Duration) {
+func (l *recordingLimiter) Allow(approval, person string) (bool, time.Duration, func()) {
 	l.keys = append(l.keys, [2]string{approval, person})
-	return l.allow, l.retry
-}
-
-func (l *recordingLimiter) Refund(approval, person string) {
-	l.refunds = append(l.refunds, [2]string{approval, person})
+	if !l.allow {
+		return false, l.retry, nil
+	}
+	return true, 0, func() { l.refunds = append(l.refunds, [2]string{approval, person}) }
 }
 
 // The bound is on what is recorded, so a call that wrote nothing gives its place back: a store that

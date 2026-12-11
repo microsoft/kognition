@@ -429,7 +429,9 @@ refusal, the entry was refused before any write, or the store answered outright 
 take the request: unauthorized, forbidden, invalid, `429`, `503` or a refused connection) gives
 its place back, so an outage does not lock approvers out when it ends. A write that failed with a
 cancelled context, a timeout, a reset connection or a `500` may have been committed anyway, so it
-keeps its place. `Retry-After` is what is left of the window that blocked the call, not the whole
+keeps its place. A place is given back to the window it was taken in: a call admitted just before
+its window ends, whose write then finishes after the count was started again or evicted, gives
+back nothing to the new count, and a place is given back once. `Retry-After` is what is left of the window that blocked the call, not the whole
 window.
 The per-person bound stops an authorized person from repeating a call that keeps failing after
 the prechecks (a store that is down, a clock that is not ready) and adding a record each time;
@@ -444,7 +446,8 @@ Every call to the four approval endpoints, whoever made it and however it ended,
 in the webhook's own log: the endpoint, the channel, the status, the kind of refusal and why when
 it was refused before the shared rules ran, the approval's namespace and name (only after the shared rules
 accepted them), the caller's address, a request id, and, for a failure, its cause, which the
-response never carries. It is a warning for a `401`, `403` or `429` and an error for a `5xx`. It
+response never carries (for an authorization that could not be answered, what the API server or
+the authorizer said, cut short and with the caller's username, UID, groups and extra attribute values replaced). It is a warning for a `401`, `403` or `429` and an error for a `5xx`. It
 never carries the person, the token, the groups or anything the body said; the person is in the
 audit entry for the calls that matter. A flood of calls to these endpoints is sampled by the
 controller's production logger (the first 100 lines of a level and message per second, then every

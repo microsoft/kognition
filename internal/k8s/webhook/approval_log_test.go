@@ -192,6 +192,108 @@ func TestApprovalEndpointLogsTheCauseOfAFailureAndNothingSensitive(t *testing.T)
 	}
 }
 
+// Authorization is where a failure is most likely to be an outage of something else (the API server,
+// a webhook authorizer), so the log has to say which. The adapter that asks the cluster used to
+// replace both the failed call and the review's evaluation error with a fixed sentence, so every
+// outage read the same. The diagnostic is kept for the log, without the caller's name or groups,
+// which an authorizer's message may repeat, and the response stays neutral. This runs the real
+// adapter on all four endpoints, and on the delegated ones for both of the questions they ask.
+func TestAuthorizationFailureLogsItsDiagnosticAndNothingAboutTheCaller(t *testing.T) {
+	type endpoint struct {
+		name      string
+		handler   func(e loggedEndpoints) http.Handler
+		path      string
+		body      any
+		token     string
+		caller    string
+		delegated bool
+	}
+	person := attestedPerson("carol")
+	endpoints := []endpoint{
+		{"bearer decision", func(e loggedEndpoints) http.Handler { return e.decision }, RuntimeApprovalDecisionPath, decisionBody(7), "tok", "alice", false},
+		{"bearer reconciliation", func(e loggedEndpoints) http.Handler { return e.reconcile }, RuntimeApprovalReconciliationPath, map[string]any{
+			"namespace": "team-a", "name": runtimeapproval.CanonicalName("team-a", "inv-1"), "invocationID": "inv-1",
+			"disposition": runtimeapproval.ExecutionDispositionReconciledCompleted, "evidenceRef": "ticket://x", "expectedResourceVersion": 7}, "tok", "alice", false},
+		{"delegated decision", func(e loggedEndpoints) http.Handler { return e.delegated }, DelegatedRuntimeApprovalDecisionPath, delegatedDecisionBody(person, "inv-1", 7), "projected-token", "carol", true},
+		{"delegated reconciliation", func(e loggedEndpoints) http.Handler { return e.delRecon }, DelegatedRuntimeApprovalReconciliationPath, delegatedReconcileBody(person, "inv-1", 7), "projected-token", "carol", true},
+	}
+	for _, ep := range endpoints {
+		// The delegated endpoints ask two questions, and either may be the one that fails.
+		questions := []string{"the decision question"}
+		if ep.delegated {
+			questions = append(questions, "the cluster-administrator question")
+		}
+		for _, question := range questions {
+			for _, failure := range []string{"the call to the API server fails", "an authorizer reports an evaluation error"} {
+				e := loggedSetup(true, nil)
+				var want, hidden string
+				callErr := errors.New(`Post "https://10.0.0.1:443/apis/authorization.k8s.io/v1/subjectaccessreviews": i/o timeout`)
+				evaluation := &authorizationv1.SubjectAccessReview{Status: authorizationv1.SubjectAccessReviewStatus{
+					EvaluationError: fmt.Sprintf("webhook authorizer unreachable while reviewing %q in group approvers", ep.caller)}}
+				switch {
+				case failure == "the call to the API server fails" && question == "the decision question":
+					e.access.err, want = callErr, "i/o timeout"
+				case failure == "the call to the API server fails":
+					e.access.wideErr, want = callErr, "i/o timeout"
+				case question == "the decision question":
+					e.access.response, want, hidden = evaluation, "webhook authorizer unreachable", "approvers"
+				default:
+					e.access.wideResponse, want, hidden = evaluation, "webhook authorizer unreachable", "approvers"
+				}
+				payload, _ := json.Marshal(ep.body)
+				request := httptest.NewRequest(http.MethodPost, ep.path, bytes.NewReader(payload))
+				request.Header.Set("Authorization", "Bearer "+ep.token)
+				response := httptest.NewRecorder()
+				ep.handler(e).ServeHTTP(response, request)
+				label := ep.name + ", " + question + ": " + failure
+				if response.Code != http.StatusServiceUnavailable || strings.Contains(response.Body.String(), want) {
+					t.Errorf("%s: status %d, body %q: want 503 with a neutral body", label, response.Code, response.Body.String())
+				}
+				entries := e.logs.All()
+				if len(entries) != 1 {
+					t.Fatalf("%s: %d log lines", label, len(entries))
+				}
+				line := fmt.Sprint(entries[0].Message, entries[0].ContextMap())
+				if !strings.Contains(fmt.Sprint(fieldsOf(entries[0])["error"]), want) {
+					t.Errorf("%s: the log does not say what failed: %s", label, line)
+				}
+				for _, secret := range []string{hidden, ep.caller} {
+					if secret != "" && strings.Contains(line, secret) {
+						t.Errorf("%s: the log carries %q: %s", label, secret, line)
+					}
+				}
+			}
+		}
+	}
+}
+
+// An authorizer's message may repeat anything the review was asked about, so every name the caller has
+// is replaced: when one contains another (a group named after the user, a UID built from the
+// username) the longer is replaced first so no fragment of it is left, and the values of the caller's
+// extra attributes (an email, a scope, a claim) count as names too.
+func TestReviewDiagnosticHidesEveryNameTheCallerHas(t *testing.T) {
+	caller := actionrules.Caller{
+		Username: "alice", UID: "alice-uid",
+		Groups: []string{"alice-admins", "approvers"},
+		Extra:  map[string][]string{"email": {"alice@example.com"}, "scopes": {"payroll-write"}},
+	}
+	text := `denied for "alice" (alice-uid) in alice-admins, approvers by alice@example.com with payroll-write`
+	got := reviewDiagnostic(text, caller)
+	for _, name := range []string{"alice", "uid", "admins", "approvers", "example.com", "payroll-write"} {
+		if strings.Contains(got, name) {
+			t.Errorf("the diagnostic still holds %q: %s", name, got)
+		}
+	}
+	if !strings.Contains(got, "denied for") {
+		t.Errorf("the diagnostic lost what it said: %s", got)
+	}
+
+	long := reviewDiagnostic(strings.Repeat("x", maxReviewDiagnostic-3)+"alice and more", caller)
+	if strings.Contains(long, "ali") || len(long) > maxReviewDiagnostic+3 {
+		t.Errorf("a name cut by the limit leaves a fragment, or the text is too long: %q", long)
+	}
+}
+
 // Refusals before the rules run are logged too, with why, at a level that stands out when it is a
 // credential or a policy that said no.
 func TestApprovalEndpointLogsRefusalsBeforeAndAfterTheRules(t *testing.T) {
