@@ -14,20 +14,29 @@ import (
 	k8s "github.com/kognition-ai/kognition/api/k8s/v1alpha1"
 	api "github.com/kognition-ai/kognition/api/v1alpha1"
 	"github.com/kognition-ai/kognition/internal/actionrules"
+	intadmission "github.com/kognition-ai/kognition/internal/admission"
 	"github.com/kognition-ai/kognition/internal/runtimeapproval"
 	"github.com/kognition-ai/kognition/internal/store"
 )
 
 // approvalFactsLookup finds what a decision needs to know about the invocation an approval was
 // raised for (ADR-0035):
-//   - the owner the aggregated action API recorded on the exact AgentInstance the approval
-//     references. The reference is to one incarnation, so an instance that has the same name but
-//     another UID, one that is gone, and an approval that names none have no owner here;
+//   - who owns it. That is the person the aggregated action API recorded on the exact AgentInstance
+//     the approval references, or else the person admission recorded as its creator
+//     (kognition.dev/created-by), so an instance someone created directly has an owner too. The
+//     reference is to one incarnation. An instance that has the same name but another UID, one that
+//     is gone, one created before the creator was recorded, and one the action server created
+//     without naming an owner have none that can be named: the facts say the owner is unknown, and an
+//     approval whose class requires an independent approver is refused for that reason. An instance
+//     the controller itself created for anything but an AgentJob (an Agent's replicas, a job that
+//     predates the creator record) has no person to separate, and is
+//     neither owned nor unknown. An approval that names no instance (a workflow's) is neither;
 //   - whether the approval's autonomy class requires an independent approver. It is read live, from
-//     the class incarnation the approval pinned, and only when the decision asks: for an invocation
-//     that has an owner, and only once that owner is the one approving, because the flag cannot
-//     matter otherwise. A class that is gone or is another incarnation fails that read, which
-//     refuses the owner's approval; it never blocks a rejection or another person's approval.
+//     the class incarnation the approval pinned, and only when the decision asks: for an agent
+//     invocation, and only once the approver is its owner or its owner is unknown, because the flag
+//     cannot matter otherwise. A class that is gone or is another incarnation fails that read, which
+//     refuses the approval; it never blocks a rejection, or an approval by someone else where the
+//     owner is known.
 //
 // A read that fails is an error, never a guess, because the answer is evidence or a policy. An
 // approval that is not there is store.ErrNotFound: the decision and the reconciliation answer it as
@@ -39,12 +48,29 @@ import (
 // to decide against.
 type approvalFactsLookup struct {
 	reader client.Reader
+	// platformCreators are the accounts that create instances for the platform itself (the
+	// controller), not for a person.
+	platformCreators map[string]struct{}
+	// actionServer is the aggregated action server's account, which always names an owner.
+	actionServer string
 }
 
 // NewApprovalFactsLookup builds the lookup. It needs `get` on runtimeapprovals, agentinstances and
-// autonomyclasses, which the resource webhook's Role and ClusterRole already hold.
-func NewApprovalFactsLookup(reader client.Reader) actionrules.ApprovalFactsLookup {
-	return approvalFactsLookup{reader: reader}
+// autonomyclasses, which the resource webhook's Role and ClusterRole already hold. The platform
+// creators are the accounts whose instances belong to no person; the action server's account is the
+// one that records an owner for the person it acts for.
+func NewApprovalFactsLookup(reader client.Reader, platformCreators []string, actionServer string) actionrules.ApprovalFactsLookup {
+	creators := make(map[string]struct{}, len(platformCreators))
+	for _, creator := range platformCreators {
+		if creator != "" {
+			creators[creator] = struct{}{}
+		}
+	}
+	return approvalFactsLookup{reader: reader, platformCreators: creators, actionServer: actionServer}
+}
+
+func (l approvalFactsLookup) isActionServer(creator string) bool {
+	return l.actionServer != "" && creator == l.actionServer
 }
 
 func (l approvalFactsLookup) ApprovalFacts(ctx context.Context, namespace, invocationID string) (actionrules.ApprovalFacts, error) {
@@ -78,15 +104,15 @@ func (l approvalFactsLookup) ApprovalFacts(ctx context.Context, namespace, invoc
 	if action := approval.Spec.ExecutorAction; action != nil {
 		facts.Initiator = actionrules.Initiator{Issuer: action.Initiator.Issuer, Subject: action.Initiator.Subject}
 	}
-	owner, err := l.owner(ctx, namespace, approval.Spec.AgentInstanceRef)
+	owner, unknown, err := l.owner(ctx, namespace, approval.Spec.AgentInstanceRef)
 	if err != nil {
 		return actionrules.ApprovalFacts{}, err
 	}
-	if owner.Username == "" {
+	if owner.Username == "" && !unknown {
 		return facts, nil
 	}
 	class := approval.Spec.AutonomyClassRef
-	facts.Owner = owner
+	facts.Owner, facts.OwnerUnknown = owner, unknown
 	facts.RequireIndependentApprover = func(ctx context.Context) (bool, error) {
 		return l.requiresIndependentApprover(ctx, class)
 	}
@@ -103,9 +129,14 @@ func parseResourceVersion(value string) int64 {
 	return version
 }
 
-func (l approvalFactsLookup) owner(ctx context.Context, namespace string, reference k8s.RuntimeApprovalReference) (actionrules.Owner, error) {
+// owner says who owns the invocation, or that nobody can be named. The action server's owner
+// annotation comes first. Without it the platform-recorded creator is the owner, unless that is the
+// controller (an instance it started for anything but an AgentJob has no person) or the action
+// server itself, which always names an owner: an instance it created without one cannot be
+// attributed. A reference that names no instance is not an invocation of an agent.
+func (l approvalFactsLookup) owner(ctx context.Context, namespace string, reference k8s.RuntimeApprovalReference) (actionrules.Owner, bool, error) {
 	if reference.Name == "" {
-		return actionrules.Owner{}, nil
+		return actionrules.Owner{}, false, nil
 	}
 	instanceNamespace := reference.Namespace
 	if instanceNamespace == "" {
@@ -114,17 +145,24 @@ func (l approvalFactsLookup) owner(ctx context.Context, namespace string, refere
 	var instance k8s.AgentInstance
 	if err := l.reader.Get(ctx, client.ObjectKey{Namespace: instanceNamespace, Name: reference.Name}, &instance); err != nil {
 		if apierrors.IsNotFound(err) {
-			return actionrules.Owner{}, nil
+			return actionrules.Owner{}, true, nil
 		}
-		return actionrules.Owner{}, err
+		return actionrules.Owner{}, false, err
 	}
 	if reference.UID != "" && string(instance.UID) != reference.UID {
-		return actionrules.Owner{}, nil
+		return actionrules.Owner{}, true, nil
 	}
-	return actionrules.Owner{
-		Username: instance.Annotations[actionrules.OwnerAnnotation],
-		UID:      instance.Annotations[actionrules.OwnerUIDAnnotation],
-	}, nil
+	if username := instance.Annotations[actionrules.OwnerAnnotation]; username != "" {
+		return actionrules.Owner{Username: username, UID: instance.Annotations[actionrules.OwnerUIDAnnotation]}, false, nil
+	}
+	creator := instance.Annotations[intadmission.CreatedByAnnotation]
+	if _, platform := l.platformCreators[creator]; platform {
+		return actionrules.Owner{}, false, nil
+	}
+	if creator == "" || l.isActionServer(creator) {
+		return actionrules.Owner{}, true, nil
+	}
+	return actionrules.Owner{Username: creator}, false, nil
 }
 
 func (l approvalFactsLookup) requiresIndependentApprover(ctx context.Context, reference k8s.RuntimeApprovalReference) (bool, error) {

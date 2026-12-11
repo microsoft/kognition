@@ -56,6 +56,7 @@ type Handler struct {
 	runtimeApprovalForbidden     []string
 	delegatedApprovals           DelegatedApprovalConfig
 	approvalFactsReader          client.Reader
+	approvalPlatformCreators     []string
 	workflowBindingNamespace     string
 	workflowBindingAdminGroups   []string
 	workflowBindingExecutors     []string
@@ -123,10 +124,14 @@ func WithDelegatedApprovals(config DelegatedApprovalConfig) Option {
 // WithApprovalFacts lets the decision endpoints read RuntimeApprovals, AgentInstances and
 // AutonomyClasses, to record with each decision whether the person who made it owns the invocation
 // the approval was raised for, and to refuse the owner where the approval's autonomy class requires
-// an independent approver. It needs `get` on all three. Without it nobody is recorded as the owner
-// and no such policy applies.
-func WithApprovalFacts(reader client.Reader) Option {
-	return func(handler *Handler) { handler.approvalFactsReader = reader }
+// an independent approver. It needs `get` on all three. The platform creators are the accounts
+// (the controller) whose instances belong to no person. Without it nobody is recorded as the owner
+// and no such policy applies, so the delegated endpoints are not registered either.
+func WithApprovalFacts(reader client.Reader, platformCreators ...string) Option {
+	return func(handler *Handler) {
+		handler.approvalFactsReader = reader
+		handler.approvalPlatformCreators = append([]string(nil), platformCreators...)
+	}
 }
 
 func WithWorkflowBindingReader(reader client.Reader) Option {
@@ -500,9 +505,10 @@ type handlerRegistrar interface {
 func registerRuntimeApprovalEndpoints(srv handlerRegistrar, tokenReviews tokenReviewer, accessReviews subjectAccessReviewer, configured *Handler) {
 	forbidden := configured.runtimeApprovalForbidden
 	// The delegated endpoints relay a person's decision for a server the webhook cannot otherwise
-	// see, so they exist only where the platform can record it: without an audit log they are not
-	// registered, whatever else is configured.
-	delegated := configured.delegatedApprovals.Valid() && configured.auditLog != nil
+	// see, so they exist only where the platform can record it and can tell who owns the invocation
+	// being approved: without an audit log or the facts reader they are not registered, whatever else
+	// is configured. A relayed decision with no owner lookup would let anyone approve their own.
+	delegated := configured.delegatedApprovals.Valid() && configured.auditLog != nil && configured.approvalFactsReader != nil
 	// Naming the action server's account is enough to refuse it as a decider here, whether or not the
 	// delegated endpoints can be enabled: a half-configured deployment must not lose that.
 	if configured.delegatedApprovals.Username != "" {
@@ -513,7 +519,7 @@ func registerRuntimeApprovalEndpoints(srv handlerRegistrar, tokenReviews tokenRe
 	// read it.
 	var facts actionrules.ApprovalFactsLookup
 	if configured.approvalFactsReader != nil {
-		facts = NewApprovalFactsLookup(configured.approvalFactsReader)
+		facts = NewApprovalFactsLookup(configured.approvalFactsReader, configured.approvalPlatformCreators, configured.delegatedApprovals.Username)
 	}
 	// An authorized decision or reconciliation is recorded in the platform's audit log before it is
 	// written, when the webhook has one. A refusal is recorded once per window, however often it is

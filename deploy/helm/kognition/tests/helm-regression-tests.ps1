@@ -849,7 +849,7 @@ Assert-RegexMatch $output "(?s)name: validate\.kognition\.dev.*?- knowledgebases
 Assert-RegexMatch $output "(?s)name: validate\.kognition\.dev.*?- knowledgebaseclasses.*?scope: Cluster" "Validating webhook covers cluster-scoped KnowledgeBaseClass"
 Assert-RegexMatch $output "(?s)name: validate\.kognition\.dev.*?- trustprofiles.*?- runtimeapprovals.*?- runtimeapprovals/status.*?scope: Namespaced" "Validating webhook covers TrustProfile and RuntimeApproval base/status resources"
 Assert-RegexMatch $output "(?s)name: mutate\.kognition\.dev.*?- toolclasses.*?scope: Cluster" "Mutating webhook treats ToolClass as cluster-scoped"
-Assert-RegexMatch $output '(?s)name: mutate\.kognition\.dev.*?resources:\s*\n\s*- workflowruns\s*\n\s*- solutions\s*\n\s*scope: Namespaced' "Mutating webhook records who submitted a WorkflowRun and who authored a Solution"
+Assert-RegexMatch $output '(?s)name: mutate\.kognition\.dev.*?resources:\s*\n\s*- workflowruns\s*\n\s*- solutions\s*\n\s*- agentjobs\s*\n\s*scope: Namespaced' "Mutating webhook records who submitted a WorkflowRun, who authored a Solution and who created an AgentJob"
 Assert-RegexMatch $output '(?s)resources:\s*\["runtimeapprovals"\]\s*verbs:\s*\["get", "list", "watch", "create", "update", "patch", "delete"\]' "RuntimeApproval base RBAC supports finalizer compaction"
 Assert-RegexMatch $output '(?s)resources:\s*\["runtimeapprovals/status"\]\s*verbs:\s*\["get", "update"\]' "RuntimeApproval status RBAC grants dedicated update without patch/delete"
 Assert-RegexMatch $output '(?s)resources:\s*\["runtimeapprovaltombstones"\]\s*verbs:\s*\["get", "list", "watch", "create", "update", "patch", "delete"\]' "RuntimeApproval tombstone RBAC supports compaction and retention"

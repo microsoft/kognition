@@ -93,6 +93,9 @@ func (s approvalAuditSink) record(ctx context.Context, record actionrules.AuditR
 		details["evidenceRef"] = record.EvidenceRef
 	} else {
 		details["selfApproved"] = record.SelfApproved
+		if record.OwnerUnknown {
+			details["ownerUnknown"] = true
+		}
 	}
 	encoded, err := json.Marshal(details)
 	if err != nil {

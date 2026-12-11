@@ -30,6 +30,12 @@ type approvalAuditFixture struct {
 	delegated       *recordingRegistrar
 }
 
+// knownOwner serves an approval for an invocation someone else owns, whose class asks for nothing:
+// the facts a call is judged against when only its version or its state is being tested.
+func knownOwner(approval *k8s.RuntimeApproval) *fakeCluster {
+	return &fakeCluster{approval: approval, instance: instanceOwnedBy("inst-uid", map[string]string{actionrules.OwnerAnnotation: "someone-else"}), class: classWith("class-uid", false)}
+}
+
 // approvalAuditSetup registers the real endpoints over an audit store, with a reviewer that allows
 // (or refuses) everyone and, optionally, an invocation owned by alice whose class requires an
 // independent approver.
@@ -48,9 +54,12 @@ func approvalAuditSetup(allowed bool, cluster *fakeCluster, auditErr error) appr
 		delegatedApprovals: delegatedTestConfig(),
 		auditLog:           observability.NewCognitiveAuditLog(f.audit),
 	}
-	if cluster != nil {
-		configured.approvalFactsReader = cluster
+	if cluster == nil {
+		approval := approvalFor("chat-1", "inst-uid")
+		approval.Status = k8s.RuntimeApprovalStatus{ExecutionState: "Uncertain"}
+		cluster = knownOwner(approval)
 	}
+	configured.approvalFactsReader = cluster
 	access := &recordingSubjectAccessReviewer{response: &authorizationv1.SubjectAccessReview{Status: authorizationv1.SubjectAccessReviewStatus{Allowed: allowed}}}
 	registerRuntimeApprovalEndpoints(f.bearer, &recordingTokenReviewer{response: authenticatedTokenReview()}, access, configured)
 	serverTokens := &recordingTokenReviewer{response: actionServerReview(), withoutAudience: func() (*authenticationv1.TokenReview, error) { return &authenticationv1.TokenReview{}, nil }}
@@ -221,6 +230,30 @@ func TestApprovalEndpointsRecordTheRefusalOfAnOwnersApproval(t *testing.T) {
 	}
 }
 
+// Where nobody can be named as the owner (an instance created before the platform recorded its
+// creator, or one that is gone), an approval the class requires an independent approver for is refused
+// for that reason, the record says so, and the person may still reject.
+func TestApprovalEndpointsRecordTheRefusalWhereTheOwnerIsUnknown(t *testing.T) {
+	cluster := &fakeCluster{approval: approvalFor("chat-1", "inst-uid"), instance: instanceOwnedBy("inst-uid", map[string]string{"note": "x"}), class: classWith("class-uid", true)}
+	f := approvalAuditSetup(true, cluster, nil)
+	if status := f.delegatedDecision(t, "alice", "approve"); status != http.StatusForbidden {
+		t.Fatalf("an approval where the owner is unknown: status %d", status)
+	}
+	if status := f.delegatedDecision(t, "alice", "reject"); status != http.StatusOK {
+		t.Fatalf("a rejection where the owner is unknown: status %d", status)
+	}
+	if len(f.audit.entries) != 2 || f.decisions.calls != 1 {
+		t.Fatalf("entries %d, store calls %d, want 2 entries and one decision", len(f.audit.entries), f.decisions.calls)
+	}
+	refusal := entryDetails(t, f.audit.entries[0])
+	if f.audit.entries[0].Verb != "refuse_approve" || refusal["reasonCode"] != actionrules.AuditReasonOwnerUnknown || refusal["ownerUnknown"] != true || refusal["selfApproved"] != false {
+		t.Errorf("refusal = %+v, details %v", f.audit.entries[0], refusal)
+	}
+	if rejection := entryDetails(t, f.audit.entries[1]); f.audit.entries[1].Verb != "attempt_reject" || rejection["ownerUnknown"] != true {
+		t.Errorf("rejection = %+v, details %v", f.audit.entries[1], rejection)
+	}
+}
+
 // Only a call that can still change an approval is recorded or written, and an approval that is not
 // there is a 404: an authorized person cannot fill the audit log by varying the invocation, whether
 // the approval exists or not. A reconciliation of anything but an Uncertain execution is a conflict
@@ -246,7 +279,7 @@ func TestApprovalEndpointsRecordNothingForACallThatCannotChangeAnApproval(t *tes
 	// record (a conflict for a second person) and leaves no entry.
 	decided := approvalFor("chat-1", "inst-uid")
 	decided.Status = k8s.RuntimeApprovalStatus{DecisionState: "Approved", DecidedByIssuer: actionrules.TokenReviewIssuer, DecidedBySubject: "dave"}
-	closed := approvalAuditSetup(true, &fakeCluster{approval: decided}, nil)
+	closed := approvalAuditSetup(true, knownOwner(decided), nil)
 	closed.decisions.notApplied = true
 	closed.decisions.result = api.RuntimeApproval{Status: api.RuntimeApprovalStatus{DecisionState: "Approved", DecidedByIssuer: actionrules.TokenReviewIssuer, DecidedBySubject: "dave"}}
 	if status := closed.bearerDecision(t, "approve"); status != http.StatusConflict || len(closed.audit.entries) != 0 {
@@ -257,7 +290,7 @@ func TestApprovalEndpointsRecordNothingForACallThatCannotChangeAnApproval(t *tes
 	for state, want := range map[string]int{"": http.StatusConflict, "Claimed": http.StatusConflict, "Completed": http.StatusConflict, "Uncertain": http.StatusOK} {
 		approval := approvalFor("chat-1", "inst-uid")
 		approval.Status = k8s.RuntimeApprovalStatus{DecisionState: "Approved", ExecutionState: state}
-		f := approvalAuditSetup(true, &fakeCluster{approval: approval}, nil)
+		f := approvalAuditSetup(true, knownOwner(approval), nil)
 		if status := f.bearerReconcile(t); status != want {
 			t.Errorf("reconciling an execution that is %q: status %d, want %d", state, status, want)
 		}
@@ -383,7 +416,7 @@ func TestRepeatedCallsThatCanOnlyBeRefusedDoNotFillTheAuditLog(t *testing.T) {
 	pending := approvalFor("chat-1", "inst-uid")
 	pending.ResourceVersion = "12"
 	pending.Status = k8s.RuntimeApprovalStatus{DecisionState: "Pending"}
-	stale := approvalAuditSetup(true, &fakeCluster{approval: pending}, nil)
+	stale := approvalAuditSetup(true, knownOwner(pending), nil)
 	for i := 0; i < 5; i++ {
 		if status := stale.bearerDecision(t, "approve"); status != http.StatusConflict {
 			t.Fatalf("a stale version, call %d: status %d, want 409", i, status)
@@ -397,7 +430,7 @@ func TestRepeatedCallsThatCanOnlyBeRefusedDoNotFillTheAuditLog(t *testing.T) {
 	}
 	// The same call at the version the approval has is recorded and reaches the store.
 	pending.ResourceVersion = "7"
-	current := approvalAuditSetup(true, &fakeCluster{approval: pending}, nil)
+	current := approvalAuditSetup(true, knownOwner(pending), nil)
 	if status := current.bearerDecision(t, "approve"); status != http.StatusOK || len(current.audit.entries) != 1 || current.decisions.calls != 1 {
 		t.Fatalf("the current version: status %d, %d entries, %d store calls", status, len(current.audit.entries), current.decisions.calls)
 	}
@@ -406,7 +439,7 @@ func TestRepeatedCallsThatCanOnlyBeRefusedDoNotFillTheAuditLog(t *testing.T) {
 	uncertain := approvalFor("chat-1", "inst-uid")
 	uncertain.ResourceVersion = "12"
 	uncertain.Status = k8s.RuntimeApprovalStatus{DecisionState: "Approved", ExecutionState: "Uncertain"}
-	reconcile := approvalAuditSetup(true, &fakeCluster{approval: uncertain}, nil)
+	reconcile := approvalAuditSetup(true, knownOwner(uncertain), nil)
 	for i := 0; i < 5; i++ {
 		if status := reconcile.bearerReconcile(t); status != http.StatusConflict {
 			t.Fatalf("a stale reconciliation, call %d: status %d, want 409", i, status)
@@ -467,7 +500,7 @@ func TestApprovalFactsCarryTheVersionAndTheInitiator(t *testing.T) {
 		approval := approvalFor("chat-1", "inst-uid")
 		approval.ResourceVersion = test.version
 		approval.Spec.ExecutorAction = &k8s.WorkflowExecutorActionReference{Initiator: k8s.WorkflowExecutorPrincipal{Issuer: "issuer-a", Subject: "alice"}}
-		facts, err := NewApprovalFactsLookup(&fakeCluster{approval: approval}).ApprovalFacts(context.Background(), "team-a", "inv-1")
+		facts, err := NewApprovalFactsLookup(&fakeCluster{approval: approval}, nil, delegatedUsername).ApprovalFacts(context.Background(), "team-a", "inv-1")
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -478,19 +511,32 @@ func TestApprovalFactsCarryTheVersionAndTheInitiator(t *testing.T) {
 }
 
 // The delegated endpoints can relay a person's decision, so they exist only where the platform can
-// record it: without an audit log they are not registered at all, while the bearer endpoints, which
-// never depended on one, keep working as they did.
-func TestDelegatedEndpointsNeedAnAuditLog(t *testing.T) {
-	configured := &Handler{
-		runtimeApprovalDecisionStore: struct {
-			*recordingRuntimeApprovalDecisionStore
-			*recordingRuntimeApprovalReconciliationStore
-		}{&recordingRuntimeApprovalDecisionStore{}, &recordingRuntimeApprovalReconciliationStore{}},
-		delegatedApprovals: delegatedTestConfig(),
-	}
-	registrar := &recordingRegistrar{}
-	registerRuntimeApprovalEndpoints(registrar, &recordingTokenReviewer{response: actionServerReview()}, &recordingSubjectAccessReviewer{}, configured)
-	if len(registrar.paths) != 2 || registrar.paths[RuntimeApprovalDecisionPath] == nil || registrar.paths[RuntimeApprovalReconciliationPath] == nil {
-		t.Fatalf("registered %v, want only the two bearer-token endpoints", registrar.paths)
+// record it and can tell who owns the invocation: without an audit log, or without the reader that
+// finds the owner, they are not registered at all, while the bearer endpoints, which never depended
+// on either, keep working as they did. A relayed decision that could not be checked against the
+// owner would let anyone approve their own.
+func TestDelegatedEndpointsNeedAnAuditLogAndTheFactsReader(t *testing.T) {
+	for name, test := range map[string]struct {
+		audit  bool
+		reader bool
+	}{"neither": {false, false}, "no facts reader": {true, false}, "no audit log": {false, true}} {
+		configured := &Handler{
+			runtimeApprovalDecisionStore: struct {
+				*recordingRuntimeApprovalDecisionStore
+				*recordingRuntimeApprovalReconciliationStore
+			}{&recordingRuntimeApprovalDecisionStore{}, &recordingRuntimeApprovalReconciliationStore{}},
+			delegatedApprovals: delegatedTestConfig(),
+		}
+		if test.audit {
+			configured.auditLog = observability.NewCognitiveAuditLog(&auditStore{})
+		}
+		if test.reader {
+			configured.approvalFactsReader = &fakeCluster{}
+		}
+		registrar := &recordingRegistrar{}
+		registerRuntimeApprovalEndpoints(registrar, &recordingTokenReviewer{response: actionServerReview()}, &recordingSubjectAccessReviewer{}, configured)
+		if len(registrar.paths) != 2 || registrar.paths[RuntimeApprovalDecisionPath] == nil || registrar.paths[RuntimeApprovalReconciliationPath] == nil {
+			t.Errorf("%s: registered %v, want only the two bearer-token endpoints", name, registrar.paths)
+		}
 	}
 }

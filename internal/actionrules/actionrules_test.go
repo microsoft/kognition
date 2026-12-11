@@ -128,7 +128,7 @@ func TestDecideApprovalRecordsTheChannelAndWhetherTheDeciderOwnsTheInvocation(t 
 		"the owner decides":                   {ownedBy(Owner{Username: "carol"}), runtimeapproval.ChannelActionAPI, true},
 		"the owner decides, UIDs agree":       {ownedBy(Owner{Username: "carol", UID: "u-2"}), runtimeapproval.ChannelBearerToken, true},
 		"another person owns it":              {ownedBy(Owner{Username: "alice"}), runtimeapproval.ChannelActionAPI, false},
-		"the owner's name, another UID":       {ownedBy(Owner{Username: "carol", UID: "other"}), runtimeapproval.ChannelActionAPI, false},
+		"the owner's name, another UID":       {ownedBy(Owner{Username: "carol", UID: "other"}), runtimeapproval.ChannelActionAPI, true},
 		"nobody is recorded as the owner":     {&fakeFacts{}, runtimeapproval.ChannelBearerToken, false},
 		"a look-alike name":                   {ownedBy(Owner{Username: "Carol"}), runtimeapproval.ChannelBearerToken, false},
 		"no owner lookup is configured (nil)": {nil, runtimeapproval.ChannelStandaloneAPI, false},
@@ -163,6 +163,9 @@ func TestDecideApprovalRefusesTheOwnerWhereThePolicyRequiresAnIndependentApprove
 	unreadable := func(owner Owner) *fakeFacts {
 		return &fakeFacts{facts: ApprovalFacts{Owner: owner}, required: true, policyErr: errors.New("class gone")}
 	}
+	unknownOwner := func(required bool, policyErr error) *fakeFacts {
+		return &fakeFacts{facts: ApprovalFacts{OwnerUnknown: true}, required: required, policyErr: policyErr}
+	}
 	for name, test := range map[string]struct {
 		facts       *fakeFacts
 		decision    string
@@ -174,8 +177,12 @@ func TestDecideApprovalRefusesTheOwnerWhereThePolicyRequiresAnIndependentApprove
 		"the owner approves, UIDs agree":            {required(Owner{Username: "carol", UID: "u-2"}), "approve", KindForbidden, false, 1},
 		"the owner rejects":                         {required(Owner{Username: "carol"}), "reject", "", true, 0},
 		"another person approves":                   {required(Owner{Username: "alice"}), "approve", "", false, 0},
-		"the owner's name with another UID":         {required(Owner{Username: "carol", UID: "other"}), "approve", "", false, 0},
+		"the owner's name with another UID":         {required(Owner{Username: "carol", UID: "other"}), "approve", KindForbidden, false, 1},
 		"nobody owns the invocation":                {required(Owner{}), "approve", "", false, 0},
+		"the owner is unknown":                      {unknownOwner(true, nil), "approve", KindForbidden, false, 1},
+		"the owner is unknown, rejecting":           {unknownOwner(true, nil), "reject", "", false, 0},
+		"the owner is unknown, the policy is off":   {unknownOwner(false, nil), "approve", "", false, 1},
+		"the owner is unknown, the policy is lost":  {unknownOwner(true, errors.New("class gone")), "approve", KindUnavailable, false, 1},
 		"the owner approves, the policy is off":     {ownedBy(Owner{Username: "carol"}), "approve", "", true, 1},
 		"the owner rejects, the policy is off":      {ownedBy(Owner{Username: "carol"}), "reject", "", true, 0},
 		"the owner approves, the policy is unknown": {unreadable(Owner{Username: "carol"}), "approve", KindUnavailable, false, 1},

@@ -11,26 +11,42 @@ import (
 	"github.com/kognition-ai/kognition/api/v1alpha1"
 )
 
-// SubmittedByAnnotation records who submitted a WorkflowRun or authored the request
-// a Solution carries out. Admission sets it from the authenticated requester, so
-// the value is not the caller's to choose, and it never changes afterwards. A
-// Solution's author is copied onto the WorkflowRun the controller starts for it,
-// which is the only time the controller may supply the value.
+// SubmittedByAnnotation records who submitted a WorkflowRun or authored the request a Solution
+// carries out. Admission sets it from the authenticated requester, so the value is not the
+// caller's to choose, and it never changes afterwards. A Solution's author is copied onto the
+// WorkflowRun the controller starts for it, which is the only time the controller may supply the
+// value.
 const SubmittedByAnnotation = "kognition.dev/submitted-by"
+
+// CreatedByAnnotation records who created an AgentJob or an AgentInstance, by the same rules. An
+// AgentJob's creator is copied by the controller onto the instance it starts, which is the only time
+// the controller may supply it; an instance the controller starts for anything else (an Agent's
+// replicas, a job that predates the annotation) records the controller as its creator, and an
+// instance created before the annotation existed can never be given one.
+//
+// It is a different key from SubmittedByAnnotation on purpose. Nothing guarded
+// kognition.dev/submitted-by on an AgentInstance before, so a value there may be whatever its
+// creator chose; reading a new key means no such value is ever taken for a platform stamp, and an
+// instance that has none resolves as having an owner nobody can name.
+const CreatedByAnnotation = "kognition.dev/created-by"
 
 const maxSubmittedByLength = 512
 
-func submitterKind(kind string) bool { return kind == "WorkflowRun" || kind == "Solution" }
+func submitterKind(kind string) bool {
+	return kind == "WorkflowRun" || kind == "Solution" || kind == "AgentInstance" || kind == "AgentJob"
+}
 
 func submitterOperation(op Operation) bool { return op == OperationCreate || op == OperationUpdate }
 
-// submittedObject is a WorkflowRun or a Solution seen through the part this file
-// cares about: its annotations, and for a Solution what it asks to start.
+// submittedObject is a WorkflowRun, a Solution, an AgentJob or an AgentInstance seen through the
+// part this file cares about: its annotations, and for a Solution what it asks to start.
 type submittedObject struct {
 	kind     string
 	meta     *v1alpha1.ObjectMeta
 	solution *v1alpha1.Solution
 	run      *v1alpha1.WorkflowRun
+	instance *v1alpha1.AgentInstance
+	job      *v1alpha1.AgentJob
 }
 
 func parseSubmitted(kind string, raw []byte) (*submittedObject, error) {
@@ -47,18 +63,44 @@ func parseSubmitted(kind string, raw []byte) (*submittedObject, error) {
 			return nil, err
 		}
 		return &submittedObject{kind: kind, meta: &solution.ObjectMeta, solution: &solution}, nil
+	case "AgentInstance":
+		var instance v1alpha1.AgentInstance
+		if err := json.Unmarshal(raw, &instance); err != nil {
+			return nil, err
+		}
+		return &submittedObject{kind: kind, meta: &instance.ObjectMeta, instance: &instance}, nil
+	case "AgentJob":
+		var job v1alpha1.AgentJob
+		if err := json.Unmarshal(raw, &job); err != nil {
+			return nil, err
+		}
+		return &submittedObject{kind: kind, meta: &job.ObjectMeta, job: &job}, nil
 	}
 	return nil, fmt.Errorf("%s does not record a submitter", kind)
 }
 
+// key is the annotation that records who made the object: the creator of a job or an instance, the
+// submitter of a run or the author of a Solution.
+func (o *submittedObject) key() string {
+	if o.instance != nil || o.job != nil {
+		return CreatedByAnnotation
+	}
+	return SubmittedByAnnotation
+}
+
 func (o *submittedObject) submitter() (string, bool) {
-	value, ok := o.meta.Annotations[SubmittedByAnnotation]
+	value, ok := o.meta.Annotations[o.key()]
 	return value, ok
 }
 
 func (o *submittedObject) marshal() ([]byte, error) {
-	if o.solution != nil {
+	switch {
+	case o.solution != nil:
 		return json.Marshal(o.solution)
+	case o.instance != nil:
+		return json.Marshal(o.instance)
+	case o.job != nil:
+		return json.Marshal(o.job)
 	}
 	return json.Marshal(o.run)
 }
@@ -79,7 +121,8 @@ func parsePrevious(req *Request) (*submittedObject, error) {
 }
 
 // SubmitterStamper records the authenticated requester as the submitter of a
-// WorkflowRun and the author of a Solution, and keeps it from being changed.
+// WorkflowRun, the author of a Solution, the creator of an AgentJob and the creator of an
+// AgentInstance, and keeps it from being changed.
 type SubmitterStamper struct{ controllerUsername string }
 
 // NewSubmitterStamper takes the controller's authenticated username. Only the
@@ -104,6 +147,13 @@ func (s *SubmitterStamper) want(req *Request, current, previous *submittedObject
 	user := req.UserInfo.Username
 	if req.Operation == OperationCreate {
 		switch {
+		case s.isController(user) && current.instance != nil:
+			// What the controller starts for a person (an AgentJob's instance) carries that person,
+			// which the job's own stamp vouches for; anything else it starts is its own.
+			if value, ok := current.submitter(); ok {
+				return value, true
+			}
+			return user, true
 		case s.isController(user):
 			return current.submitter()
 		case user == "":
@@ -142,9 +192,9 @@ func (s *SubmitterStamper) Mutate(_ context.Context, req *Request) *Response {
 		if current.meta.Annotations == nil {
 			current.meta.Annotations = map[string]string{}
 		}
-		current.meta.Annotations[SubmittedByAnnotation] = want
+		current.meta.Annotations[current.key()] = want
 	} else {
-		delete(current.meta.Annotations, SubmittedByAnnotation)
+		delete(current.meta.Annotations, current.key())
 	}
 	patched, err := current.marshal()
 	if err != nil {
@@ -182,11 +232,11 @@ func (g *SubmitterGuard) Validate(_ context.Context, req *Request) *Response {
 		case !has:
 			return &Response{Allowed: true}
 		case len(have) > maxSubmittedByLength:
-			return &Response{Allowed: false, Reason: fmt.Sprintf("%s is too long", SubmittedByAnnotation)}
+			return &Response{Allowed: false, Reason: fmt.Sprintf("%s is too long", current.key())}
 		case isController, user != "" && have == user:
 			return &Response{Allowed: true}
 		}
-		return &Response{Allowed: false, Reason: fmt.Sprintf("%s is set by the platform and cannot be provided", SubmittedByAnnotation)}
+		return &Response{Allowed: false, Reason: fmt.Sprintf("%s is set by the platform and cannot be provided", current.key())}
 	}
 
 	previous, err := parsePrevious(req)
@@ -204,5 +254,5 @@ func (g *SubmitterGuard) Validate(_ context.Context, req *Request) *Response {
 	if has && user != "" && !isController && have == user && current.startsDifferentWork(previous) {
 		return &Response{Allowed: true}
 	}
-	return &Response{Allowed: false, Reason: fmt.Sprintf("%s cannot change after it is recorded", SubmittedByAnnotation)}
+	return &Response{Allowed: false, Reason: fmt.Sprintf("%s cannot change after it is recorded", current.key())}
 }
