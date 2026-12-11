@@ -48,7 +48,8 @@ func validateActionServer(operation Operation, username string, instance *v1alph
 		}
 	}
 	owner := instance.ObjectMeta.Annotations[actionrules.OwnerAnnotation]
-	if owner == "" || owner != strings.TrimSpace(owner) || owner == "system:anonymous" || owner == "system:unauthenticated" {
+	if owner == "" || owner != strings.TrimSpace(owner) || owner == "system:anonymous" || owner == "system:unauthenticated" ||
+		!actionrules.PrintableText(owner) || !actionrules.PrintableText(instance.ObjectMeta.Annotations[actionrules.OwnerUIDAnnotation]) {
 		return solutionDenied("an invocation needs the %s annotation set to the username of an authenticated person", actionrules.OwnerAnnotation)
 	}
 	spec := instance.Spec

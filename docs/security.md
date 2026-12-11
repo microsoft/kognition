@@ -349,9 +349,23 @@ what that person may do, with the same `SubjectAccessReview` and the same shared
 a bearer token, and records the decision under the person's username and the token-review
 issuer, so the independence rule still matches. The attested identity must be a person's: a
 `system:` username, the `system:masters` and `system:unauthenticated` groups and any name with a
-non-printable character are refused, so a compromised server cannot attest a cluster-admin or a
-look-alike of the requester; a cluster-admin or a service account decides through the
-bearer-token endpoint. The token's audience is kept apart from the API server's by asking: the
+non-printable character or one that renders as nothing (a combining grapheme joiner, a variation
+selector, a Hangul filler, the braille blank, invalid UTF-8) are refused. That is a list of
+invisible and formatting characters, not a defence against look-alikes (a Cyrillic "а" for a Latin
+"a" cannot be detected; the exact comparison and the cluster's authorization of the exact name
+are what hold), and it is not what stops a compromised server attesting an administrator, since
+a name or group that is on no list passes it. Before the real question the webhook therefore asks
+the cluster whether the attested person could do any verb on any resource in any group with no
+namespace, which only a cluster-wide wildcard grant (`cluster-admin`, or a group an identity
+provider maps onto it) allows, and refuses with `403` if so, for decisions and reconciliations
+(one more `SubjectAccessReview` per relayed call; a review that cannot be answered is `503`). A
+cluster-admin, anyone the cluster would let do anything, or a service account decides through the
+bearer-token endpoint, where the API server authenticated them. This is the cheapest escalation
+removed, not the identity verified: the webhook does not check that an attested username exists
+or belongs to the groups it carries, so a compromised server can still attest any name that is
+not the owner or the submitter together with a group that holds `approve`, and the
+independence and four-eyes rules, which compare names, are only as strong as the server's
+honesty. The token's audience is kept apart from the API server's by asking: the
 webhook also reviews the same token with no audience, which the API server judges against its
 own audiences, and refuses it if it authenticates there, because it would then be the account's
 ordinary API credential (a name check cannot do this, since the cluster's API audiences can be
@@ -492,7 +506,7 @@ server recorded in the `actions.kognition.dev/owner` annotation, and its details
 recorded. The annotation is believed only from that exact account: the audit webhook runs
 beside the admission chain rather than after it, so a request with the annotation from anyone
 else is recorded as theirs, with no attribution. An owner that is not a clean person's name (a
-trailing space, a non-printable or zero-width character, a `system:` name, an over-long value)
+trailing space, a non-printable character or one that renders as nothing, a `system:` name, an over-long value)
 is not used either, and the request is still audited under the account. Like every entry of
 this path it is an `admission_attempt`, written before the change persists, so a request that
 another webhook later refuses is still recorded. This covers instances the server creates;

@@ -823,6 +823,8 @@ func TestRuntimeApprovalEndpointsRejectInvalidRequestsBeforeTransition(t *testin
 		{name: "wrong canonical reconciliation target", path: "/reconcile", body: `{"invocationID":"other","disposition":"ReconciledCompleted","evidenceRef":"audit://receipt/42","expectedResourceVersion":7}`},
 		{name: "invalid reconciliation disposition", path: "/reconcile", body: `{"invocationID":"invoke-validation","disposition":"Completed","evidenceRef":"audit://receipt/42","expectedResourceVersion":7}`},
 		{name: "missing reconciliation evidence", path: "/reconcile", body: `{"invocationID":"invoke-validation","disposition":"ReconciledCompleted","expectedResourceVersion":7}`},
+		{name: "reconciliation evidence with an invisible character", path: "/reconcile", body: `{"invocationID":"invoke-validation","disposition":"ReconciledCompleted","evidenceRef":"audit://rec\u034Feipt","expectedResourceVersion":7}`},
+		{name: "reconciliation evidence with a line break", path: "/reconcile", body: `{"invocationID":"invoke-validation","disposition":"ReconciledCompleted","evidenceRef":"audit://receipt\nnext","expectedResourceVersion":7}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			operations := &recordingRuntimeApprovalStore{}

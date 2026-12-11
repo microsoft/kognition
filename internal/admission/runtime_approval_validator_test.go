@@ -299,6 +299,16 @@ func TestRuntimeApprovalValidatorRequiresExplicitHumanAuthority(t *testing.T) {
 			t.Fatal("human reconciliation authority crossed", username)
 		}
 	}
+	// The evidence a human cites is held to the platform's one name rule, as it is at the endpoints: an
+	// invisible character or a line break would let a reference look like another or split a record.
+	for name, evidence := range map[string]string{"an invisible character": "evi\u034Fdence", "a line break": "evidence\nnext", "a zero-width space": "evi\u200Bdence"} {
+		bad := reconciled
+		bad.Status.ReconciliationEvidenceRef = evidence
+		badObject, _ := json.Marshal(bad)
+		if validator.Validate(context.Background(), &Request{Operation: OperationUpdate, Kind: "RuntimeApproval", Namespace: pending.Namespace, OldObject: oldObject, Object: badObject, UserInfo: UserInfo{Username: decisionAuthority}}).Allowed {
+			t.Errorf("a human reconciliation with %s in its evidence was admitted", name)
+		}
+	}
 	for _, disposition := range []string{"ReconciledCompleted", "ReconciledNotExecuted"} {
 		forged := uncertain
 		forged.Status.ExecutionDisposition = disposition

@@ -69,6 +69,15 @@ func TestActionServerAccountMayCreateOnlyAnInvocationWithAnOwner(t *testing.T) {
 		"the unauthenticated owner": func(i *v1alpha1.AgentInstance) {
 			i.ObjectMeta.Annotations[actionrules.OwnerAnnotation] = "system:unauthenticated"
 		},
+		"an owner with an invisible character": func(i *v1alpha1.AgentInstance) {
+			i.ObjectMeta.Annotations[actionrules.OwnerAnnotation] = "al\u034fice"
+		},
+		"an owner with the braille blank": func(i *v1alpha1.AgentInstance) {
+			i.ObjectMeta.Annotations[actionrules.OwnerAnnotation] = "alice\u2800"
+		},
+		"an owner UID with a variation selector": func(i *v1alpha1.AgentInstance) {
+			i.ObjectMeta.Annotations[actionrules.OwnerUIDAnnotation] = "uid\ufe0f"
+		},
 		"the routing annotation": withRouting("someone-elses-service"),
 		"another annotation":     func(i *v1alpha1.AgentInstance) { i.ObjectMeta.Annotations["note"] = "x" },
 		"a kognition annotation": func(i *v1alpha1.AgentInstance) { i.ObjectMeta.Annotations["kognition.dev/owner-agent"] = "x" },

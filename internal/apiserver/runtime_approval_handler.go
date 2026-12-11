@@ -84,7 +84,7 @@ func (s *Server) handleRuntimeApprovalReconciliation(response http.ResponseWrite
 		writeError(response, http.StatusBadRequest, "invalid RuntimeApproval target")
 		return
 	}
-	if err := runtimeapproval.ValidateReconciliationDisposition(input.Disposition); err != nil || len(input.EvidenceRef) < 1 || len(input.EvidenceRef) > maxRuntimeApprovalEvidenceRef {
+	if err := runtimeapproval.ValidateReconciliationDisposition(input.Disposition); err != nil || len(input.EvidenceRef) < 1 || len(input.EvidenceRef) > maxRuntimeApprovalEvidenceRef || !actionrules.PrintableText(input.EvidenceRef) {
 		writeError(response, http.StatusBadRequest, "invalid reconciliation request")
 		return
 	}
