@@ -17,7 +17,6 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"unicode"
 
 	api "github.com/kognition-ai/kognition/api/v1alpha1"
 	"github.com/kognition-ai/kognition/internal/runtimeapproval"
@@ -174,26 +173,15 @@ const (
 // validCaller reports whether the caller's name and UID are ones the platform could have recorded.
 func validCaller(caller Caller) bool {
 	return caller.Username != "" && len(caller.Username) <= maxUsername && len(caller.UID) <= maxUID &&
-		printableText(caller.Username) && printableText(caller.UID)
+		PrintableText(caller.Username) && PrintableText(caller.UID)
 }
 
 // validApprovalTarget reports whether the names identify an approval the platform could have
 // issued: bounded, printable, and the canonical name of that namespace and invocation.
 func validApprovalTarget(namespace, name, invocationID string) bool {
 	return namespace != "" && name != "" && invocationID != "" &&
-		len(namespace) <= maxNamespace && len(invocationID) <= maxInvocationID && printableText(namespace) && printableText(invocationID) &&
+		len(namespace) <= maxNamespace && len(invocationID) <= maxInvocationID && PrintableText(namespace) && PrintableText(invocationID) &&
 		name == runtimeapproval.CanonicalName(namespace, invocationID)
-}
-
-// printableText reports whether a value has only printable characters: a control, zero-width or
-// bidirectional formatting character would let a value look like another while comparing differently.
-func printableText(value string) bool {
-	for _, r := range value {
-		if !unicode.IsPrint(r) {
-			return false
-		}
-	}
-	return true
 }
 
 // Owner is who the aggregated action API recorded as the owner of an invocation. An empty

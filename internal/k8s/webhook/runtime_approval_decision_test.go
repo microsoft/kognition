@@ -263,10 +263,33 @@ type recordingSubjectAccessReviewer struct {
 	err      error
 	calls    int
 	spec     authorizationv1.SubjectAccessReviewSpec
+	// admin and wideErr answer the question the delegated endpoints ask first, whether the person
+	// could do anything at all (a cluster-wide wildcard). By default nobody can.
+	admin       bool
+	wideErr     error
+	wideCalls   int
+	wideSpec    authorizationv1.SubjectAccessReviewSpec
+	realReviews int
+}
+
+// clusterWide reports whether a review asks about every verb on every resource in every group,
+// with no namespace, name or subresource.
+func clusterWide(spec authorizationv1.SubjectAccessReviewSpec) bool {
+	a := spec.ResourceAttributes
+	return a != nil && *a == authorizationv1.ResourceAttributes{Verb: "*", Group: "*", Resource: "*"}
 }
 
 func (r *recordingSubjectAccessReviewer) Create(_ context.Context, review *authorizationv1.SubjectAccessReview, _ metav1.CreateOptions) (*authorizationv1.SubjectAccessReview, error) {
 	r.calls++
+	if clusterWide(review.Spec) {
+		r.wideCalls++
+		r.wideSpec = review.Spec
+		if r.wideErr != nil {
+			return nil, r.wideErr
+		}
+		return &authorizationv1.SubjectAccessReview{Status: authorizationv1.SubjectAccessReviewStatus{Allowed: r.admin}}, nil
+	}
+	r.realReviews++
 	r.spec = review.Spec
 	return r.response, r.err
 }

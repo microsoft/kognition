@@ -13,6 +13,7 @@ import (
 
 	k8sapi "github.com/kognition-ai/kognition/api/k8s/v1alpha1"
 	api "github.com/kognition-ai/kognition/api/v1alpha1"
+	"github.com/kognition-ai/kognition/internal/actionrules"
 	"github.com/kognition-ai/kognition/internal/runtimeapproval"
 	"github.com/kognition-ai/kognition/internal/store"
 )
@@ -360,7 +361,7 @@ func validateHumanExecutionReconciliation(previous, current api.RuntimeApproval)
 	if (after.ExecutionState == api.RuntimeApprovalExecutionCompleted) != (after.ExecutionDisposition == runtimeapproval.ExecutionDispositionReconciledCompleted) || (after.ExecutionState != api.RuntimeApprovalExecutionCompleted && after.ExecutionState != api.RuntimeApprovalExecutionFailed) {
 		return fmt.Errorf("human reconciliation state does not match its disposition")
 	}
-	if after.ReconciledByIssuer == "" || after.ReconciledBySubject == "" || after.ReconciliationEvidenceRef == "" || len(after.ReconciliationEvidenceRef) > 512 {
+	if after.ReconciledByIssuer == "" || after.ReconciledBySubject == "" || after.ReconciliationEvidenceRef == "" || len(after.ReconciliationEvidenceRef) > 512 || !actionrules.PrintableText(after.ReconciliationEvidenceRef) {
 		return fmt.Errorf("human execution reconciliation requires canonical actor and bounded evidence")
 	}
 	return nil

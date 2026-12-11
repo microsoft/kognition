@@ -46,7 +46,7 @@ func (r ReconcileRequest) Validate() *Error {
 	if err := runtimeapproval.ValidateReconciliationDisposition(r.Disposition); err != nil {
 		return &Error{Kind: KindInvalid, Message: "invalid reconciliation disposition"}
 	}
-	if length := len(r.EvidenceRef); length < 1 || length > MaxReconciliationEvidenceRef {
+	if length := len(r.EvidenceRef); length < 1 || length > MaxReconciliationEvidenceRef || !PrintableText(r.EvidenceRef) {
 		return &Error{Kind: KindInvalid, Message: "invalid reconciliation evidence reference"}
 	}
 	return nil

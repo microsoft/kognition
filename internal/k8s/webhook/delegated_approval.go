@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"unicode"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -134,18 +133,6 @@ func containsString(values []string, want string) bool {
 	return false
 }
 
-// printable reports whether a name has only printable characters. Control characters, zero-width
-// and bidirectional formatting characters and non-ASCII spaces would let a name look like another
-// while comparing differently, which the independence rule's exact comparison would not catch.
-func printable(value string) bool {
-	for _, r := range value {
-		if !unicode.IsPrint(r) {
-			return false
-		}
-	}
-	return true
-}
-
 // attestedIdentity is the person the action server says made the request, as the aggregator
 // forwarded it to the server. The webhook trusts the server for who it is, and asks the cluster
 // what that person may do.
@@ -159,12 +146,12 @@ type attestedIdentity struct {
 func (i *attestedIdentity) caller() (actionrules.Caller, *actionrules.Error) {
 	invalid := &actionrules.Error{Kind: actionrules.KindInvalid, Message: "invalid identity"}
 	if i == nil || i.Username == "" || i.Username != strings.TrimSpace(i.Username) || len(i.Username) > maxAttestedUsername ||
-		strings.HasPrefix(i.Username, "system:") || !printable(i.Username) ||
-		len(i.UID) > maxAttestedUID || len(i.Groups) > maxAttestedGroups || len(i.Extra) > maxAttestedExtraKeys {
+		strings.HasPrefix(i.Username, "system:") || !actionrules.PrintableText(i.Username) ||
+		len(i.UID) > maxAttestedUID || !actionrules.PrintableText(i.UID) || len(i.Groups) > maxAttestedGroups || len(i.Extra) > maxAttestedExtraKeys {
 		return actionrules.Caller{}, invalid
 	}
 	for _, group := range i.Groups {
-		if group == "" || len(group) > maxAttestedGroup || group == "system:masters" || group == "system:unauthenticated" || !printable(group) {
+		if group == "" || len(group) > maxAttestedGroup || group == "system:masters" || group == "system:unauthenticated" || !actionrules.PrintableText(group) {
 			return actionrules.Caller{}, invalid
 		}
 	}
@@ -239,7 +226,7 @@ type DelegatedRuntimeApprovalDecisionHandler struct {
 func NewDelegatedRuntimeApprovalDecisionHandler(config DelegatedApprovalConfig, tokenReviews tokenReviewer, accessReviews subjectAccessReviewer, decisionStore runtimeApprovalDecisionStore, forbiddenSubjects ...string) *DelegatedRuntimeApprovalDecisionHandler {
 	return &DelegatedRuntimeApprovalDecisionHandler{
 		authenticator: actionServerAuthenticator{tokenReviews: tokenReviews, config: config},
-		decider:       actionrules.NewApprovalDecider(decisionReviewer{accessReviews}, decisionStore, append(append([]string(nil), forbiddenSubjects...), config.Username)...),
+		decider:       actionrules.NewApprovalDecider(actionrules.WithoutClusterAdministrators(decisionReviewer{accessReviews}), decisionStore, append(append([]string(nil), forbiddenSubjects...), config.Username)...),
 	}
 }
 
@@ -306,7 +293,7 @@ type DelegatedRuntimeApprovalReconciliationHandler struct {
 func NewDelegatedRuntimeApprovalReconciliationHandler(config DelegatedApprovalConfig, tokenReviews tokenReviewer, accessReviews subjectAccessReviewer, reconciliationStore runtimeApprovalReconciliationStore, forbiddenSubjects ...string) *DelegatedRuntimeApprovalReconciliationHandler {
 	return &DelegatedRuntimeApprovalReconciliationHandler{
 		authenticator: actionServerAuthenticator{tokenReviews: tokenReviews, config: config},
-		reconciler:    actionrules.NewApprovalReconciler(decisionReviewer{accessReviews}, reconciliationStore, append(append([]string(nil), forbiddenSubjects...), config.Username)...),
+		reconciler:    actionrules.NewApprovalReconciler(actionrules.WithoutClusterAdministrators(decisionReviewer{accessReviews}), reconciliationStore, append(append([]string(nil), forbiddenSubjects...), config.Username)...),
 	}
 }
 

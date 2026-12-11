@@ -51,8 +51,8 @@ func actionServerPerson(req admission.Request, actionServer string) (onBehalfOf,
 	}
 	owner := object.Metadata.Annotations[actionrules.OwnerAnnotation]
 	uid := object.Metadata.Annotations[actionrules.OwnerUIDAnnotation]
-	if owner == "" || owner != strings.TrimSpace(owner) || len(owner) > maxAttestedUsername || strings.HasPrefix(owner, "system:") || !printable(owner) ||
-		len(uid) > maxAttestedUID || !printable(uid) {
+	if owner == "" || owner != strings.TrimSpace(owner) || len(owner) > maxAttestedUsername || strings.HasPrefix(owner, "system:") || !actionrules.PrintableText(owner) ||
+		len(uid) > maxAttestedUID || !actionrules.PrintableText(uid) {
 		return onBehalfOf{}, false
 	}
 	return onBehalfOf{username: owner, uid: uid}, true

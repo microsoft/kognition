@@ -338,6 +338,84 @@ func TestDelegatedEndpointsRefuseMalformedRequestsBeforeTheCredential(t *testing
 	}
 }
 
+// A relayed identity is the action server's word, so a person the cluster would let do anything at
+// all is not accepted through it: a cluster-admin, or a group an identity provider maps onto it,
+// is exactly what a compromised server would claim to be. The webhook asks the cluster whether the
+// attested person could do any verb on any resource in any group, cluster-wide, before it asks
+// whether they may decide this approval, and refuses if so, with nothing written. A cluster
+// administrator uses the bearer-token endpoint, where the API server authenticated them. If the
+// question cannot be answered, nothing is allowed.
+func TestDelegatedEndpointsRefuseAnAttestedIdentityTheClusterWouldLetDoAnything(t *testing.T) {
+	for name, test := range map[string]struct {
+		admin   bool
+		wideErr error
+		want    int
+	}{
+		"a cluster administrator":    {admin: true, want: http.StatusForbidden},
+		"the wildcard review failed": {wideErr: errors.New("down"), want: http.StatusServiceUnavailable},
+		"an ordinary approver":       {want: http.StatusOK},
+	} {
+		f := newDelegatedFixture()
+		f.access.admin, f.access.wideErr = test.admin, test.wideErr
+		if response := serveDelegated(t, f.decision, DelegatedRuntimeApprovalDecisionPath, "", actionServerBearer, delegatedDecisionBody(attestedPerson("alice"), "inv-1", 7)); response.Code != test.want {
+			t.Errorf("decision, %s: status = %d, want %d", name, response.Code, test.want)
+		}
+		if response := serveDelegated(t, f.reconcil, DelegatedRuntimeApprovalReconciliationPath, "", actionServerBearer, delegatedReconcileBody(attestedPerson("olga"), "inv-1", 7)); response.Code != test.want {
+			t.Errorf("reconciliation, %s: status = %d, want %d", name, response.Code, test.want)
+		}
+		wantWrites := 0
+		if test.want == http.StatusOK {
+			wantWrites = 1
+		}
+		if f.decisions.calls != wantWrites || f.reconcile.calls != wantWrites {
+			t.Errorf("%s: decisions written %d, reconciliations %d, want %d of each", name, f.decisions.calls, f.reconcile.calls, wantWrites)
+		}
+		// The wildcard question comes first, is about the attested person, and is asked once per call;
+		// the real question is asked only if the wildcard one allowed the call to go on.
+		if f.access.wideCalls != 2 || (f.access.realReviews != 2*wantWrites) {
+			t.Errorf("%s: wildcard reviews %d, real reviews %d", name, f.access.wideCalls, f.access.realReviews)
+		}
+		if spec := f.access.wideSpec; spec.User != "olga" || spec.UID != "olga-uid" || !equalStrings(spec.Groups, []string{"approvers", "system:authenticated"}) ||
+			len(spec.Extra["scopes"]) != 2 || spec.ResourceAttributes == nil || spec.ResourceAttributes.Namespace != "" || spec.ResourceAttributes.Name != "" {
+			t.Errorf("%s: the wildcard review was %+v: it must be about the attested person, with groups and extra, and cluster-wide", name, spec)
+		}
+	}
+
+	// The bearer-token endpoint never asks it: there the API server authenticated the person, so a
+	// cluster administrator can decide with their own credential.
+	reviews := &recordingSubjectAccessReviewer{admin: true, response: &authorizationv1.SubjectAccessReview{Status: authorizationv1.SubjectAccessReviewStatus{Allowed: true}}}
+	decisions := &recordingRuntimeApprovalDecisionStore{result: api.RuntimeApproval{Status: api.RuntimeApprovalStatus{DecisionState: api.RuntimeApprovalDecisionApproved}}}
+	handler := NewRuntimeApprovalDecisionHandler(&recordingTokenReviewer{response: authenticatedTokenReview()}, reviews, decisions)
+	response := serveRuntimeApprovalDecision(t, handler, "token", map[string]any{
+		"namespace": "team-a", "name": runtimeapproval.CanonicalName("team-a", "inv-1"), "invocationID": "inv-1", "decision": "approve", "expectedResourceVersion": 7,
+	})
+	if response.Code != http.StatusOK || reviews.wideCalls != 0 || decisions.calls != 1 {
+		t.Fatalf("the bearer-token endpoint: status %d, wildcard reviews %d, decisions %d: a cluster administrator must be able to decide there", response.Code, reviews.wideCalls, decisions.calls)
+	}
+}
+
+// The attested identity is checked for what renders as nothing as well as for what is not printable:
+// an invisible character in a name or a group would let it look like another while comparing
+// differently.
+func TestDelegatedEndpointsRefuseInvisibleCharactersInTheAttestedIdentity(t *testing.T) {
+	for name, mutate := range map[string]func(map[string]any){
+		"a combining grapheme joiner in the username": func(i map[string]any) { i["username"] = "al\u034Fice" },
+		"a variation selector in the username":        func(i map[string]any) { i["username"] = "alice\uFE0F" },
+		"the Hangul filler in the username":           func(i map[string]any) { i["username"] = "alice\u3164" },
+		"the braille blank in the username":           func(i map[string]any) { i["username"] = "alice\u2800" },
+		"an invisible character in a group":           func(i map[string]any) { i["groups"] = []string{"approvers\u034F"} },
+		"an invisible character in the UID":           func(i map[string]any) { i["uid"] = "u\u2800" },
+	} {
+		f := newDelegatedFixture()
+		identity := attestedPerson("alice")
+		mutate(identity)
+		response := serveDelegated(t, f.decision, DelegatedRuntimeApprovalDecisionPath, "", actionServerBearer, delegatedDecisionBody(identity, "inv-1", 7))
+		if response.Code != http.StatusBadRequest || f.tokens.calls != 0 || f.access.calls != 0 || f.decisions.calls != 0 {
+			t.Errorf("%s: status %d, TokenReview %d, reviews %d, decisions %d: want 400 and nothing reached", name, response.Code, f.tokens.calls, f.access.calls, f.decisions.calls)
+		}
+	}
+}
+
 // The server's own account can never be the decider, whatever it attests, and neither can the
 // platform accounts the direct endpoint already refuses. Two layers refuse them: a `system:`
 // username is not an acceptable person at all (400), and the forbidden-subject list (403) holds
