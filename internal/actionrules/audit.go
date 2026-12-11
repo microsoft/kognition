@@ -5,6 +5,7 @@ package actionrules
 
 import (
 	"context"
+	"errors"
 
 	api "github.com/kognition-ai/kognition/api/v1alpha1"
 )
@@ -65,6 +66,20 @@ type AuditRecord struct {
 
 // AuditSink writes an AuditRecord durably. A decision or reconciliation is not made unless its
 // record was written (the write-ahead rule of the platform's audit log), so an error stops it.
+// A sink that deliberately writes nothing (it deduplicates an identical refusal) returns
+// ErrRecordSkipped: that is not a failure and the call goes on, but nothing was recorded, which the
+// attempt limit needs to know. A sink that failed and knows for certain that nothing was persisted
+// wraps its error with ErrRecordNotWritten. Any other error leaves it unknown whether the record
+// landed (a cancelled context, a timeout or a reset connection can all fail a write the server has
+// already committed), and the attempt limit then keeps the call's place: giving it back would let a
+// record that exists go uncounted.
 type AuditSink interface {
 	RecordApprovalAction(ctx context.Context, record AuditRecord) error
 }
+
+// ErrRecordSkipped is what a sink returns when it wrote nothing on purpose.
+var ErrRecordSkipped = errors.New("audit record skipped")
+
+// ErrRecordNotWritten marks a sink's error as one where nothing was persisted for certain: the
+// record was refused before any write was attempted, or the store definitely rejected it.
+var ErrRecordNotWritten = errors.New("audit record not written")

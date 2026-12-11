@@ -384,7 +384,7 @@ started for anything else (an Agent's replicas, a job that predates the record) 
 is looked up only after the caller is authorized, and a lookup that cannot be answered refuses
 the decision with `503`, because the answer is evidence. An `AutonomyClass` can also set
 `spec.approvalPolicy.requireIndependentApprover`: where it does, the owner of the invocation
-cannot **approve** the approval, whichever endpoint the request arrives through (`403`, with the
+cannot **approve** the approval, on either of the webhook's channels, the bearer-token endpoint or the delegated one (`403`, with the
 reason, and nothing written), and neither can anyone where the owner cannot be named; rejecting
 stays allowed. The class is read when the decision is made,
 from the incarnation the approval pinned and only when the approver is the owner or the owner is
@@ -408,17 +408,49 @@ references only, bounded before it is recorded (an invocation id, namespace, nam
 platform could not have issued is refused, and so is an entry the evidence class would not project),
 and outlives the approval, which is compacted after its retention. Nothing is
 recorded for a caller who is not authorized, because these endpoints are not API-server requests
-and a stream of refused calls would fill the log; the webhook's own log has them. Nor is anything
+and a stream of refused calls would fill the log; the webhook's own log has one line for every call
+instead, whoever made it (see below). Nor is anything
 recorded for an approval that does not exist (a `404`), one that is already decided (answered from
 its record), or an execution that is not `Uncertain` (a conflict, answered before the store), or a
 call that names a version the approval has moved past (the same conflict). The initiator of a
 workflow run is refused before the call is recorded as an attempt, and the refusals that remain
 repeatable at the current version (that one, and an owner under an independent-approver policy) are
 recorded once per approval, version, person, channel and reason per ten minutes, by a bounded
-in-memory limiter per webhook replica; an attempt is never skipped. This
-covers the webhook's endpoints, the bearer-token and the delegated ones; the standalone API server
+in-memory limiter per webhook replica; an attempt is never skipped by that limiter. The refusal
+key names the person by username and never by UID, which the action server forwards and could
+vary. What a person may have recorded is bounded as well (OD-7w): at most 5 recorded calls per
+person per approval, per kind of call (a decision or a reconciliation), and 30 per approval from
+anyone, in any ten minutes, counted across the endpoints and whichever channel the call arrives
+by, and never by anything the caller picks (the UID, the version, the channel). Over the bound
+the answer is `429` with a `Retry-After`, and nothing is recorded or written; a call that is not
+recorded (a conflict, an approval already decided, a refusal before authorization) spends none,
+and one that was counted but then certainly wrote nothing (the sink deduplicated an identical
+refusal, the entry was refused before any write, or the store answered outright that it did not
+take the request: unauthorized, forbidden, invalid, `429`, `503` or a refused connection) gives
+its place back, so an outage does not lock approvers out when it ends. A write that failed with a
+cancelled context, a timeout, a reset connection or a `500` may have been committed anyway, so it
+keeps its place. `Retry-After` is what is left of the window that blocked the call, not the whole
+window.
+The per-person bound stops an authorized person from repeating a call that keeps failing after
+the prechecks (a store that is down, a clock that is not ready) and adding a record each time;
+the per-approval bound is what stops a server that can name any person it likes from getting a
+new per-person budget for each name. Like the refusal limiter it is per replica and in memory, and
+its own memory is bounded: the counters for people and for approvals are kept apart, so a flood
+of people can evict other people's counters (which only gives them attempts the approval's budget
+still limits) but never an approval's; resetting that takes more distinct approvals than its
+capacity, each of which has to exist.
+
+Every call to the four approval endpoints, whoever made it and however it ended, leaves one line
+in the webhook's own log: the endpoint, the channel, the status, the kind of refusal and why when
+it was refused before the shared rules ran, the approval's namespace and name (only after the shared rules
+accepted them), the caller's address, a request id, and, for a failure, its cause, which the
+response never carries. It is a warning for a `401`, `403` or `429` and an error for a `5xx`. It
+never carries the person, the token, the groups or anything the body said; the person is in the
+audit entry for the calls that matter. A flood of calls to these endpoints is sampled by the
+controller's production logger (the first 100 lines of a level and message per second, then every
+100th), so the log is not what a flood fills. This covers the webhook's endpoints, the bearer-token and the delegated ones; the standalone API server
 writes no such entry. The delegated
-endpoints are registered only when the webhook has an audit log. Do not enable them on a real
+endpoints are registered only when the webhook has an audit log and can read the cluster. Do not enable them on a real
 deployment until the chart installs the server and slice 6 has had its security review. Whoever controls the action server can attest any person who is not refused above and
 could decide (ADR-0035 records this residual); the webhook's own review bounds it to people who
 could already decide. The control namespace is part of the trust boundary: the webhook's port

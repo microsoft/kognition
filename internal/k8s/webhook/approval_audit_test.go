@@ -40,8 +40,15 @@ func knownOwner(approval *k8s.RuntimeApproval) *fakeCluster {
 // (or refuses) everyone and, optionally, an invocation owned by alice whose class requires an
 // independent approver.
 func approvalAuditSetup(allowed bool, cluster *fakeCluster, auditErr error) approvalAuditFixture {
+	audit := &auditStore{err: auditErr}
+	return approvalAuditSetupOver(allowed, cluster, audit, audit)
+}
+
+// approvalAuditSetupOver is approvalAuditSetup over a backing store the test supplies, so it can
+// count what is appended to it. audit is the fake the backing store wraps, which the fixture exposes.
+func approvalAuditSetupOver(allowed bool, cluster *fakeCluster, audit *auditStore, backing observability.AuditStore) approvalAuditFixture {
 	f := approvalAuditFixture{
-		audit:           &auditStore{err: auditErr},
+		audit:           audit,
 		decisions:       &recordingRuntimeApprovalDecisionStore{result: api.RuntimeApproval{Status: api.RuntimeApprovalStatus{DecisionState: api.RuntimeApprovalDecisionApproved}}},
 		reconciliations: &recordingRuntimeApprovalReconciliationStore{},
 		bearer:          &recordingRegistrar{}, delegated: &recordingRegistrar{},
@@ -52,7 +59,7 @@ func approvalAuditSetup(allowed bool, cluster *fakeCluster, auditErr error) appr
 			*recordingRuntimeApprovalReconciliationStore
 		}{f.decisions, f.reconciliations},
 		delegatedApprovals: delegatedTestConfig(),
-		auditLog:           observability.NewCognitiveAuditLog(f.audit),
+		auditLog:           observability.NewCognitiveAuditLog(backing),
 	}
 	if cluster == nil {
 		approval := approvalFor("chat-1", "inst-uid")
@@ -319,8 +326,11 @@ func TestApprovalAuditSinkRecordsARepeatedRefusalOncePerWindow(t *testing.T) {
 		Caller: actionrules.Caller{Username: "alice"}, Channel: runtimeapproval.ChannelBearerToken, Namespace: "team-a", Name: runtimeapproval.CanonicalName("team-a", "inv-1"),
 		InvocationID: "inv-1", ExpectedResourceVersion: 7}
 	for i := 0; i < 5; i++ {
-		if err := sink.RecordApprovalAction(context.Background(), base); err != nil {
-			t.Fatal(err)
+		err := sink.RecordApprovalAction(context.Background(), base)
+		// The first is written; each identical one after it is skipped, and the sink says so, because
+		// nothing was recorded and the attempt limit must not count it.
+		if (i == 0 && err != nil) || (i > 0 && !errors.Is(err, actionrules.ErrRecordSkipped)) {
+			t.Fatalf("identical refusal %d: error %v", i+1, err)
 		}
 	}
 	if store.appends != 1 {
@@ -329,7 +339,6 @@ func TestApprovalAuditSinkRecordsARepeatedRefusalOncePerWindow(t *testing.T) {
 	for name, change := range map[string]func(*actionrules.AuditRecord){
 		"another channel": func(r *actionrules.AuditRecord) { r.Channel = runtimeapproval.ChannelActionAPI },
 		"another person":  func(r *actionrules.AuditRecord) { r.Caller.Username = "bob" },
-		"another UID":     func(r *actionrules.AuditRecord) { r.Caller.UID = "u-2" },
 		"another version": func(r *actionrules.AuditRecord) { r.ExpectedResourceVersion = 8 },
 		"another reason":  func(r *actionrules.AuditRecord) { r.ReasonCode = actionrules.AuditReasonInitiatorCannotDecide },
 		"another action":  func(r *actionrules.AuditRecord) { r.Action = actionrules.AuditActionReject },
@@ -343,6 +352,15 @@ func TestApprovalAuditSinkRecordsARepeatedRefusalOncePerWindow(t *testing.T) {
 		if err := sink.RecordApprovalAction(context.Background(), other); err != nil || store.appends != before+1 {
 			t.Errorf("%s: error %v, appends %d -> %d, want a new entry", name, err, before, store.appends)
 		}
+	}
+	// The UID is the one thing the key leaves out of the person: it is forwarded, so a compromised
+	// action server could vary it to make every refusal look new. The same person with another UID is
+	// the same refusal.
+	before := store.appends
+	otherUID := base
+	otherUID.Caller.UID = "u-2"
+	if err := sink.RecordApprovalAction(context.Background(), otherUID); !errors.Is(err, actionrules.ErrRecordSkipped) || store.appends != before {
+		t.Errorf("another UID: error %v, appends %d -> %d, want the refusal to count as already recorded", err, before, store.appends)
 	}
 
 	attempts := &countingAuditStore{}
@@ -389,8 +407,14 @@ func TestApprovalAuditSinkWritesNothingTheEvidenceClassWouldRefuse(t *testing.T)
 		before := store.appends
 		bad := record
 		mutate(&bad)
-		if err := sink.RecordApprovalAction(context.Background(), bad); err == nil || store.appends != before {
+		err := sink.RecordApprovalAction(context.Background(), bad)
+		if err == nil || store.appends != before {
 			t.Errorf("%s: error %v, appends %d -> %d, want an error and nothing appended", name, err, before, store.appends)
+		}
+		// Refused before any write was attempted, so nothing was persisted for certain: the attempt
+		// limit may give the call's place back.
+		if !errors.Is(err, actionrules.ErrRecordNotWritten) {
+			t.Errorf("%s: the refusal is not marked as certain not to have been written: %v", name, err)
 		}
 	}
 }

@@ -565,7 +565,7 @@ func TestDecideApprovalMapsStoreErrors(t *testing.T) {
 }
 
 func TestErrorKindsHaveStableHTTPStatuses(t *testing.T) {
-	want := map[Kind]int{KindInvalid: 400, KindUnauthenticated: 401, KindForbidden: 403, KindNotFound: 404, KindConflict: 409, KindInternal: 500, KindUnavailable: 503}
+	want := map[Kind]int{KindInvalid: 400, KindUnauthenticated: 401, KindForbidden: 403, KindNotFound: 404, KindConflict: 409, KindRateLimited: 429, KindInternal: 500, KindUnavailable: 503}
 	for kind, status := range want {
 		if got := (&Error{Kind: kind}).HTTPStatus(); got != status {
 			t.Errorf("%s = %d, want %d", kind, got, status)

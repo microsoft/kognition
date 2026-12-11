@@ -17,6 +17,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	api "github.com/kognition-ai/kognition/api/v1alpha1"
 	"github.com/kognition-ai/kognition/internal/runtimeapproval"
@@ -64,17 +65,26 @@ const (
 	KindForbidden       Kind = "forbidden"
 	KindNotFound        Kind = "not-found"
 	KindConflict        Kind = "conflict"
+	KindRateLimited     Kind = "rate-limited"
 	KindUnavailable     Kind = "unavailable"
 	KindInternal        Kind = "internal"
 )
 
-// Error is a refusal. Message is safe to show the caller: it never carries a cause.
+// Error is a refusal. Message is safe to show the caller: it never carries a cause. Cause is what
+// went wrong underneath, kept for the endpoint's log and never put in a response: without it an
+// operator sees only "decision failed" and cannot tell an API server that is down from a bug.
 type Error struct {
 	Kind    Kind
 	Message string
+	Cause   error
+	// RetryAfter is how long a KindRateLimited refusal says to wait, as the limiter reported it.
+	RetryAfter time.Duration
 }
 
 func (e *Error) Error() string { return string(e.Kind) + ": " + e.Message }
+
+// Unwrap lets errors.Is and errors.As reach the cause. It does not change what Error reports.
+func (e *Error) Unwrap() error { return e.Cause }
 
 // HTTPStatus is the status an HTTP entry point returns for the refusal.
 func (e *Error) HTTPStatus() int {
@@ -89,6 +99,8 @@ func (e *Error) HTTPStatus() int {
 		return http.StatusNotFound
 	case KindConflict:
 		return http.StatusConflict
+	case KindRateLimited:
+		return http.StatusTooManyRequests
 	case KindUnavailable:
 		return http.StatusServiceUnavailable
 	default:
@@ -250,6 +262,66 @@ type ApprovalFactsLookup interface {
 	ApprovalFacts(ctx context.Context, namespace, invocationID string) (ApprovalFacts, error)
 }
 
+// AttemptLimiter bounds how many calls one person may have recorded against one approval. A call is
+// recorded in the platform's audit log before it changes anything, so without a bound an authorized
+// person can multiply those records by repeating a call that keeps failing after the prechecks (a
+// store that is down, a clock that is not ready, a cache that lags): each retry writes one more
+// entry. The limit is on the person and the approval, and deliberately not on anything the caller
+// chooses (the UID, the version, the channel), so varying those buys nothing.
+//
+// What is bounded is what is recorded, so only a call that wrote a record keeps its place.
+// Allow takes a place for one more call, if there is one: both keys are always given, approval names
+// the approval ("namespace/name") and person names the person's calls of one kind on it, and a
+// limiter may bound either or both. Over the limit it reports how long until a place frees up, and
+// the call is refused with KindRateLimited, with nothing recorded or written. Refund gives a place
+// back, for a call that then certainly wrote nothing (the sink skipped it, or knows it was not
+// persisted: ErrRecordSkipped, ErrRecordNotWritten), so a store that is down does not lock the
+// person out for the window once it recovers. A write whose outcome is unknown keeps its place.
+type AttemptLimiter interface {
+	Allow(approval, person string) (allowed bool, retryAfter time.Duration)
+	Refund(approval, person string)
+}
+
+// rateLimited is the refusal for a call over the limit. It names neither the person nor the approval.
+func rateLimited(retryAfter time.Duration) *Error {
+	return &Error{Kind: KindRateLimited, Message: "too many attempts on this approval; try again later", RetryAfter: retryAfter}
+}
+
+// limitedRecord is where a call is bounded: just before it would be recorded. A call that is not
+// recorded (a conflict, an approval already decided, a refusal before authorization) writes nothing,
+// so it spends no budget and the person can try again; and one that was counted but then certainly
+// wrote nothing gives its place back. With no sink nothing is recorded and there is nothing to bound.
+func limitedRecord(ctx context.Context, sink AuditSink, limiter AttemptLimiter, record AuditRecord) *Error {
+	if sink == nil {
+		return nil
+	}
+	var approval, person string
+	if limiter != nil {
+		kind := "decide"
+		if record.Action == AuditActionReconcile {
+			kind = "reconcile"
+		}
+		approval = record.Namespace + "/" + record.Name
+		person = approval + "\x00" + kind + "\x00" + record.Caller.Username
+		if allowed, retryAfter := limiter.Allow(approval, person); !allowed {
+			return rateLimited(retryAfter)
+		}
+	}
+	err := sink.RecordApprovalAction(ctx, record)
+	if err == nil {
+		return nil
+	}
+	skipped := errors.Is(err, ErrRecordSkipped)
+	// Only a call that certainly wrote nothing gives its place back.
+	if limiter != nil && (skipped || errors.Is(err, ErrRecordNotWritten)) {
+		limiter.Refund(approval, person)
+	}
+	if skipped {
+		return nil
+	}
+	return &Error{Kind: KindUnavailable, Message: "audit unavailable", Cause: err}
+}
+
 // ApprovalDecider decides a RuntimeApproval for a Caller. It is the one decision function
 // that every channel calls; the webhook stays the only writer because only it constructs one
 // with a store.
@@ -259,6 +331,7 @@ type ApprovalDecider struct {
 	forbidden map[string]struct{}
 	facts     ApprovalFactsLookup
 	audit     AuditSink
+	attempts  AttemptLimiter
 }
 
 // NewApprovalDecider builds the decider. forbiddenSubjects can never decide an approval
@@ -289,20 +362,18 @@ func (d *ApprovalDecider) WithAudit(audit AuditSink) *ApprovalDecider {
 	return d
 }
 
-// record writes an audit record when a sink is configured. A record that cannot be written stops the
-// request: the answer is "unavailable" and nothing has been changed.
-func (d *ApprovalDecider) record(ctx context.Context, record AuditRecord) *Error {
-	return recordAudit(ctx, d.audit, record)
+// WithAttemptLimit bounds how many calls one person may have recorded against one approval, per
+// window (see AttemptLimiter). It has an effect only with an audit sink: without one nothing is
+// recorded.
+func (d *ApprovalDecider) WithAttemptLimit(limiter AttemptLimiter) *ApprovalDecider {
+	d.attempts = limiter
+	return d
 }
 
-func recordAudit(ctx context.Context, sink AuditSink, record AuditRecord) *Error {
-	if sink == nil {
-		return nil
-	}
-	if err := sink.RecordApprovalAction(ctx, record); err != nil {
-		return &Error{Kind: KindUnavailable, Message: "audit unavailable"}
-	}
-	return nil
+// record writes an audit record when a sink is configured, after the attempt limit. A record that
+// cannot be written stops the request: the answer is "unavailable" and nothing has been changed.
+func (d *ApprovalDecider) record(ctx context.Context, record AuditRecord) *Error {
+	return limitedRecord(ctx, d.audit, d.attempts, record)
 }
 
 // Decide validates the request, refuses a forbidden subject, asks the cluster whether the
@@ -330,7 +401,7 @@ func (d *ApprovalDecider) Decide(ctx context.Context, caller Caller, request App
 		Namespace: request.Namespace, Group: apiGroup, Resource: "runtimeapprovals", Subresource: "decision", Verb: request.Decision, Name: request.Name,
 	})
 	if err != nil {
-		return api.RuntimeApproval{}, &Error{Kind: KindUnavailable, Message: "authorization unavailable"}
+		return api.RuntimeApproval{}, &Error{Kind: KindUnavailable, Message: "authorization unavailable", Cause: err}
 	}
 	if !allowed {
 		return api.RuntimeApproval{}, &Error{Kind: KindForbidden, Message: "forbidden"}
@@ -347,7 +418,7 @@ func (d *ApprovalDecider) Decide(ctx context.Context, caller Caller, request App
 		case errors.Is(err, store.ErrNotFound):
 			return api.RuntimeApproval{}, &Error{Kind: KindNotFound, Message: "RuntimeApproval not found"}
 		case err != nil:
-			return api.RuntimeApproval{}, &Error{Kind: KindUnavailable, Message: "approval policy lookup unavailable"}
+			return api.RuntimeApproval{}, &Error{Kind: KindUnavailable, Message: "approval policy lookup unavailable", Cause: err}
 		}
 		changeable = facts.Current.DecisionState == "" || facts.Current.DecisionState == api.RuntimeApprovalDecisionPending
 		// A pending approval, or one still waiting for its initial status, is decided at its current
@@ -377,7 +448,7 @@ func (d *ApprovalDecider) Decide(ctx context.Context, caller Caller, request App
 		if (selfApproved || ownerUnknown) && !repeat && decision == api.RuntimeApprovalDecisionApproved && facts.RequireIndependentApprover != nil {
 			required, err := facts.RequireIndependentApprover(ctx)
 			if err != nil {
-				return api.RuntimeApproval{}, &Error{Kind: KindUnavailable, Message: "approval policy lookup unavailable"}
+				return api.RuntimeApproval{}, &Error{Kind: KindUnavailable, Message: "approval policy lookup unavailable", Cause: err}
 			}
 			if required {
 				reason, message := AuditReasonIndependentApproverRequired, "this approval's policy requires an approver other than the invocation's owner"
@@ -421,7 +492,7 @@ func (d *ApprovalDecider) Decide(ctx context.Context, caller Caller, request App
 	case errors.Is(err, store.ErrConflict):
 		return api.RuntimeApproval{}, &Error{Kind: KindConflict, Message: "RuntimeApproval conflict"}
 	default:
-		return api.RuntimeApproval{}, &Error{Kind: KindInternal, Message: "decision failed"}
+		return api.RuntimeApproval{}, &Error{Kind: KindInternal, Message: "decision failed", Cause: err}
 	}
 }
 

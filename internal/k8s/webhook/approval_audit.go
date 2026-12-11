@@ -43,20 +43,24 @@ func newApprovalAuditSink(log *observability.CognitiveAuditLog, actor string, li
 }
 
 // refusalKey names a refusal for the limiter: the same person, through the same channel, refused for
-// the same reason on the same action at the same version of the same approval.
+// the same reason on the same action at the same version of the same approval. The UID is left out
+// on purpose: it is forwarded by the action server, so a compromised server could vary it to make
+// every refusal look new. The username is what the platform compares, and what the attempt limit
+// (attempt_limiter.go) bounds.
 func refusalKey(record actionrules.AuditRecord) string {
 	return strings.Join([]string{record.Channel, record.Action, record.ReasonCode, record.Namespace, record.Name,
-		strconv.FormatInt(record.ExpectedResourceVersion, 10), record.Caller.Username, record.Caller.UID}, "\x00")
+		strconv.FormatInt(record.ExpectedResourceVersion, 10), record.Caller.Username}, "\x00")
 }
 
 func (s approvalAuditSink) RecordApprovalAction(ctx context.Context, record actionrules.AuditRecord) error {
 	var key string
 	// A refusal changes nothing, so an identical one inside the window is not written again. The
-	// request is still refused: only the record is skipped. An attempt is never skipped.
+	// request is still refused: only the record is skipped, and the sink says so (ErrRecordSkipped),
+	// because nothing was recorded and the attempt limit must not count it. An attempt is never skipped.
 	if record.Outcome == actionrules.AuditOutcomeRefused && s.limiter != nil {
 		key = refusalKey(record)
 		if !s.limiter.allow(key) {
-			return nil
+			return actionrules.ErrRecordSkipped
 		}
 	}
 	err := s.record(ctx, record)
@@ -99,7 +103,7 @@ func (s approvalAuditSink) record(ctx context.Context, record actionrules.AuditR
 	}
 	encoded, err := json.Marshal(details)
 	if err != nil {
-		return fmt.Errorf("marshal approval audit details: %w", err)
+		return fmt.Errorf("%w: marshal approval audit details: %w", actionrules.ErrRecordNotWritten, err)
 	}
 	entry := observability.AuditEntry{
 		Workspace:     record.Namespace,
@@ -113,11 +117,21 @@ func (s approvalAuditSink) record(ctx context.Context, record actionrules.AuditR
 	// The shared rules bound what a request and a caller may name, so this holds; it is the backstop.
 	// An entry the evidence class would refuse is not appended: the projector would leave it in the
 	// ledger, unseen by auditors, and the person's change would proceed on a record nobody can read.
+	// An entry refused here is refused before any write is attempted, so nothing was persisted for
+	// certain (ErrRecordNotWritten). What the store itself says is classified: only an answer that
+	// proves nothing was written is marked so, because a write that failed with a cancelled context, a
+	// timeout or a reset may have been committed all the same.
 	if len(entry.AgentIdentity) > maxAuditIdentity {
-		return fmt.Errorf("approval audit identity is %d bytes; the limit is %d", len(entry.AgentIdentity), maxAuditIdentity)
+		return fmt.Errorf("%w: approval audit identity is %d bytes; the limit is %d", actionrules.ErrRecordNotWritten, len(entry.AgentIdentity), maxAuditIdentity)
 	}
 	if err := observability.CheckAuditEntryContent(entry); err != nil {
+		return fmt.Errorf("%w: %w", actionrules.ErrRecordNotWritten, err)
+	}
+	if err := s.log.RecordBeforeExec(ctx, entry); err != nil {
+		if definitelyNotPersisted(err) {
+			return fmt.Errorf("%w: %w", actionrules.ErrRecordNotWritten, err)
+		}
 		return err
 	}
-	return s.log.RecordBeforeExec(ctx, entry)
+	return nil
 }
