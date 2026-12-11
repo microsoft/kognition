@@ -197,24 +197,33 @@ func printableText(value string) bool {
 }
 
 // Owner is who the aggregated action API recorded as the owner of an invocation. An empty
-// Username means none is recorded: the invocation was created some other way.
+// Username means none is recorded.
 type Owner struct {
 	Username string
-	UID      string
+	// UID is the person's UID when one was forwarded. It does not take part in IsCaller.
+	UID string
 }
 
-// IsCaller reports whether the caller is the owner. The username must be identical, and when a UID
-// was recorded it must be too, so a deleted and recreated account that reuses a name is not the
-// owner (the same rule as for reading a result, ADR-0035 decision 4).
+// IsCaller reports whether the caller is the owner. The usernames must be identical. A UID that
+// differs, or is missing, does not make the caller someone else: the rule exists to keep a person
+// from approving their own invocation, so a doubt about the account (one deleted and recreated under
+// the same name, or an identity provider that does not forward a UID) must refuse, not allow.
 func (o Owner) IsCaller(caller Caller) bool {
-	return o.Username != "" && o.Username == caller.Username && (o.UID == "" || o.UID == caller.UID)
+	return o.Username != "" && o.Username == caller.Username
 }
 
 // ApprovalFacts is what a decision needs to know about the invocation an approval was raised for.
 // The zero value is "nothing known": no owner, and no policy asking for an independent approver.
 type ApprovalFacts struct {
-	// Owner is who the aggregated action API recorded as the owner of the invocation.
+	// Owner is who the aggregated action API, or admission for an instance a person created, recorded
+	// as the owner of the invocation.
 	Owner Owner
+	// OwnerUnknown is true when the approval was raised for an agent invocation that no person is
+	// recorded as the owner of, and the platform did not create it either: it was created before the
+	// platform recorded its creator, or it is gone, or it is not the incarnation the approval pinned.
+	// An approval whose policy requires an independent approver cannot be satisfied then, so it is
+	// refused. An invocation the platform itself started has no person to separate and is not this.
+	OwnerUnknown bool
 	// Initiator is who initiated the workflow run an approval was raised for, if it was: that person
 	// cannot decide it, and the store refuses them. Empty for an approval an agent raised.
 	Initiator Initiator
@@ -339,6 +348,7 @@ func (d *ApprovalDecider) Decide(ctx context.Context, caller Caller, request App
 		return api.RuntimeApproval{}, &Error{Kind: KindForbidden, Message: "forbidden"}
 	}
 	selfApproved := false
+	ownerUnknown := false
 	// changeable is whether this call can still change the approval. Only such a call is recorded: an
 	// approval that is already decided cannot be decided again (a terminal state never reverts, so
 	// this read cannot go stale), and recording the rest would let anyone who may decide fill the log.
@@ -371,24 +381,29 @@ func (d *ApprovalDecider) Decide(ctx context.Context, caller Caller, request App
 			return api.RuntimeApproval{}, &Error{Kind: KindForbidden, Message: "forbidden"}
 		}
 		selfApproved = facts.Owner.IsCaller(caller)
+		ownerUnknown = facts.OwnerUnknown
 		// A repeat of a decision the store already holds for this person is answered from the record
 		// below, so the policy, which may have changed since, is judged only for a decision that
 		// would be new.
 		repeat := DecisionOutcome(api.RuntimeApproval{Status: facts.Current}, false, decision, TokenReviewIssuer, caller.Username) == nil
-		if selfApproved && !repeat && decision == api.RuntimeApprovalDecisionApproved && facts.RequireIndependentApprover != nil {
+		if (selfApproved || ownerUnknown) && !repeat && decision == api.RuntimeApprovalDecisionApproved && facts.RequireIndependentApprover != nil {
 			required, err := facts.RequireIndependentApprover(ctx)
 			if err != nil {
 				return api.RuntimeApproval{}, &Error{Kind: KindUnavailable, Message: "approval policy lookup unavailable"}
 			}
 			if required {
+				reason, message := AuditReasonIndependentApproverRequired, "this approval's policy requires an approver other than the invocation's owner"
+				if ownerUnknown {
+					reason, message = AuditReasonOwnerUnknown, message+", and who owns the invocation cannot be determined"
+				}
 				if changeable {
-					if refusal := d.record(ctx, AuditRecord{Action: AuditActionApprove, Outcome: AuditOutcomeRefused, ReasonCode: AuditReasonIndependentApproverRequired,
+					if refusal := d.record(ctx, AuditRecord{Action: AuditActionApprove, Outcome: AuditOutcomeRefused, ReasonCode: reason,
 						Caller: caller, Channel: request.Channel, Namespace: request.Namespace, Name: request.Name, InvocationID: request.InvocationID,
-						ExpectedResourceVersion: request.ExpectedResourceVersion, SelfApproved: true}); refusal != nil {
+						ExpectedResourceVersion: request.ExpectedResourceVersion, SelfApproved: selfApproved, OwnerUnknown: ownerUnknown}); refusal != nil {
 						return api.RuntimeApproval{}, refusal
 					}
 				}
-				return api.RuntimeApproval{}, &Error{Kind: KindForbidden, Message: "this approval's policy requires an approver other than the invocation's owner"}
+				return api.RuntimeApproval{}, &Error{Kind: KindForbidden, Message: message}
 			}
 		}
 	}
@@ -397,7 +412,7 @@ func (d *ApprovalDecider) Decide(ctx context.Context, caller Caller, request App
 	if changeable {
 		if refusal := d.record(ctx, AuditRecord{Action: action, Outcome: AuditOutcomeAttempt, Caller: caller, Channel: request.Channel,
 			Namespace: request.Namespace, Name: request.Name, InvocationID: request.InvocationID,
-			ExpectedResourceVersion: request.ExpectedResourceVersion, SelfApproved: selfApproved}); refusal != nil {
+			ExpectedResourceVersion: request.ExpectedResourceVersion, SelfApproved: selfApproved, OwnerUnknown: ownerUnknown}); refusal != nil {
 			return api.RuntimeApproval{}, refusal
 		}
 	}

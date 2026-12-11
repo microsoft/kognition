@@ -137,6 +137,37 @@ func TestDecideApprovalRecordsThePolicyRefusalOfAnOwnersApproval(t *testing.T) {
 	}
 }
 
+// Where nobody can say who owns the invocation, the policy cannot be satisfied: an approval is refused
+// when the class requires an independent approver, the attempt is recorded with its reason and with
+// the fact that the owner was not known, and nothing is written. Every other decision is recorded
+// as an attempt that says the owner was not known.
+func TestDecideApprovalRecordsThatTheOwnerWasUnknown(t *testing.T) {
+	caller := Caller{Username: "carol", UID: "u-2"}
+	unknown := func(required bool) *fakeFacts {
+		return &fakeFacts{facts: ApprovalFacts{OwnerUnknown: true}, required: required}
+	}
+	audit, approvals := &recordingAudit{}, &recordingStore{}
+	_, refusal := NewApprovalDecider(&recordingReviewer{allowed: true}, approvals).WithFacts(unknown(true)).WithAudit(audit).Decide(context.Background(), caller, validRequest())
+	if refusal == nil || refusal.Kind != KindForbidden || approvals.called != 0 || !strings.Contains(refusal.Message, "cannot be determined") {
+		t.Fatalf("refusal %+v, store calls %d", refusal, approvals.called)
+	}
+	if len(audit.records) != 1 || audit.records[0].Outcome != AuditOutcomeRefused || audit.records[0].ReasonCode != AuditReasonOwnerUnknown || !audit.records[0].OwnerUnknown || audit.records[0].SelfApproved {
+		t.Fatalf("records %+v, want one refusal that names the reason and says the owner was unknown", audit.records)
+	}
+
+	attempted := &recordingAudit{}
+	if _, refusal := NewApprovalDecider(&recordingReviewer{allowed: true}, &recordingStore{}).WithFacts(unknown(false)).WithAudit(attempted).Decide(context.Background(), caller, validRequest()); refusal != nil ||
+		len(attempted.records) != 1 || attempted.records[0].Outcome != AuditOutcomeAttempt || !attempted.records[0].OwnerUnknown {
+		t.Fatalf("a decision that is allowed: refusal %v, records %+v", refusal, attempted.records)
+	}
+
+	known := &recordingAudit{}
+	if _, refusal := NewApprovalDecider(&recordingReviewer{allowed: true}, &recordingStore{}).WithFacts(ownedBy(Owner{Username: "alice"})).WithAudit(known).Decide(context.Background(), caller, validRequest()); refusal != nil ||
+		len(known.records) != 1 || known.records[0].OwnerUnknown {
+		t.Fatalf("a decision on an invocation with a known owner: refusal %v, records %+v", refusal, known.records)
+	}
+}
+
 // A reconciliation is recorded the same way: after the person is authorized, before anything is
 // written, naming the disposition and the evidence they gave, and not written without its record.
 func TestReconcileIsRecordedBeforeItIsWrittenAndFailsClosed(t *testing.T) {

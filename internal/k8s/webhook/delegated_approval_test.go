@@ -540,6 +540,7 @@ func TestDelegatedEndpointsAreRegisteredOnlyWhenConfigured(t *testing.T) {
 			runtimeApprovalForbidden: []string{controller},
 			delegatedApprovals:       config,
 			auditLog:                 observability.NewCognitiveAuditLog(&auditStore{}),
+			approvalFactsReader:      &fakeCluster{},
 		}
 		registrar := &recordingRegistrar{}
 		registerRuntimeApprovalEndpoints(registrar,

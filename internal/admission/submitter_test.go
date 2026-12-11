@@ -71,7 +71,7 @@ func admitSubmitter(t *testing.T, controller string, req Request) (final []byte,
 	return final, mutated, ""
 }
 
-func TestSubmitterHooksHandleOnlyRunsAndSolutions(t *testing.T) {
+func TestSubmitterHooksHandleOnlyRunsSolutionsJobsAndInstances(t *testing.T) {
 	stamper, guard := NewSubmitterStamper(submitterController), NewSubmitterGuard(submitterController)
 	for _, test := range []struct {
 		kind string
@@ -80,7 +80,9 @@ func TestSubmitterHooksHandleOnlyRunsAndSolutions(t *testing.T) {
 	}{
 		{"WorkflowRun", OperationCreate, true}, {"WorkflowRun", OperationUpdate, true}, {"WorkflowRun", OperationDelete, false},
 		{"Solution", OperationCreate, true}, {"Solution", OperationUpdate, true}, {"Solution", OperationDelete, false},
-		{"Workflow", OperationCreate, false}, {"AgentJob", OperationCreate, false},
+		{"AgentInstance", OperationCreate, true}, {"AgentInstance", OperationUpdate, true}, {"AgentInstance", OperationDelete, false},
+		{"AgentJob", OperationCreate, true}, {"AgentJob", OperationUpdate, true}, {"AgentJob", OperationDelete, false},
+		{"Workflow", OperationCreate, false},
 	} {
 		if got := stamper.Handles(test.kind, test.op); got != test.want {
 			t.Errorf("stamper.Handles(%s, %s) = %v, want %v", test.kind, test.op, got, test.want)

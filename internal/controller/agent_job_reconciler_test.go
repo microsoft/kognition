@@ -15,6 +15,7 @@ import (
 
 	"github.com/kognition-ai/kognition/api/v1alpha1"
 	"github.com/kognition-ai/kognition/internal/actionrules"
+	"github.com/kognition-ai/kognition/internal/admission"
 	"github.com/kognition-ai/kognition/internal/observability"
 	"github.com/kognition-ai/kognition/internal/store"
 )
@@ -424,6 +425,26 @@ func TestAgentJobReconciler_DoesNotCopyTheActionServersAnnotationsToTheInstance(
 	}
 	if instances[0].ObjectMeta.Annotations[observability.AnnotationWorkflowName] != "wf-a" {
 		t.Errorf("the other annotations are still copied: %v", instances[0].ObjectMeta.Annotations)
+	}
+}
+
+// The person who created a job owns the invocation it starts, so the instance carries the creator
+// admission recorded on the job. Without it the controller would be recorded as the instance's
+// creator, and the person could approve their own action under an independent-approver policy.
+func TestAgentJobReconciler_CarriesTheJobsCreatorToTheInstance(t *testing.T) {
+	s := newMemStore()
+	r := NewAgentJobReconciler(s, zaptest.NewLogger(t))
+	job := makeAgentJob("default", "job-creator")
+	job.ObjectMeta.Annotations = map[string]string{admission.SubmittedByAnnotation: "alice"}
+	storeJob(t, s, job)
+	for i := 0; i < 2; i++ {
+		if _, err := r.Reconcile(context.Background(), Request{Namespace: "default", Name: "job-creator", Kind: "AgentJob"}); err != nil {
+			t.Fatalf("reconcile %d: %v", i+1, err)
+		}
+	}
+	instances := listJobInstances(t, s, "default")
+	if len(instances) != 1 || instances[0].ObjectMeta.Annotations[admission.SubmittedByAnnotation] != "alice" {
+		t.Fatalf("the instance does not carry the job's creator: %+v", instances)
 	}
 }
 

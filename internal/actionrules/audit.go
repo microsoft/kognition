@@ -29,6 +29,9 @@ const (
 	// AuditReasonInitiatorCannotDecide is the reason the initiator of a workflow run is refused a
 	// decision on the approval it raised.
 	AuditReasonInitiatorCannotDecide = "initiator-cannot-decide"
+	// AuditReasonOwnerUnknown is the reason an approval is refused when the approval's autonomy class
+	// requires an independent approver and nobody can say who owns the invocation.
+	AuditReasonOwnerUnknown = "owner-unknown"
 )
 
 // decisionAuditAction is the audit action for a stored decision value.
@@ -53,6 +56,8 @@ type AuditRecord struct {
 	ExpectedResourceVersion int64
 	// SelfApproved is whether the person owns the invocation, for a decision.
 	SelfApproved bool
+	// OwnerUnknown is whether nobody could be named as the owner of the invocation, for a decision.
+	OwnerUnknown bool
 	// Disposition and EvidenceRef are what a reconciliation concluded and the reference it gave.
 	Disposition string
 	EvidenceRef string

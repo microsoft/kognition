@@ -206,8 +206,18 @@ checks that it can.
   run. Where the submitter is unknown the approval is refused rather than
   guessed. That includes runs created before you upgraded, runs started by a
   `Solution` created before then, and a `Workflow` executed directly.
-- Approvals raised by an agent runtime record no person. For these, bind the
-  consumer and approver roles to different subjects.
+- Approvals raised by an agent runtime record no person in the approval itself.
+  An `AutonomyClass` can set `spec.approvalPolicy.requireIndependentApprover`
+  (default false): the person who owns the invocation, which is the person who
+  created its `AgentInstance` (recorded in `kognition.dev/submitted-by`, or by
+  the action API), then cannot approve the approval, though they can still
+  reject it. Where nobody can be named as the owner, for example an instance
+  created before you upgraded, the approval is refused too. A job's instance
+  carries the person who created the `AgentJob`. An instance the controller
+  started for anything else (an `Agent`'s replicas, a job created before you
+  upgraded) carries no person, so the
+  rule does not apply to it. Where the flag is off, bind the consumer and
+  approver roles to different subjects.
 - An `AgentJob` or a `Solution` cannot run something the requester could not run
   directly. Admission authorizes the requester, including when someone repoints
   an `AgentService` that a `Solution` targets, so a controller does not become a

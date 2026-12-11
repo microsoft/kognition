@@ -358,21 +358,32 @@ ordinary API credential (a name check cannot do this, since the cluster's API au
 an ordinary name; a URL-shaped audience is also refused at configuration). The server's own account is a forbidden
 subject on every approval endpoint, as soon as it is named. Every decision's frozen evidence
 records its `channel` (`bearer-token`, `action-api` or `standalone-api`), set by the endpoint
-that took the request, and `selfApproved`: whether the decider is the owner the action API
-recorded on the exact `AgentInstance` the approval references (the same username and, when one
-was recorded, the same UID; an instance that is gone or was recreated has no owner). The owner
+that took the request, and `selfApproved`: whether the decider is the owner of the invocation, by
+username alone (a UID that differs or is missing never makes the owner someone else). The owner is
+the one the action API recorded on the exact `AgentInstance` the approval references or, for an
+instance a person created directly, the creator admission recorded in `kognition.dev/submitted-by`
+(set from the authenticated requester, never settable or changeable by anyone; the controller
+supplies it only for an instance it starts for an `AgentJob`, copying the creator recorded on the
+job). An instance with neither (created before this was recorded, gone, recreated, or created
+by the action server without an owner) has an owner nobody can name; an instance the controller
+started for anything else (an Agent's replicas, a job that predates the record) carries no person. The owner
 is looked up only after the caller is authorized, and a lookup that cannot be answered refuses
 the decision with `503`, because the answer is evidence. An `AutonomyClass` can also set
 `spec.approvalPolicy.requireIndependentApprover`: where it does, the owner of the invocation
 cannot **approve** the approval, whichever endpoint the request arrives through (`403`, with the
-reason, and nothing written); rejecting stays allowed. The class is read when the decision is made,
-from the incarnation the approval pinned and only when the owner is approving, and a class that is
+reason, and nothing written), and neither can anyone where the owner cannot be named; rejecting
+stays allowed. The class is read when the decision is made,
+from the incarnation the approval pinned and only when the approver is the owner or the owner is
+unknown, and a class that is
 gone or was replaced refuses that approval with `503` rather than dropping the rule; it never
-blocks a rejection, someone else's approval, or a person repeating a decision already recorded for
+blocks a rejection, someone else's approval where the owner is known, or a person repeating a decision already recorded for
 them (answered from the record, whatever the policy says now). Editing the class, this flag
 included, changes its `resourceVersion`, which the signed action binding carries, so an action
 pending under the old version cannot resume and is re-issued (as for any class change). The class is
-cluster-scoped, so only a cluster administrator can set or clear the flag; it is not separation of
+cluster-scoped, so only a cluster administrator can set or clear the flag or edit the class; but the
+`TrustProfile` picks which class an Agent's approvals use, and `kognition-policy-admin` can write
+it, so a rule no namespace may opt out of belongs in a `CognitiveAdmissionPolicy`. The flag is not
+separation of
 duties by itself, because the owner can ask a colleague. Every decision and reconciliation by an
 authorized person that can still change the approval, and every refusal of an owner's approval,
 is recorded in the platform's audit log **before** the change (event types `approval_decision` and
