@@ -919,6 +919,77 @@ for a server that stores nothing.
       so `kubectl` can find, validate and explain the resources. T-0462 tests
       `kubectl create -f` of an invocation.
 
+    **Implemented (T-0462 slices 7 and 8): the three actions** (`internal/actionapi`,
+    wired in `cmd/kognition-action-server`). They run after the request has been authenticated
+    and the caller's right to `create` or `get` the resource has been confirmed by the
+    delegated authorizer, and they never reach for the caller's credential.
+    - **`agentinvocations` create.** The body is `{apiVersion, kind, spec: {agentRef: {name},
+      message, conversationID?, clientToken?}}`, decoded strictly, at most 256 KiB, with a
+      message limit (default 128 KiB), and refused with `400` if it names an object (`metadata.name`,
+      `generateName`, another namespace), is of another kind or version, or asks for a dry run
+      (a query string that does not parse is refused too, because Go drops a malformed pair
+      without a word and the request would be committed). The caller must be a person the
+      platform could record as an owner (a clean, printable username that is not anonymous),
+      or the answer is `401`. Then the shared rule `actionrules.CheckInvoke` asks the cluster,
+      uncached, whether the caller may `invoke` the named Agent, with the whole forwarded
+      identity. It creates the `AgentInstance` as the server's account, with exactly what its
+      admission rule admits: the owner, the owner's UID when one was forwarded, the caller's own
+      conversation id and client token under `actions.kognition.dev/`, a hash of the owner as a
+      label, `sessionContext` of `input` and the derived conversation id (absent when the caller
+      sent none, which keeps history off), and no revision, owner reference or other annotation. A test
+      feeds what the handler creates to the real admission rule, so the two cannot drift.
+      The derived id and the object name use `actionrules.ConversationID` and `InvocationName`,
+      length-framed SHA-256 over the namespace, Agent, owner name and UID. Answers: `201` with
+      the projection for a new invocation and `200` for an idempotent repeat.
+    - **Idempotency.** With a `clientToken` the name is derived from the owner and the token. A
+      repeat is answered with the existing object only if it carries the same owner (name and, when
+      recorded, UID), token, conversation id, Agent, input and derived id; any other object under
+      that name is `409` and is never returned. A repeat is not an invocation, so the limit does
+      not apply to it. Two owners with one token never collide.
+    - **In flight.** Before it creates, the server lists the namespace's instances that carry the
+      owner label, in pages of 200 to the end of the list, and counts those whose owner annotation is the caller
+      (the label only selects: any account that can create an instance can set it, and only the
+      server can set the annotation) and whose phase is not `Ready` or `Failed`. Running out of pages is
+      not being over the limit, so a long history of finished invocations cannot lock a person out; what
+      bounds the scan is the request's deadline, and a scan that does not finish in time is `503`, never
+      `429` (retention of finished instances, decision 9, is what keeps the list short). At the limit
+      (default 5, `KOGNITION_ACTION_MAX_IN_FLIGHT`) the answer is `429` with `Retry-After` (15 seconds);
+      a list that fails is `503`, and a create is never made without the count. It is a cost bound
+      and not a quota, as the ADR says. A namespace quota refusal from the API server is `429` as well.
+      The only label the server sets is the owner hash, because an Agent's name can be longer than a label value.
+    - **`agentinvocations` get.** Only the owner reads. Everyone else, including the same
+      username with another UID or none, gets the `404` of a name that does not exist. The answer
+      is the allow-list projection: phase, conditions (type, status and reason only), output, token
+      usage, tool calls with their detail, the caller's own ids and the name, never the derived id,
+      annotations, labels, session id, routing or a condition's message.
+    - **`runtimeapprovaldecisions` and `runtimeapprovalreconciliations` create.** The body carries
+      `spec.approvalName`, `invocationID`, `decision` or `disposition` and `evidenceRef`, and
+      `expectedResourceVersion`. The shared rules validate it (`ApprovalRequest.Validate`,
+      `ReconcileRequest.Validate`), then the server posts it with the forwarded identity to the
+      webhook's delegated endpoint (`internal/actionapi/approvals.go`) and answers `201` with where
+      the approval stands (decision state, execution state, disposition). The webhook does everything
+      else (decision 5), including the independence rule, the version and `409`/`200` semantics.
+      The client verifies the webhook with its CA only, reads the projected token from its file on
+      every call (the kubelet rotates it), does not follow a redirect, and sends nothing if it has
+      no token. A `400`, `403`, `404`, `409` and `429` (with its `Retry-After`) from the webhook
+      keep their kind (a `404` only when it is the decider's own "RuntimeApproval not found"; a webhook
+      that does not serve the delegated routes also answers `404` and is `503` here, not a wrong name); a `401` (the webhook did not accept the server's own token), a `5xx` and a
+      failure to reach it are `503` or `500` with a neutral message, the cause going only to the
+      log. The webhook's `403` cannot be told apart from a person that is refused and the server's
+      own account being refused, so both read as `403` to the caller and the log has the webhook's
+      answer. Without a configured webhook the approval actions answer `503`. A test runs the real
+      delegated endpoint behind the real client, so a field the endpoint does not know (it decodes
+      strictly) fails here and not on a cluster.
+    - **Configuration.** `KOGNITION_ACTION_WEBHOOK_URL` (https), `..._CA_FILE` and `..._TOKEN_FILE`
+      are all or nothing; `KOGNITION_ACTION_MAX_IN_FLIGHT`, `..._MAX_MESSAGE_BYTES` and
+      `..._REQUEST_TIMEOUT` are optional. The chart sets them in slice 9.
+    - **Metrics and logs.** `kognition_action_api_actions_total{resource,verb,result}`. A refusal
+      that is a failure is logged with the resource, verb, namespace, kind and cause, and never
+      the prompt, the result, the caller or the conversation id (a test asserts it).
+    - **Not yet done:** retention of completed instances (the controller change, decision 9), OpenAPI
+      v3 and `kubectl create -f` against a real server, and the chart, which keeps the server off
+      every real deployment.
+
 13. **Deployment.**
     - **Serving certificate and `caBundle` are automated, under a stable CA.** The chart
       uses the same cert-manager integration the webhooks use: a `Certificate` for the
