@@ -117,7 +117,8 @@ func TestOwnerHashIsAValidLabelValue(t *testing.T) {
 			t.Errorf("OwnerHash(%q) = %q: %v", username, hash, errs)
 		}
 	}
-	if OwnerHash("alice") == OwnerHash("bob") || OwnerHash("alice") != OwnerHash("alice") {
+	first, second := OwnerHash("alice"), OwnerHash("alice")
+	if OwnerHash("alice") == OwnerHash("bob") || first != second {
 		t.Error("the hash does not tell owners apart, or is not stable")
 	}
 }

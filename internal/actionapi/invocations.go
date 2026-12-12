@@ -19,10 +19,8 @@ import (
 )
 
 const (
-	// inFlightPage and inFlightMaxPages bound the count of a person's running invocations. A person
-	// with more instances than that in one namespace is far over any limit already.
-	inFlightPage     = 200
-	inFlightMaxPages = 10
+	// inFlightPage is how many instances one list call asks for.
+	inFlightPage = 200
 
 	// inFlightRetryAfter is what an over-limit caller is told to wait: an invocation takes seconds to
 	// minutes, so a retry sooner would be refused again.
@@ -241,7 +239,7 @@ func (h *resources) newInstance(c *actionCall, name string, owner actionrules.Ow
 	return &k8s.AgentInstance{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: name, Namespace: c.namespace, Annotations: annotations,
-			Labels: map[string]string{actionrules.OwnerLabel: actionrules.OwnerHash(owner.Username), "kognition.dev/agent": spec.AgentRef.Name},
+			Labels: map[string]string{actionrules.OwnerLabel: actionrules.OwnerHash(owner.Username)},
 		},
 		Spec: k8s.AgentInstanceSpec{AgentRef: k8s.LocalObjectReference{Name: spec.AgentRef.Name}, SessionContext: sessionContext},
 	}
@@ -274,7 +272,14 @@ func (h *resources) repeat(c *actionCall, existing *k8s.AgentInstance, spec invo
 func (h *resources) checkInFlight(c *actionCall) *actionrules.Error {
 	hash := actionrules.OwnerHash(c.caller.Username)
 	running, token := 0, ""
-	for page := 0; page < inFlightMaxPages; page++ {
+	// The count goes on to the end of the list: running out of pages is not being over the limit, so a
+	// long history of finished invocations (or objects that copy the label) cannot lock a person out.
+	// What bounds the scan is the request's deadline, and a scan that does not finish in time is a
+	// dependency that is not answering (503), never a limit.
+	for {
+		if err := c.r.Context().Err(); err != nil {
+			return &actionrules.Error{Kind: actionrules.KindUnavailable, Message: "the number of running invocations could not be checked", Cause: err}
+		}
 		items, next, err := h.instances.ListOwned(c.r.Context(), c.namespace, hash, token, inFlightPage)
 		if err != nil {
 			return &actionrules.Error{Kind: actionrules.KindUnavailable, Message: "the number of running invocations could not be checked", Cause: err}
@@ -296,8 +301,6 @@ func (h *resources) checkInFlight(c *actionCall) *actionrules.Error {
 		}
 		token = next
 	}
-	// More pages than any limit allows: refuse rather than guess.
-	return &actionrules.Error{Kind: actionrules.KindRateLimited, Message: "too many invocations are running; try again when one has finished", RetryAfter: inFlightRetryAfter}
 }
 
 // getInvocation reads the caller's own invocation. A caller who is allowed to read invocations but did

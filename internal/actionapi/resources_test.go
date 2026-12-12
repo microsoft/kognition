@@ -18,6 +18,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apiserver/pkg/authentication/user"
 	genericrequest "k8s.io/apiserver/pkg/endpoints/request"
 
@@ -42,6 +43,7 @@ type fakeInstances struct {
 	createErr error
 	getErr    error
 	listErr   error
+	listDelay time.Duration
 	creates   int
 	lists     int
 }
@@ -81,7 +83,13 @@ func (f *fakeInstances) Get(_ context.Context, namespace, name string) (*k8s.Age
 	return item.DeepCopy(), nil
 }
 
-func (f *fakeInstances) ListOwned(_ context.Context, namespace, ownerHash, token string, limit int64) ([]k8s.AgentInstance, string, error) {
+func (f *fakeInstances) ListOwned(ctx context.Context, namespace, ownerHash, token string, limit int64) ([]k8s.AgentInstance, string, error) {
+	if f.listDelay > 0 {
+		time.Sleep(f.listDelay)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lists++
@@ -629,6 +637,58 @@ func TestInFlightCountSpansPagesAndFailsClosed(t *testing.T) {
 	}
 }
 
+// Running out of pages is not being over the limit. A person with a long history of finished
+// invocations, or objects that copy their label, must still be able to start one: the count goes on
+// to the end of the list, bounded by the request's own deadline, and only a count that reaches the
+// limit refuses.
+func TestInFlightCountIsNotCutOffByAPageBudget(t *testing.T) {
+	f := newActionFixture(t, Limits{MaxInFlight: 3})
+	for i := 0; i < 2500; i++ {
+		f.instances.put(phased("done"+strconv.Itoa(i), "alice@example.com", "Ready"))
+	}
+	for i := 0; i < 500; i++ {
+		forged := phased("forged"+strconv.Itoa(i), "mallory", "Running")
+		forged.Labels[actionrules.OwnerLabel] = actionrules.OwnerHash("alice@example.com")
+		f.instances.put(forged)
+	}
+	wantStatus(t, f.do(t, alice, http.MethodPost, actInvocationsPath, invokeBody("a", "m", "", "")), http.StatusCreated, "")
+	// The ones that count are found wherever they are in the list.
+	for i := 0; i < 3; i++ {
+		f.instances.put(phased("late"+strconv.Itoa(i), "alice@example.com", "Running"))
+	}
+	wantStatus(t, f.do(t, alice, http.MethodPost, actInvocationsPath, invokeBody("a", "m", "", "")), http.StatusTooManyRequests, "")
+}
+
+// A scan that outlasts the request's deadline is a dependency that is not answering, not a limit.
+func TestInFlightCountThatRunsOutOfTimeIsUnavailable(t *testing.T) {
+	f := newActionFixture(t, Limits{MaxInFlight: 3, RequestTimeout: 50 * time.Millisecond})
+	for i := 0; i < 1000; i++ {
+		f.instances.put(phased("done"+strconv.Itoa(i), "alice@example.com", "Ready"))
+	}
+	f.instances.listDelay = 20 * time.Millisecond
+	wantStatus(t, f.do(t, alice, http.MethodPost, actInvocationsPath, invokeBody("a", "m", "", "")), http.StatusServiceUnavailable, "")
+	if f.instances.creates != 0 {
+		t.Error("a create was made without a finished count")
+	}
+}
+
+// Every label the server sets must be a valid label value, whatever the Agent is called: an Agent
+// name is a DNS subdomain of up to 253 characters and a label value is at most 63.
+func TestCreatedInstanceCarriesOnlyValidLabels(t *testing.T) {
+	f := newActionFixture(t, Limits{})
+	longAgent := strings.Repeat("a", 64)
+	wantStatus(t, f.do(t, alice, http.MethodPost, actInvocationsPath, invokeBody(longAgent, "m", "", "")), http.StatusCreated, "")
+	instance := f.instances.only(t)
+	if instance.Spec.AgentRef.Name != longAgent {
+		t.Errorf("agent %q", instance.Spec.AgentRef.Name)
+	}
+	for key, value := range instance.Labels {
+		if errs := validation.IsValidLabelValue(value); len(errs) > 0 {
+			t.Errorf("label %s=%q is not valid: %v", key, value, errs)
+		}
+	}
+}
+
 // A repeat of a create that already made its invocation is not a new invocation, so the limit does
 // not apply to it.
 func TestIdempotentRepeatIsNotLimited(t *testing.T) {
@@ -703,8 +763,6 @@ func TestGetInvocationOfSomeoneElseLooksLikeAMissingOne(t *testing.T) {
 	f.instances.getErr = errors.New("down")
 	wantStatus(t, f.do(t, alice, http.MethodGet, actInvocationsPath+"/inv-1", ""), http.StatusServiceUnavailable, "")
 }
-
-func approvalName() string { return "ra-" + "placeholder" }
 
 func TestRequestWithoutACallerIsNotServed(t *testing.T) {
 	f := newActionFixture(t, Limits{})

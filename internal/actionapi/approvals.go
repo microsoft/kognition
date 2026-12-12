@@ -176,8 +176,11 @@ func (w *webhookApprovals) post(ctx context.Context, path string, body any) (App
 	}
 	defer func() { _ = response.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxWebhookAnswerBytes+1))
-	if err != nil || len(raw) > maxWebhookAnswerBytes {
-		return unavailable(fmt.Errorf("read the webhook's answer: %v", err))
+	if err != nil {
+		return unavailable(fmt.Errorf("read the webhook's answer: %w", err))
+	}
+	if len(raw) > maxWebhookAnswerBytes {
+		return unavailable(errors.New("the webhook's answer is too large"))
 	}
 	if response.StatusCode == http.StatusOK {
 		var approval struct {
@@ -321,7 +324,7 @@ func (h *resources) decide(c *actionCall) *actionrules.Error {
 	return c.respond(201, commandResult{
 		TypeMeta: metav1.TypeMeta{Kind: kindDecision, APIVersion: groupVersion},
 		Metadata: objectMeta{Namespace: c.namespace}, Spec: spec,
-		Status: commandStatus{DecisionState: outcome.DecisionState, ExecutionState: outcome.ExecutionState, ExecutionDisposition: outcome.ExecutionDisposition},
+		Status: commandStatus(outcome),
 	})
 }
 
@@ -355,6 +358,6 @@ func (h *resources) reconcile(c *actionCall) *actionrules.Error {
 	return c.respond(201, commandResult{
 		TypeMeta: metav1.TypeMeta{Kind: kindReconciliation, APIVersion: groupVersion},
 		Metadata: objectMeta{Namespace: c.namespace}, Spec: spec,
-		Status: commandStatus{DecisionState: outcome.DecisionState, ExecutionState: outcome.ExecutionState, ExecutionDisposition: outcome.ExecutionDisposition},
+		Status: commandStatus(outcome),
 	})
 }

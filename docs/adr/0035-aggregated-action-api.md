@@ -947,12 +947,16 @@ for a server that stores nothing.
       that name is `409` and is never returned. A repeat is not an invocation, so the limit does
       not apply to it. Two owners with one token never collide.
     - **In flight.** Before it creates, the server lists the namespace's instances that carry the
-      owner label, up to ten pages of 200, and counts those whose owner annotation is the caller
+      owner label, in pages of 200 to the end of the list, and counts those whose owner annotation is the caller
       (the label only selects: any account that can create an instance can set it, and only the
-      server can set the annotation) and whose phase is not `Ready` or `Failed`. At the limit
+      server can set the annotation) and whose phase is not `Ready` or `Failed`. Running out of pages is
+      not being over the limit, so a long history of finished invocations cannot lock a person out; what
+      bounds the scan is the request's deadline, and a scan that does not finish in time is `503`, never
+      `429` (retention of finished instances, decision 9, is what keeps the list short). At the limit
       (default 5, `KOGNITION_ACTION_MAX_IN_FLIGHT`) the answer is `429` with `Retry-After` (15 seconds);
       a list that fails is `503`, and a create is never made without the count. It is a cost bound
       and not a quota, as the ADR says. A namespace quota refusal from the API server is `429` as well.
+      The only label the server sets is the owner hash, because an Agent's name can be longer than a label value.
     - **`agentinvocations` get.** Only the owner reads. Everyone else, including the same
       username with another UID or none, gets the `404` of a name that does not exist. The answer
       is the allow-list projection: phase, conditions (type, status and reason only), output, token
