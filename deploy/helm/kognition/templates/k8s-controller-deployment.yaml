@@ -148,6 +148,8 @@ spec:
               value: {{ .Values.canaryOperationRetention | quote }}
             - name: KOGNITION_RUNTIME_APPROVAL_TOMBSTONE_RETENTION
               value: {{ .Values.runtimeApprovalTombstoneRetention | quote }}
+            - name: KOGNITION_AGENT_INVOCATION_RETENTION
+              value: {{ .Values.agentInvocationRetention | quote }}
             - name: KOGNITION_RUNTIME_NETWORK_POLICY_ENABLED
               value: {{ $runtimeNetworkPolicyEnabled | quote }}
             - name: KOGNITION_RUNTIME_APPROVAL_MAXIMUM_CLOCK_SKEW
