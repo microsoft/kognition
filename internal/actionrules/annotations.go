@@ -22,6 +22,11 @@ const (
 	ConversationIDAnnotation = AnnotationPrefix + "conversation-id"
 	// ClientTokenAnnotation is the idempotency token the caller sent.
 	ClientTokenAnnotation = AnnotationPrefix + "client-token"
+	// CompletedAtAnnotation is when the controller first saw the invocation finished (RFC 3339). It
+	// starts the retention window. Only the controller writes it: it is under the reserved prefix, so
+	// admission refuses it from every other account, and it is not one of ServerAnnotations because the
+	// action server never sets it.
+	CompletedAtAnnotation = AnnotationPrefix + "completed-at"
 
 	// ConversationIDPrefix starts every effective conversation id the server derives. The hash is
 	// not secret, so any account that could create an instance could otherwise set another owner's

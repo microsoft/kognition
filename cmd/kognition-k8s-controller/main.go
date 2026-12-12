@@ -456,7 +456,12 @@ func runControllerWithManager(
 	if err != nil {
 		return fmt.Errorf("configure RuntimeApproval tombstone retention: %w", err)
 	}
+	invocationRetention, err := k8sctrl.AgentInvocationRetention(os.Getenv("KOGNITION_AGENT_INVOCATION_RETENTION"))
+	if err != nil {
+		return fmt.Errorf("configure AgentInvocation retention: %w", err)
+	}
 	assembly.reconcilers = append(assembly.reconcilers,
+		k8sctrl.NewAgentInstanceRetentionReconciler(mgr.GetClient(), invocationRetention, logger),
 		k8sctrl.NewRuntimeApprovalToolPreparationReconciler(mgr.GetClient(), st),
 		k8sctrl.NewRuntimeApprovalClaimRecoveryReconciler(mgr.GetClient(), st),
 		k8sctrl.NewRuntimeApprovalCompactionReconciler(mgr.GetClient(), st, logger, runtimeApprovalRetention),

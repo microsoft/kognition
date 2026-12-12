@@ -919,9 +919,32 @@ func isWarmPoolInstance(instance *v1alpha1.AgentInstance) bool {
 	return false
 }
 
-// handleDeletion removes the finalizer to allow deletion to proceed.
+// terminalAccountingGrace is how long a deleted, finished instance waits for its terminal accounting
+// (quota settlement, trust outcome) to succeed before the finalizer is removed without it. Deletion
+// must not be held forever by a ledger that is gone, because that would stall a namespace's removal.
+const terminalAccountingGrace = 10 * time.Minute
+
+// terminalAccountingRetry is how soon a deleted instance whose accounting failed is looked at again.
+const terminalAccountingRetry = 10 * time.Second
+
+// handleDeletion removes the finalizer to allow deletion to proceed. An instance that finished records
+// its usage and its trust outcome in a step after its phase is persisted, and that step can still be
+// retrying when the instance is deleted (a person's delete, or retention for an action API invocation).
+// Removing the finalizer first would lose both, so for a Ready or Failed instance the accounting is
+// completed first, for up to terminalAccountingGrace after the deletion began. It is idempotent: it is
+// what every reconcile of a finished instance already does.
 func (r *AgentInstanceReconciler) handleDeletion(ctx context.Context, instance *v1alpha1.AgentInstance, originalStatus v1alpha1.AgentInstanceStatus, originalFinalizers []string, log *zap.Logger) (Result, error) {
 	log.Info("handling agent instance deletion")
+
+	if instance.Status.Phase == v1alpha1.PhaseReady || instance.Status.Phase == v1alpha1.PhaseFailed {
+		if err := r.finishTerminalAccounting(ctx, instance); err != nil {
+			if instance.ObjectMeta.DeletionTimestamp != nil && time.Since(*instance.ObjectMeta.DeletionTimestamp) < terminalAccountingGrace {
+				log.Warn("terminal accounting failed; keeping the finalizer and retrying", zap.Error(err))
+				return Result{RequeueAfter: terminalAccountingRetry}, nil
+			}
+			log.Warn("terminal accounting did not complete within the grace period; releasing the instance without it", zap.Error(err))
+		}
+	}
 
 	finalizers, removed := lifecycle.RemoveFinalizer(instance.ObjectMeta.Finalizers, AgentInstanceFinalizer)
 	if removed {
