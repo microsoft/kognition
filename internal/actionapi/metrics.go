@@ -22,6 +22,7 @@ const (
 type Metrics struct {
 	registry *prometheus.Registry
 	refused  *prometheus.CounterVec
+	actions  *prometheus.CounterVec
 }
 
 // NewMetrics creates the metrics on a registry of their own.
@@ -32,10 +33,22 @@ func NewMetrics() *Metrics {
 		Help: "Requests the action API refused before they reached an action, by reason.",
 	}, []string{"reason"})
 	registry.MustRegister(refused)
+	actions := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "kognition_action_api_actions_total",
+		Help: "Action requests that reached a handler, by resource, verb and result (ok, or the kind of refusal).",
+	}, []string{"resource", "verb", "result"})
+	registry.MustRegister(actions)
 	for _, reason := range []string{refusedNotReady, refusedUnauthenticated, refusedForbidden, refusedAuthorizationUnavailable} {
 		refused.WithLabelValues(reason).Add(0)
 	}
-	return &Metrics{registry: registry, refused: refused}
+	return &Metrics{registry: registry, refused: refused, actions: actions}
+}
+
+// action counts an action request by its result. It is safe on a nil Metrics.
+func (m *Metrics) action(resource, verb, result string) {
+	if m != nil {
+		m.actions.WithLabelValues(resource, verb, result).Inc()
+	}
 }
 
 // refuse counts a refused request. It is safe on a nil Metrics.

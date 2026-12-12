@@ -108,3 +108,61 @@ func TestLoadConfigRefusesWhatCannotRun(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadConfigWebhookIsAllOrNothing(t *testing.T) {
+	config, err := loadConfig(env(required()))
+	if err != nil || config.webhook.URL != "" {
+		t.Fatalf("without a webhook the approval actions are off: %+v, %v", config.webhook, err)
+	}
+	values := required()
+	values["KOGNITION_ACTION_WEBHOOK_URL"] = "https://kognition-webhook.kognition-system.svc:9443"
+	values["KOGNITION_ACTION_WEBHOOK_CA_FILE"] = "/webhook/ca.crt"
+	values["KOGNITION_ACTION_WEBHOOK_TOKEN_FILE"] = "/var/run/webhook/token"
+	config, err = loadConfig(env(values))
+	if err != nil || config.webhook.URL != values["KOGNITION_ACTION_WEBHOOK_URL"] || config.webhook.CAFile != "/webhook/ca.crt" || config.webhook.TokenFile != "/var/run/webhook/token" {
+		t.Fatalf("webhook = %+v, %v", config.webhook, err)
+	}
+	for name, drop := range map[string]string{"the CA": "KOGNITION_ACTION_WEBHOOK_CA_FILE", "the token": "KOGNITION_ACTION_WEBHOOK_TOKEN_FILE"} {
+		partial := required()
+		for key, value := range values {
+			partial[key] = value
+		}
+		delete(partial, drop)
+		if _, err := loadConfig(env(partial)); err == nil {
+			t.Errorf("a webhook without %s was accepted: a token must never go to a server nobody verified", name)
+		}
+	}
+	for _, url := range []string{"http://webhook:9443", "webhook:9443", "https://"} {
+		bad := required()
+		bad["KOGNITION_ACTION_WEBHOOK_URL"], bad["KOGNITION_ACTION_WEBHOOK_CA_FILE"], bad["KOGNITION_ACTION_WEBHOOK_TOKEN_FILE"] = url, "/ca", "/token"
+		if _, err := loadConfig(env(bad)); err == nil {
+			t.Errorf("the address %q was accepted", url)
+		}
+	}
+	only := required()
+	only["KOGNITION_ACTION_WEBHOOK_CA_FILE"] = "/ca"
+	if _, err := loadConfig(env(only)); err == nil {
+		t.Error("a CA file with no address was accepted: half a configuration is a mistake")
+	}
+}
+
+func TestLoadConfigReadsTheLimits(t *testing.T) {
+	config, err := loadConfig(env(required()))
+	if err != nil || config.limits.MaxInFlight != 0 || config.limits.MaxMessageBytes != 0 {
+		t.Fatalf("defaults are the handlers': %+v, %v", config.limits, err)
+	}
+	values := required()
+	values["KOGNITION_ACTION_MAX_IN_FLIGHT"] = "2"
+	values["KOGNITION_ACTION_MAX_MESSAGE_BYTES"] = "4096"
+	values["KOGNITION_ACTION_REQUEST_TIMEOUT"] = "20s"
+	config, err = loadConfig(env(values))
+	if err != nil || config.limits.MaxInFlight != 2 || config.limits.MaxMessageBytes != 4096 || config.limits.RequestTimeout != 20*time.Second {
+		t.Fatalf("limits = %+v, %v", config.limits, err)
+	}
+	for _, bad := range []string{"0", "-1", "many"} {
+		values["KOGNITION_ACTION_MAX_IN_FLIGHT"] = bad
+		if _, err := loadConfig(env(values)); err == nil {
+			t.Errorf("MAX_IN_FLIGHT=%q was accepted", bad)
+		}
+	}
+}

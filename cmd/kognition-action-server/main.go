@@ -16,9 +16,12 @@ import (
 	"syscall"
 
 	"go.uber.org/zap"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	k8s "github.com/kognition-ai/kognition/api/k8s/v1alpha1"
 	"github.com/kognition-ai/kognition/internal/actionapi"
 	"github.com/kognition-ai/kognition/pkg/pluginsdk"
 )
@@ -57,6 +60,34 @@ func run(logger *zap.Logger) error {
 	if err != nil {
 		return err
 	}
+	// The server creates and reads AgentInstances as its own account, and the person's right to do so
+	// was judged by the cluster first. The scheme holds only what it needs.
+	scheme := runtime.NewScheme()
+	if err := k8s.AddToScheme(scheme); err != nil {
+		return fmt.Errorf("register the Kognition types: %w", err)
+	}
+	cluster, err := ctrlclient.New(restConfig, ctrlclient.Options{Scheme: scheme})
+	if err != nil {
+		return fmt.Errorf("create the cluster client: %w", err)
+	}
+	var approvals actionapi.Approvals
+	if cfg.webhook.URL != "" {
+		if approvals, err = actionapi.NewWebhookApprovals(cfg.webhook); err != nil {
+			return err
+		}
+	} else {
+		logger.Warn("no resource webhook is configured: deciding and reconciling approvals through the action API answers 503")
+	}
+	metrics := actionapi.NewMetrics()
+	resources, err := actionapi.NewResources(actionapi.ResourcesConfig{
+		Instances: actionapi.NewClusterInstances(cluster),
+		// The invoke right is reviewed on every call, as admission reviews it, never from the read cache.
+		Reviewer:  actionapi.NewAuthorizerReviewer(authz, logger),
+		Approvals: approvals, Logger: logger, Metrics: metrics, Limits: cfg.limits,
+	})
+	if err != nil {
+		return err
+	}
 	// The serving certificate is read for every handshake, so a renewal is used without a restart.
 	certificate, err := pluginsdk.NewFileCertificateGetter(cfg.certificateFile, cfg.privateKeyFile, func(err error) {
 		logger.Warn("the serving certificate could not be reloaded; the previous one stays in use", zap.Error(err))
@@ -77,6 +108,6 @@ func run(logger *zap.Logger) error {
 	return actionapi.Serve(ctx, actionapi.ServeConfig{
 		ListenSecure:  func() (net.Listener, error) { return listenConfig.Listen(ctx, "tcp", cfg.secureAddress) },
 		ProbeListener: probe, Certificate: certificate,
-		Guard: guard, Authorizer: authz, Logger: logger, Metrics: actionapi.NewMetrics(), ReadyTimeout: cfg.readyTimeout,
+		Guard: guard, Authorizer: authz, Logger: logger, Metrics: metrics, Resources: resources, ReadyTimeout: cfg.readyTimeout,
 	})
 }
