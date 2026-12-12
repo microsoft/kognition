@@ -765,7 +765,11 @@ for a server that stores nothing.
    controller's, so nobody can move or clear the window, and a value in the future or one that does
    not parse is replaced by the current time. The stamp survives a controller restart. The write is
    optimistic and the delete carries the instance's UID, so a stale decision cannot remove an
-   instance that was replaced under the same name. A client that reads after the window gets the `404`
+   instance that was replaced under the same name. Deleting a finished instance finishes its terminal
+   accounting first (quota settlement and the trust outcome, which the lifecycle reconciler records
+   after it persists the phase and may still be retrying when retention expires): the finalizer waits
+   for it, for up to ten minutes after the deletion began, and is then released with a warning so a
+   ledger that is gone cannot hold a namespace's removal. This covers a person's delete as well. A client that reads after the window gets the `404`
    of a name that does not exist. The `RuntimeApproval` an invocation raised outlives the instance; its
    owner can then no longer be named, which only matters to the independence rule for a decision that
    would still be new (OD-7u), and a decided or expired approval needs no owner.
