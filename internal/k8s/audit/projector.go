@@ -262,31 +262,23 @@ type segmentState struct {
 }
 
 // readSegmentState lists every segment of every managed namespace once. The list
-// may come from a cache that strips entries, which is all this needs: it reads
-// only the sources each segment covers.
+// comes from the manager's cache, which strips the entries, and that is all this
+// needs: it reads only the sources each segment covers. It is one list and is not
+// paged: the cache refuses a continue token and answers every list with a
+// placeholder one, and its Limit silently truncates.
 func (p *Projector) readSegmentState(ctx context.Context) (segmentState, error) {
 	state := segmentState{covered: map[string]bool{}, namespaces: map[string]bool{}}
-	continueToken := ""
-	for {
-		var list k8s.AuditBatchList
-		options := []client.ListOption{client.Limit(queryPageSize)}
-		if continueToken != "" {
-			options = append(options, client.Continue(continueToken))
-		}
-		if err := p.cfg.Client.List(ctx, &list, options...); err != nil {
-			return state, fmt.Errorf("list audit segments: %w", err)
-		}
-		for index := range list.Items {
-			state.namespaces[list.Items[index].Namespace] = true
-			for _, source := range list.Items[index].Spec.Sources {
-				state.covered[source.Name] = true
-			}
-		}
-		continueToken = list.Continue
-		if continueToken == "" {
-			return state, nil
+	var list k8s.AuditBatchList
+	if err := p.cfg.Client.List(ctx, &list); err != nil {
+		return state, fmt.Errorf("list audit segments: %w", err)
+	}
+	for index := range list.Items {
+		state.namespaces[list.Items[index].Namespace] = true
+		for _, source := range list.Items[index].Spec.Sources {
+			state.covered[source.Name] = true
 		}
 	}
+	return state, nil
 }
 
 // readLedger finds the ledger batches no segment covers and groups the valid ones
@@ -459,24 +451,14 @@ func ledgerBatches(group []ledgerEntry) []LedgerBatch {
 	return out
 }
 
+// listSegments reads one namespace's segments through the projector's own client, which is the
+// manager's cache. It is one list and is not paged, for the reason readSegmentState gives.
 func (p *Projector) listSegments(ctx context.Context, reader client.Reader, namespace string) ([]k8s.AuditBatch, error) {
-	var segments []k8s.AuditBatch
-	continueToken := ""
-	for {
-		var list k8s.AuditBatchList
-		options := []client.ListOption{client.InNamespace(namespace), client.Limit(queryPageSize)}
-		if continueToken != "" {
-			options = append(options, client.Continue(continueToken))
-		}
-		if err := reader.List(ctx, &list, options...); err != nil {
-			return nil, err
-		}
-		segments = append(segments, list.Items...)
-		continueToken = list.Continue
-		if continueToken == "" {
-			break
-		}
+	var list k8s.AuditBatchList
+	if err := reader.List(ctx, &list, client.InNamespace(namespace)); err != nil {
+		return nil, err
 	}
+	segments := list.Items
 	sort.Slice(segments, func(left, right int) bool { return segments[left].Spec.Sequence < segments[right].Spec.Sequence })
 	return segments, nil
 }

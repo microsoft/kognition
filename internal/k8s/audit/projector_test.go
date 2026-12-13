@@ -31,11 +31,13 @@ const ledgerNamespace = "kognition-system"
 var projectorStart = time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
 
 type projectorFixture struct {
-	t         *testing.T
-	client    client.Client
-	ledger    *ConfigMapStore
-	now       time.Time
-	recorder  *events.FakeRecorder
+	t        *testing.T
+	client   client.Client
+	ledger   *ConfigMapStore
+	now      time.Time
+	recorder *events.FakeRecorder
+	// cached, when set, is what the projector reads segments through, as it does behind the manager.
+	cached    client.Client
 	projector *Projector
 }
 
@@ -62,8 +64,12 @@ func newProjectorFixture(t *testing.T, managed ...string) *projectorFixture {
 }
 
 func (f *projectorFixture) newProjector(managed []string) *Projector {
+	segmentClient := f.client
+	if f.cached != nil {
+		segmentClient = f.cached
+	}
 	projector, err := NewProjector(ProjectorConfig{
-		Client: f.client, Reader: f.client, LedgerNamespace: ledgerNamespace,
+		Client: segmentClient, Reader: f.client, LedgerNamespace: ledgerNamespace,
 		ManagedNamespaces: append([]string{ledgerNamespace}, managed...),
 		Window:            5 * time.Minute, Settle: 30 * time.Second, MaxSegmentBytes: 256 * 1024,
 		LagThreshold: 30 * time.Minute, Now: func() time.Time { return f.now },
@@ -119,6 +125,61 @@ func (f *projectorFixture) segmentEntries(namespace string) int {
 }
 
 const okDetails = `{"phase":"admission","outcome":"attempt"}`
+
+// cacheListClient lists AuditBatch the way the manager's cache does (controller-runtime
+// cache_reader.go): a Continue option is refused, a Limit silently truncates, and every list comes back
+// carrying a sentinel continue token that is not a real page token. The manager serves AuditBatch from
+// its cache, with the entries stripped, so a projector that pages through it fails on every pass.
+type cacheListClient struct{ client.Client }
+
+func (c cacheListClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, isSegments := list.(*k8s.AuditBatchList); !isSegments {
+		return c.Client.List(ctx, list, opts...)
+	}
+	var options client.ListOptions
+	options.ApplyOptions(opts)
+	if options.Continue != "" {
+		return fmt.Errorf("continue list option is not supported by the cache")
+	}
+	options.Limit = 0
+	if err := c.Client.List(ctx, list, &options); err != nil {
+		return err
+	}
+	segments := list.(*k8s.AuditBatchList)
+	var limit client.ListOptions
+	limit.ApplyOptions(opts)
+	if limit.Limit > 0 && int64(len(segments.Items)) > limit.Limit {
+		segments.Items = segments.Items[:limit.Limit]
+	}
+	segments.Continue = "continue-not-supported"
+	return nil
+}
+
+// The projector's segment reads are the only paginated lists that go through the cache. Against the real
+// cache they failed with "continue list option is not supported by the cache" once a minute, so on a
+// cluster the projector never sealed a segment.
+func TestProjectorReadsSegmentsThroughTheManagersCache(t *testing.T) {
+	f := newProjectorFixture(t)
+	f.cached = cacheListClient{f.client}
+	f.projector = f.newProjector([]string{"team-a", "team-b"})
+	f.write("team-a", projectorStart, 2, okDetails)
+	f.write("team-a", projectorStart.Add(6*time.Minute), 1, okDetails)
+
+	f.run()
+	if segments := f.segments("team-a"); len(segments) != 2 {
+		t.Fatalf("want 2 segments, got %d", len(segments))
+	}
+	// A second pass reads the existing segments back to learn what they cover, and to chain the next one.
+	f.write("team-a", projectorStart.Add(12*time.Minute), 1, okDetails)
+	f.run()
+	segments := f.segments("team-a")
+	if len(segments) != 3 {
+		t.Fatalf("want 3 segments after the second pass, got %d", len(segments))
+	}
+	if problems := VerifyChain("team-a", segments); len(problems) != 0 {
+		t.Fatalf("chain does not verify: %v", problems)
+	}
+}
 
 func TestProjectorSealsClosedWindowsIntoAChainAndIsIdempotent(t *testing.T) {
 	f := newProjectorFixture(t)
