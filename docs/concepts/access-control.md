@@ -228,7 +228,8 @@ checks that it can.
 
 Read these before you depend on the roles.
 
-- **Chat shows every conversation in the namespace.** Chatting with an agent
+- **Chat shows every conversation in the namespace, unless the action API is
+  enabled.** Without the action API, chatting with an agent
   creates an `AgentInstance` and reads its result. `kognition-chat` holds
   `create` and `get` on `agentinstances`, and admission requires the person to
   hold `invoke` on the agent they talk to, the same right that running an
@@ -238,15 +239,18 @@ Read these before you depend on the roles.
   every chat in that namespace. `kognition-chat` is a separate role, and is not
   part of `kognition-consumer`, so that exposure is an explicit binding. Give
   people who must not see each other's conversations their own namespaces. The
-  chat command also reads the agent, so bind `kognition-viewer` (or `get` on
-  `agents`) with it. Per-person isolation inside one namespace needs a later,
-  separately approved design.
-- **Action API rights grant nothing yet.** The roles carry rights on the
-  `actions.kognition.dev` resources (`agentinvocations`,
+  chat command also reads the agent on this path, so bind `kognition-viewer` (or
+  `get` on `agents`) with it. With `actionAPI.enabled=true` the chart gives
+  `kognition-chat` no right on `agentinstances` at all: the CLI and Studio chat
+  through `agentinvocations`, where a person reads only their own result, and
+  need neither `get` on `agents` nor any right on instances (see
+  [Action API operations](../operations/action-api.md#chat-the-cli-and-studio)).
+- **Action API rights grant nothing until the server is installed.** The roles
+  carry rights on the `actions.kognition.dev` resources (`agentinvocations`,
   `runtimeapprovaldecisions` and `runtimeapprovalreconciliations`), which the
-  aggregated action API will serve ([ADR-0035](../adr/0035-aggregated-action-api.md)).
-  Until that server is installed, nothing serves them and those rights do
-  nothing.
+  aggregated action API serves ([ADR-0035](../adr/0035-aggregated-action-api.md)).
+  The chart installs that server only with `actionAPI.enabled=true`; until then
+  nothing serves them and those rights do nothing.
 - **`kognition-invoker` is active now.** It is an opt-in role for trusted
   automation that creates `AgentInstance` objects directly, and it works without
   the action API. Creating an instance still needs `invoke` on the target agent,

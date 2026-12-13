@@ -270,7 +270,8 @@ for a server that stores nothing.
    `kognition.dev/created-by` is set by the client and is never used for ownership.
    Group membership does not confer ownership. A holder of `kognition-run-viewer` or
    `kognition-auditor` keeps reading instances as before, which is their purpose;
-   `kognition-chat` no longer holds `get` on `agentinstances`.
+   `kognition-chat` no longer holds `get` on `agentinstances` where the action API is
+   enabled (OD-7f, as refined in decision 7).
 
    **Conversation ids are scoped to the owner (OD-7m).** The id the caller supplies never
    reaches the runtime. The server derives the effective id as a SHA-256 over a fixed
@@ -597,6 +598,27 @@ for a server that stores nothing.
    - The release notes say that `kognition-chat` holders lose direct read and creation of
      instances and gain the action resources.
    Retiring the `TokenReview` endpoints is OD-7g.
+
+   **Implemented (T-0462 slice 10).** The CLI and Studio choose from `GET /apis`, as above. When
+   the group is listed, chat creates an `AgentInvocation` and polls it by the name the server
+   returns. It sends a fresh `clientToken` with every turn, a conversation id only when the
+   caller gave one, and reads nothing else, so a person needs neither `get agents` nor any right
+   on instances. A `503` on the create is an error that says the action API is what did not
+   answer, and nothing falls back. A discovery that fails is an error and never reads as an
+   absent group. A failed turn is reported by its condition reason, because the action API
+   leaves messages out. When the group is not listed the direct path is unchanged.
+
+   **`kognition-chat` is conditional (OD-7f, refined 2026-12-13).** The action API ships off by
+   default (slice 9), so removing `agentinstances` from chat unconditionally would leave chat
+   with no way to chat on a default install. The owners chose: the chat role holds
+   `agentinstances` `create` and `get` only while `actionAPI.enabled` is false, and holds only
+   `agentinvocations` once it is true. In the catalog that is a grant marked
+   `OnlyWithoutActionAPI`: the catalog's own view of a role is the one the action API runs
+   against and leaves it out, and the chart renders it behind `actionAPI.enabled=false`.
+   `kognition-invoker` is unchanged. Two consequences are documented in the operations guide:
+   enabling the action API removes chat's direct rights at the same `helm upgrade`, so the CLI and
+   Studio must be upgraded first; and deleting only the `APIService` sends clients back to the
+   direct path, which chat no longer holds, so the way back is `actionAPI.enabled=false`.
 
 8. **Every action is audited twice, by the platform and by the cluster (OD-7l).** The
    kube-apiserver records the request as received in its own audit log where one exists.
@@ -1142,7 +1164,7 @@ for a server that stores nothing.
     - **Tests.** 154 chart assertions (rendering, every refusal, every forbidden verb, the absence
       of the webhook's key, the CA chain, the priority and the policy), mutation-checked, and
       `internal/actionapi/webhook_tls_test.go` for the renewal.
-    - **Not yet done** (slice 12 and the CLI and Studio slice): the measured outage with this chart,
+    - **Not yet done** (slice 12): the measured outage with this chart,
       the CA key rotation procedure, EKS and GKE, and a decision recorded by a person.
 
     **Verified on AKS 1.35.9 (2026-12-13), Azure CNI with Cilium, cert-manager 1.21.3.** The
@@ -1280,7 +1302,8 @@ principal and a ServiceAccount-token principal alike:
   created through the CRD path is not;
 - no prompt, result, credential or identity header appears in any log or metric label
   during a run that exercises every action, including refusals;
-- `kognition-chat` holds nothing on `agentinstances` and `kognition-invoker` holds what
+- `kognition-chat` holds nothing on `agentinstances` where the action API is enabled (and
+  `create` and `get` where it is not), and `kognition-invoker` holds what
   decision 7 says, both generated from the catalog with the drift check passing; and the
   usage counter for the `TokenReview` endpoints exists and is labelled by credential
   type.
@@ -1334,7 +1357,7 @@ compromised action server.
 | OD-7c | Refuse to start with an empty allowed-name list? | **Confirmed 2026-12-04:** yes, with an explicit opt-out; extended to an absent request-header CA (decision 2). **Refined 2026-12-04 after the AKS probe** (the list is empty there): the opt-out is allowed only when the request-header CA differs from the client CA, with the verified name logged for pinning; equal CAs always need a configured name; the ConfigMap is re-checked while running. | T-0462 |
 | OD-7d | Owner semantics: exact username only, or username or any group the owner shares? | **Confirmed 2026-12-04:** exact username only; a team result is a shared namespace. The guide requires a username prefix and a non-reused claim (`sub`, or `oid` on Entra) in the operator's cluster authentication configuration; ADR-0034's OD-6e, which concerns Kognition's own standalone server, does not affect this ADR. | T-0462 |
 | OD-7e | Streaming in v1? | **Confirmed 2026-12-04:** no: request, response and polling, with cached authorization and limits (decisions 3 and 9). | T-0462 |
-| OD-7f | Remove `get agentinstances` from `kognition-chat` when this ships? | **Confirmed 2026-12-04:** yes, and `create` with it, in the same change that moves the CLI and Studio to the action API, chosen by discovery of the `APIService` (decision 7). | T-0462 |
+| OD-7f | Remove `get agentinstances` from `kognition-chat` when this ships? | **Confirmed 2026-12-04:** yes, and `create` with it, in the same change that moves the CLI and Studio to the action API, chosen by discovery of the `APIService` (decision 7). **Refined 2026-12-13 (owners' choice), implemented in slice 10:** the action API ships off by default, so the rights are removed only where it is enabled: chat holds `agentinstances` `create` and `get` while `actionAPI.enabled` is false, and holds only `agentinvocations` when it is true (decision 7). | T-0462 |
 | OD-7g | Retire the `TokenReview` runtime-approval endpoints once the action API ships? | **Confirmed 2026-12-04, as amended:** retire by criteria, not by release count: the certificate-parity test passes on a real cluster, the CLI and Studio use the action API, and a usage counter by credential type (added in T-0462; nothing in the repository calls the endpoints today and they have no metrics) has stayed at zero for a period the owners set. | T-0462 |
 | OD-7h | How does automation create instances once `kognition-chat` loses `create`? | **Confirmed 2026-12-04:** an opt-in `kognition-invoker` role, distinct from chat (decision 7). | T-0462 |
 | OD-7i | How does admission treat the action server's account? | **Confirmed 2026-12-04:** a narrow rule, not the controller's exemption (decision 5). | T-0462 |
