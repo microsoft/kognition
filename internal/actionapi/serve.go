@@ -42,6 +42,7 @@ func NewProbeHandler(guard *Guard, metrics *Metrics) http.Handler {
 		_, _ = w.Write([]byte("ok"))
 	})
 	if metrics != nil {
+		metrics.observePlatformTrust(guard)
 		mux.Handle("GET /metrics", metrics.Handler())
 	}
 	return mux
