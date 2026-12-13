@@ -1109,7 +1109,8 @@ for a server that stores nothing.
       the file is unreadable or holds no certificate (`internal/actionapi/webhook_tls.go`). During
       the short window in which the file and the webhook disagree, approvals fail with `503`.
     - **Network.** With `networkPolicy.enabled` the chart renders the policy only if
-      `actionAPI.networkPolicy.apiServerIngressCIDRs` (or `ciliumApiServerIngress`), the kubelet
+      `actionAPI.networkPolicy.apiServerIngressCIDRs`, `apiServerIngressFrom` (peers; the
+      konnectivity agents on AKS) or `ciliumApiServerIngress` is given, along with the kubelet
       probe addresses and the Kubernetes API egress addresses are given, and, when a ServiceMonitor
       is enabled, the monitoring namespace; each is a failure the hosted Studio review showed reads
       as an outage. Ingress is the serving port from the kube-apiserver only and the probe port
@@ -1123,15 +1124,28 @@ for a server that stores nothing.
       `kognition_action_api_requests_refused_total`), so the authorization latency, cache hit and
       delegation metrics this decision lists are not built; delegation failures are counted as
       `unavailable` results.
-    - **Tests.** 144 chart assertions (rendering, every refusal, every forbidden verb, the absence
+    - **Tests.** 146 chart assertions (rendering, every refusal, every forbidden verb, the absence
       of the webhook's key, the CA chain, the priority and the policy), mutation-checked, and
       `internal/actionapi/webhook_tls_test.go` for the renewal.
-    - **Not yet done** (slice 12 and the CLI and Studio slice): the `APIService` reaching
-      `Available` with this certificate chain, a renewal observed on a running cluster, whether
-      cert-manager fills `ca.crt` in a self-signed Secret as the chart assumes (the mount uses
-      `tls.crt`, which is the same certificate, so it does not depend on it), the measured outage,
-      and the CA key rotation procedure. The operations guide is
-      [Action API operations](../operations/action-api.md).
+    - **Not yet done** (slice 12 and the CLI and Studio slice): the measured outage with this chart,
+      the CA key rotation procedure, EKS and GKE, and a decision recorded by a person.
+
+    **Verified on AKS 1.35.9 (2026-12-13), Azure CNI with Cilium, cert-manager 1.21.3.** The
+    `APIService` reached `Available` with the chart's certificate chain, but **only after the
+    kube-apiserver's path was admitted**: with the Cilium `kube-apiserver` entity alone it stayed
+    `FailedDiscoveryCheck` (a timeout), because on AKS its traffic arrives from the
+    `konnectivity-agent` pods in `kube-system`. That is a defect the chart tests could not see; the
+    chart gained `actionAPI.networkPolicy.apiServerIngressFrom` (NetworkPolicy peers) and the
+    operations guide gives the AKS value. Then: discovery lists the three resources; an invocation
+    ran the Agent through the real aggregation layer and returned its output and token usage;
+    repeating the `clientToken` returned the same name; deleting the serving Secret made cert-manager
+    re-issue the leaf with the `caBundle` unchanged and no unavailable poll or discovery failure in 45
+    checks; cert-manager fills `ca.crt` in the webhook certificate's Secret (identical to `tls.crt`);
+    a decision posted through the API reached the webhook over its CA and audience-bound token and was
+    refused by the webhook as designed (`400 invalid identity` for a `system:masters` caller); and the
+    controller stamped `actions.kognition.dev/completed-at`. Also learned: a `helm upgrade` leaves
+    the controller at the chart's zero replicas, since the installer's activation scales it up.
+    The operations guide is [Action API operations](../operations/action-api.md).
 
 14. **Observability and logging.** The server exports metrics for requests by resource,
     verb and result; authorization latency and cache hits; ownership refusals;

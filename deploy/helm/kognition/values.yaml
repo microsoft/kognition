@@ -286,6 +286,13 @@ actionAPI:
   # Cilium, selects the kube-apiserver entity.
   networkPolicy:
     apiServerIngressCIDRs: []
+    # -- NetworkPolicy peers (namespaceSelector and/or podSelector) that carry the
+    # kube-apiserver's traffic to the server. On AKS the kube-apiserver reaches the
+    # server through the konnectivity agents in kube-system (verified on AKS 1.35.9: the
+    # Cilium kube-apiserver entity alone leaves the APIService FailedDiscoveryCheck):
+    #   - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+    #     podSelector: {matchLabels: {app: konnectivity-agent}}
+    apiServerIngressFrom: []
     ciliumApiServerIngress: false
     # -- Namespace of the monitoring system that scrapes the probe and metrics port.
     # Required when the ServiceMonitor is enabled behind a policy.

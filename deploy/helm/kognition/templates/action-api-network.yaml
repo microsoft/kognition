@@ -23,8 +23,8 @@ the Kubernetes API and the resource webhook. Nothing else.
 {{- $port := int $a.port }}
 {{- $probePort := int $a.probePort }}
 {{- $scraped := $a.monitoring.serviceMonitor.enabled }}
-{{- if and (not $a.networkPolicy.apiServerIngressCIDRs) (not $a.networkPolicy.ciliumApiServerIngress) }}
-{{- fail "actionAPI with networkPolicy.enabled needs actionAPI.networkPolicy.apiServerIngressCIDRs (the reviewed kube-apiserver addresses) or actionAPI.networkPolicy.ciliumApiServerIngress=true, or the kube-apiserver cannot reach the server and the whole group is unavailable" }}
+{{- if and (not $a.networkPolicy.apiServerIngressCIDRs) (not $a.networkPolicy.apiServerIngressFrom) (not $a.networkPolicy.ciliumApiServerIngress) }}
+{{- fail "actionAPI with networkPolicy.enabled needs actionAPI.networkPolicy.apiServerIngressCIDRs (the reviewed kube-apiserver addresses), actionAPI.networkPolicy.apiServerIngressFrom (the pods that carry its traffic, such as the konnectivity agents on AKS) or actionAPI.networkPolicy.ciliumApiServerIngress=true, or the kube-apiserver cannot reach the server and the whole group is unavailable" }}
 {{- end }}
 {{- if and (not .Values.networkPolicy.kubeletProbeIngressCIDRs) (not .Values.networkPolicy.ciliumHostProbeIngress) }}
 {{- fail "actionAPI with networkPolicy.enabled needs networkPolicy.kubeletProbeIngressCIDRs or networkPolicy.ciliumHostProbeIngress=true, or the readiness and liveness probes are blocked" }}
@@ -51,11 +51,14 @@ spec:
       app.kubernetes.io/instance: {{ .Release.Name }}
   policyTypes: [Ingress, Egress]
   ingress:
-    {{- with $a.networkPolicy.apiServerIngressCIDRs }}
+    {{- if or $a.networkPolicy.apiServerIngressCIDRs $a.networkPolicy.apiServerIngressFrom }}
     - from:
-        {{- range . }}
+        {{- range $a.networkPolicy.apiServerIngressCIDRs }}
         - ipBlock:
             cidr: {{ . | quote }}
+        {{- end }}
+        {{- with $a.networkPolicy.apiServerIngressFrom }}
+        {{- toYaml . | nindent 8 }}
         {{- end }}
       ports:
         - port: {{ $port }}

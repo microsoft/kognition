@@ -75,7 +75,7 @@ it** unless it can prove three paths that, if blocked, look like an outage:
 
 | Path | Values |
 | --- | --- |
-| The kube-apiserver reaching the serving port | `actionAPI.networkPolicy.apiServerIngressCIDRs`, or `actionAPI.networkPolicy.ciliumApiServerIngress=true`. The kube-apiserver's address is not stable and on managed clusters is not a pod, so the chart cannot guess it. |
+| The kube-apiserver reaching the serving port | `actionAPI.networkPolicy.apiServerIngressCIDRs`, `actionAPI.networkPolicy.apiServerIngressFrom` (peers), or `actionAPI.networkPolicy.ciliumApiServerIngress=true`. The kube-apiserver's address is not stable and on managed clusters is not a pod, so the chart cannot guess it. **On AKS its traffic arrives from the `konnectivity-agent` pods in `kube-system`, and the Cilium `kube-apiserver` entity alone leaves the `APIService` `FailedDiscoveryCheck` with a timeout** (verified on AKS 1.35.9). Use `apiServerIngressFrom: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}, podSelector: {matchLabels: {app: konnectivity-agent}}}]`. |
 | The kubelet's probes | `networkPolicy.kubeletProbeIngressCIDRs` or `networkPolicy.ciliumHostProbeIngress=true`. |
 | The server reaching the Kubernetes API | `networkPolicy.kubernetesApiEgressCIDRs` or `networkPolicy.ciliumApiServerEgress=true`. |
 
@@ -152,13 +152,29 @@ a serving Secret and an `actionAPI.tls.caBundle` that holds both CAs, move the s
 to the new CA, and then drop the old one from the bundle. **It has not been exercised on a cluster**
 (see below), so rehearse it first.
 
-## Not verified yet
+## Verification status
 
-The chart's rendering and rules are tested as text and the server's behaviour is tested against an
-envtest API server. These are **not** verified on a running cluster, and are tracked in the ADR's
-acceptance list (slice 12): that the `APIService` reaches `Available` with the chart's certificate
-chain, how AKS, EKS and GKE answer the wildcard access review the approval relay makes, that a
-certificate renewal leaves the `APIService` `Available` while a client watches, the measured effect
-of stopping the server on discovery and namespace deletion on each platform, that cert-manager
-fills `ca.crt` in the webhook certificate's Secret the way the chart assumes, the CA rotation above,
-and the kube-apiserver's audit entries for the group.
+Verified on AKS 1.35.9 (Azure CNI with Cilium, cert-manager 1.21.3), 2026-12-13, from the chart in this
+repository:
+
+- The `APIService` reaches `Available` with the chart's certificate chain once the kube-apiserver's
+  path is admitted (the konnectivity agents, above). Before that it was `FailedDiscoveryCheck`.
+- Discovery lists the three resources, an invocation created through the API ran the Agent and
+  returned its output with token usage, and repeating the `clientToken` returned the same name.
+- Renewing the serving certificate (the Secret was deleted and cert-manager re-issued it) kept the
+  `caBundle` unchanged, and over 45 checks two seconds apart the `APIService` was never unavailable
+  and discovery never failed.
+- cert-manager fills `ca.crt` in the webhook certificate's Secret, and it is identical to `tls.crt`.
+- A decision posted through the API reached the resource webhook over its CA and token and was
+  answered by the webhook (`400 invalid identity`, the designed refusal of a `system:masters`
+  caller), so the relay path works. A decision by a real person was not tried.
+- The controller stamped `actions.kognition.dev/completed-at` on the finished instance.
+
+Not verified, and tracked in the ADR's acceptance list (slice 12): how EKS and GKE reach the server and
+answer the wildcard access review the approval relay makes; a decision recorded by a person; the
+measured effect of stopping the server on discovery and namespace deletion with this chart; the CA
+key rotation above; and the kube-apiserver's audit entries for the group.
+
+An upgrade with `helm upgrade` leaves the controller at the chart's zero replicas, because the
+installer's activation scales it up afterwards. Pass `k8sController.replicas` (or run the activation)
+or the controller stops and no Agent reconciles.

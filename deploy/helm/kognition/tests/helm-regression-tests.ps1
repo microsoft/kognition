@@ -1421,6 +1421,10 @@ Assert-HelmTemplateFails -SetValues ($actionBase + @("actionAPI.rbac.create=true
 # The network policy must let the kube-apiserver reach the serving port, or the group is unavailable cluster-wide.
 $actionNetworkBase = $actionBase + @("networkPolicy.enabled=true", "networkPolicy.kubeletProbeIngressCIDRs[0]=172.16.0.0/12", "networkPolicy.kubernetesApiEgressCIDRs[0]=10.0.0.1/32")
 Assert-HelmTemplateFails -SetValues $actionNetworkBase -Pattern @("apiServerIngressCIDRs") -TestName "Action API: a policy that would block the kube-apiserver is refused"
+# On AKS the kube-apiserver reaches the server through the konnectivity agents in kube-system, which no CIDR or entity names.
+$actionPeers = Invoke-HelmTemplate -SetValues ($actionNetworkBase + @('actionAPI.networkPolicy.apiServerIngressFrom[0].namespaceSelector.matchLabels.kubernetes\.io/metadata\.name=kube-system', "actionAPI.networkPolicy.apiServerIngressFrom[0].podSelector.matchLabels.app=konnectivity-agent"))
+Assert-RegexMatch (Get-RenderedObject $actionPeers "NetworkPolicy" $actionName "default") '(?s)from:\s*\r?\n\s*- namespaceSelector:\s*\r?\n\s*matchLabels:\s*\r?\n\s*kubernetes\.io/metadata\.name: kube-system\s*\r?\n\s*podSelector:\s*\r?\n\s*matchLabels:\s*\r?\n\s*app: konnectivity-agent\s*\r?\n\s*ports:\s*\r?\n\s*- port: 8443' "Action API: the pods that carry the kube-apiserver's traffic may reach the serving port"
+Assert-RegexNotMatch (Get-RenderedObject $actionPeers "NetworkPolicy" $actionName "default") 'ipBlock:\s*\r?\n\s*cidr: "10\.1' "Action API: peers alone add no address"
 $actionNetwork = Invoke-HelmTemplate -SetValues ($actionNetworkBase + @("actionAPI.networkPolicy.apiServerIngressCIDRs[0]=10.1.0.0/24"))
 $actionPolicy = Get-RenderedObject $actionNetwork "NetworkPolicy" $actionName "default"
 Assert-Contains $actionPolicy "cidr: `"10.1.0.0/24`"" "Action API: admits the reviewed kube-apiserver addresses"
