@@ -44,6 +44,9 @@ const (
 	kubeconfigEnv = "KOGNITION_ACCESS_KUBECONFIG"
 	phaseEnv      = "KOGNITION_ACCESS_PHASE"
 	crdDirEnv     = "KOGNITION_ACCESS_CRDS"
+	// actionAPIEnv is "1" when the chart installed the action API, which changes the roles the
+	// chart renders: kognition-chat holds no right on agentinstances then.
+	actionAPIEnv = "KOGNITION_ACCESS_ACTION_API"
 
 	// The harness creates principals and bindings, so it refuses any cluster that
 	// the script did not create for it.
@@ -86,6 +89,18 @@ type suite struct {
 var builtInRoles = []string{"view", "edit", "admin"}
 
 var s *suite
+
+// actionAPIEnabled says whether the chart under test installed the action API.
+var actionAPIEnabled = os.Getenv(actionAPIEnv) == "1"
+
+// permits is the catalog's answer for the chart under test: the roles the chart renders depend on
+// whether it installed the action API.
+func (st *suite) permits(role, kind, subresource, verb string) bool {
+	if actionAPIEnabled {
+		return st.catalog.Permits(role, kind, subresource, verb)
+	}
+	return st.catalog.PermitsWithoutActionAPI(role, kind, subresource, verb)
+}
 
 func TestMain(m *testing.M) {
 	path := os.Getenv(kubeconfigEnv)
@@ -397,7 +412,7 @@ func (st *suite) probe(role accesscatalog.Role) (authorizationv1.ResourceAttribu
 			continue
 		}
 		for _, verb := range standardVerbs {
-			if !st.catalog.PermitsWithoutActionAPI(role.Name, kind.Name, "", verb) {
+			if !st.permits(role.Name, kind.Name, "", verb) {
 				continue
 			}
 			namespace := ""
