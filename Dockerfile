@@ -43,6 +43,8 @@ RUN --mount=type=cache,id=kognition-go-build-${TARGETOS}-${TARGETARCH},target=/r
 RUN --mount=type=cache,id=kognition-go-build-${TARGETOS}-${TARGETARCH},target=/root/.cache/go-build,sharing=locked \
     CGO_ENABLED=0 go build -o /bin/kognition-knowledge-gateway ./cmd/kognition-knowledge-gateway
 RUN --mount=type=cache,id=kognition-go-build-${TARGETOS}-${TARGETARCH},target=/root/.cache/go-build,sharing=locked \
+    CGO_ENABLED=0 go build -o /bin/kognition-action-server ./cmd/kognition-action-server
+RUN --mount=type=cache,id=kognition-go-build-${TARGETOS}-${TARGETARCH},target=/root/.cache/go-build,sharing=locked \
     CGO_ENABLED=0 go build -o /bin/kognition-knowledge-azuresearch ./cmd/kognition-knowledge-azuresearch
 RUN --mount=type=cache,id=kognition-go-build-${TARGETOS}-${TARGETARCH},target=/root/.cache/go-build,sharing=locked \
     CGO_ENABLED=0 go build -o /bin/kognition-knowledge-pgvector ./cmd/kognition-knowledge-pgvector
@@ -145,6 +147,14 @@ COPY --from=builder /bin/kognition-knowledge-gateway /kognition-knowledge-gatewa
 EXPOSE 8095
 HEALTHCHECK NONE
 ENTRYPOINT ["/kognition-knowledge-gateway"]
+
+# --- Aggregated action API server (actions.kognition.dev) ---
+FROM runtime AS action-server
+USER 65532:65532
+COPY --from=builder /bin/kognition-action-server /kognition-action-server
+EXPOSE 8443 8081
+HEALTHCHECK NONE
+ENTRYPOINT ["/kognition-action-server"]
 
 # --- Azure AI Search Knowledge Provider ---
 FROM runtime AS knowledge-azuresearch

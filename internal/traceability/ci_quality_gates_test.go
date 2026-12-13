@@ -226,6 +226,7 @@ func TestReleasePublishesChartImagesAndRuntimeProfiles(test *testing.T) {
 		"knowledge-azuresearch":   "kognition-knowledge-azuresearch",
 		"knowledge-pgvector":      "kognition-knowledge-pgvector",
 		"workload-identity-proxy": "kognition-workload-identity-proxy",
+		"action-server":           "kognition-action-server",
 	}
 	seen := map[string]bool{}
 	for _, image := range workflow.Jobs["images"].Strategy.Matrix.Include {

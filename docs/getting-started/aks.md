@@ -120,6 +120,7 @@ these images; the default profile does not render any of them.
 | Optional image (target) | Used by |
 | ----- | ----- |
 | `kognition-knowledge-gateway` (`knowledge-gateway`) | `knowledgeGateway.enabled=true`, which is off by default |
+| `kognition-action-server` (`action-server`) | the aggregated action API, `actionAPI.enabled=true` ([ADR-0035](../adr/0035-aggregated-action-api.md)) |
 | `kognition-knowledge-pgvector` (`knowledge-pgvector`) | the provider adapter in the [knowledge provider chart](../knowledge-providers.md) (`adapter.enabled`) |
 | `kognition-knowledge-azuresearch` (`knowledge-azuresearch`) | the Azure AI Search provider chart |
 | `kognition-workload-identity-proxy` (`workload-identity-proxy`) | a sidecar colocated with an operator-managed worker ([runtime binding profiles](../runtime-binding-profiles.md)) |
