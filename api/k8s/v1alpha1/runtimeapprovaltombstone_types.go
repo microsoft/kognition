@@ -17,7 +17,7 @@ const (
 // +kubebuilder:object:root=true
 // +kubebuilder:printcolumn:name="Decision",type=string,JSONPath=`.spec.decisionState`
 // +kubebuilder:printcolumn:name="Execution",type=string,JSONPath=`.spec.executionState`
-// +kubebuilder:printcolumn:name="Retain Until",type=date,JSONPath=`.spec.retentionDeadline`
+// +kubebuilder:printcolumn:name="Retain Until",type=string,JSONPath=`.spec.retentionDeadline`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="self.spec == oldSelf.spec",message="RuntimeApprovalTombstone spec is immutable"
 type RuntimeApprovalTombstone struct {
