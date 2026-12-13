@@ -30,6 +30,9 @@ metadata:
     app.kubernetes.io/instance: {{ .Release.Name }}
 spec:
   type: ClusterIP
+  # An unready replica is the one whose state matters most: it does not trust the platform, the
+  # aggregator has stopped routing to it, and its gauge is the only sign. Scrape it anyway.
+  publishNotReadyAddresses: true
   selector:
     app.kubernetes.io/component: action-server
     app.kubernetes.io/instance: {{ .Release.Name }}
@@ -91,18 +94,19 @@ spec:
         {{- if $serviceMonitor.enabled }}
         - alert: KognitionActionAPINoReadyReplica
           expr: |
-            (sum(up{namespace={{ .Release.Namespace | quote }}, service="{{ $name }}-metrics"}) or vector(0)) < 1
+            (count(kognition_action_api_platform_trusted == 1) or vector(0)) < 1
           for: {{ $for }}
           labels: {severity: critical}
           annotations:
-            summary: No action API server replica is being scraped
+            summary: No action API server replica is ready
+            description: Every replica is down, not scraped, or does not trust the aggregation layer, so the APIService is unavailable.
         - alert: KognitionActionAPINotTrustingThePlatform
           expr: |
-            sum(rate(kognition_action_api_requests_refused_total{reason="not_ready"}[5m])) > 0
+            min(kognition_action_api_platform_trusted) == 0
           for: 10m
           labels: {severity: warning}
           annotations:
-            summary: The action API server is refusing requests because it does not trust the aggregation layer
+            summary: An action API server replica does not trust the aggregation layer, so it is not ready
             description: The kube-apiserver's request-header CA or allowed names did not validate. Check the extension-apiserver-authentication ConfigMap and actionAPI.aggregatorCommonNames.
         - alert: KognitionActionAPIServerErrors
           expr: |

@@ -21,8 +21,15 @@ file (never its private key) and a projected token with an audience of its own.
 {{- if ne .Values.mode "kubernetes" }}
 {{- fail "actionAPI.enabled needs mode=kubernetes: the action API is served in front of the Kubernetes API" }}
 {{- end }}
+{{- $name := include "kognition.actionAPIName" . }}
 {{- if not .Values.webhook.enabled }}
 {{- fail "actionAPI.enabled needs webhook.enabled=true: the admission webhook is what stops anyone but the action server from recording an owner (ADR-0035)" }}
+{{- end }}
+{{- if ne .Values.webhook.failurePolicy "Fail" }}
+{{- fail "actionAPI.enabled needs webhook.failurePolicy=Fail: with fail-open admission a CRD writer could forge the owner annotations and conversation ids the action API trusts during a webhook outage, so not even webhook.allowFailOpen permits it" }}
+{{- end }}
+{{- if or (eq $name (include "kognition.controllerServiceAccountName" .)) (eq $name (include "kognition.serviceAccountName" .)) }}
+{{- fail "actionAPI service account must be distinct from the controller and the shared platform service accounts: sharing one would give the server that principal's power, and admission applies the action server's rules to whoever holds the name" }}
 {{- end }}
 {{- if contains "://" $a.webhook.tokenAudience }}
 {{- fail "actionAPI.webhook.tokenAudience must not be a URL: the audience is the server's own, and a URL-shaped one is what the API server accepts" }}
@@ -45,7 +52,6 @@ file (never its private key) and a projected token with an audience of its own.
 {{- if and (not .Values.webhook.certManager.enabled) (not .Values.webhook.caBundle) }}
 {{- fail "actionAPI.enabled needs webhook.caBundle when webhook.certManager.enabled=false: the server verifies the resource webhook with its CA" }}
 {{- end }}
-{{- $name := include "kognition.actionAPIName" . }}
 {{- $limits := default (dict) $a.limits }}
 {{- $priorityName := ternary (default $name $a.priorityClass.name) ($a.priorityClass.name | default "") $a.priorityClass.create }}
 {{- $selector := dict "app.kubernetes.io/component" "action-server" "app.kubernetes.io/instance" .Release.Name }}
@@ -244,7 +250,7 @@ spec:
           projected:
             sources:
               - serviceAccountToken:
-                  audience: {{ $a.webhook.tokenAudience }}
+                  audience: {{ $a.webhook.tokenAudience | quote }}
                   expirationSeconds: {{ int $a.webhook.tokenExpirationSeconds }}
                   path: token
         - name: tmp

@@ -1306,7 +1306,7 @@ Assert-Contains $actionDeployment "value: /var/run/kognition/tls/tls.key" "Actio
 Assert-Contains $actionDeployment 'value: "https://test-release-kognition-webhook.default.svc"' "Action API: calls the resource webhook over https by its Service name"
 Assert-Contains $actionDeployment "value: /var/run/kognition/webhook-ca/ca.crt" "Action API: verifies the webhook with the CA file"
 Assert-Contains $actionDeployment "value: /var/run/kognition/webhook-token/token" "Action API: presents the projected token"
-Assert-RegexMatch $actionDeployment '(?s)serviceAccountToken:\s*\r?\n\s*audience: kognition-action-server\s*\r?\n\s*expirationSeconds: 600\s*\r?\n\s*path: token' "Action API: the webhook token has an audience of its own and is rotated"
+Assert-RegexMatch $actionDeployment '(?s)serviceAccountToken:\s*\r?\n\s*audience: "kognition-action-server"\s*\r?\n\s*expirationSeconds: 600\s*\r?\n\s*path: token' "Action API: the webhook token has an audience of its own and is rotated"
 Assert-RegexMatch $actionDeployment '(?s)name: webhook-ca\s*\r?\n\s*secret:\s*\r?\n\s*secretName: test-release-kognition-webhook-tls\s*\r?\n\s*items:\s*\r?\n\s*- key: tls\.crt\s*\r?\n\s*path: ca\.crt' "Action API: gets the webhook's certificate, as its CA"
 Assert-RegexNotMatch $actionDeployment 'secretName: test-release-kognition-webhook-tls\s*\r?\n\s*items:\s*\r?\n(?:\s*- key: [a-z.]+\s*\r?\n\s*path: [a-z.]+\s*\r?\n)*?\s*- key: tls\.key' "Action API: never mounts the webhook's private key"
 Assert-RegexMatch $actionDeployment '(?s)name: tls\s*\r?\n\s*secret:\s*\r?\n\s*secretName: test-release-kognition-action-server-tls' "Action API: serves with the certificate cert-manager issues"
@@ -1417,6 +1417,15 @@ Assert-HelmTemplateFails -SetValues ($actionBase + @("actionAPI.probePort=8443")
 Assert-HelmTemplateFails -SetValues ($actionBase + @("actionAPI.apiService.groupPriorityMinimum=0")) -Pattern @("/actionAPI/apiService/groupPriorityMinimum") -TestName "Action API: an out-of-range priority is refused"
 Assert-HelmTemplateFails -SetValues ($actionBase + @("actionAPI.serviceAccount.name=test-release-kognition-controller")) -Pattern @("serviceAccount", "additional properties") -TestName "Action API: its account cannot be pointed at a privileged one"
 Assert-HelmTemplateFails -SetValues ($actionBase + @("actionAPI.rbac.create=true")) -Pattern @("rbac", "additional properties") -TestName "Action API: no further RBAC can be requested for it"
+# Fail-open admission would let a CRD writer forge the owner annotations the server trusts, so not even the general opt-out is honoured.
+Assert-HelmTemplateFails -SetValues ($actionBase + @("webhook.failurePolicy=Ignore", "webhook.allowFailOpen=true")) -Pattern @("actionAPI.enabled needs webhook.failurePolicy=Fail") -TestName "Action API: needs fail-closed admission, even with the fail-open opt-out"
+# The account is what admission recognises, so it must not be one the chart already gives power to.
+Assert-HelmTemplateFails -SetValues ($actionBase + @("k8sController.serviceAccount.name=$actionName")) -Pattern @("actionAPI service account must be distinct") -TestName "Action API: its account cannot be the controller's"
+Assert-HelmTemplateFails -SetValues ($actionBase + @("serviceAccount.name=$actionName")) -Pattern @("actionAPI service account must be distinct") -TestName "Action API: its account cannot be the shared platform one"
+# An audience that is a YAML number must still reach the projected token as a string.
+$numericAudience = (& helm template test-release $ChartPath --kube-version 1.30.3 --set mode=kubernetes --set actionAPI.enabled=true --set-string actionAPI.webhook.tokenAudience=123 2>&1) -join "`n"
+Assert-Contains (Get-RenderedObject $numericAudience "Deployment" $actionName "default") 'audience: "123"' "Action API: a numeric audience is a string in the projected token"
+Assert-Contains (Get-RenderedObject $numericAudience "Deployment" "test-release-kognition-webhook" "default") 'value: "123"' "Action API: and the same string in the webhook's environment"
 
 # The network policy must let the kube-apiserver reach the serving port, or the group is unavailable cluster-wide.
 $actionNetworkBase = $actionBase + @("networkPolicy.enabled=true", "networkPolicy.kubeletProbeIngressCIDRs[0]=172.16.0.0/12", "networkPolicy.kubernetesApiEgressCIDRs[0]=10.0.0.1/32")
@@ -1459,7 +1468,10 @@ Assert-Contains $actionRulesOnly "alert: KognitionActionAPIServingCertificateExp
 foreach ($alert in @("KognitionActionAPINoReadyReplica", "KognitionActionAPINotTrustingThePlatform", "KognitionActionAPIServerErrors")) {
     Assert-NotContains $actionRulesOnly "alert: $alert" "Action API: $alert reads the server's own series, so it does not render when nothing scrapes it (it would page for a healthy server)"
 }
-Assert-Contains $actionRules 'kognition_action_api_requests_refused_total{reason="not_ready"}' "Action API: the platform-trust alert uses the server's metric"
+Assert-Contains $actionRules 'min(kognition_action_api_platform_trusted) == 0' "Action API: the platform-trust alert reads the state, not the refused traffic that stops once the replica is unready"
+Assert-Contains $actionRules '(count(kognition_action_api_platform_trusted == 1) or vector(0)) < 1' "Action API: no replica that trusts the platform, which covers a replica that is down or unready"
+Assert-NotContains $actionRules 'requests_refused_total{reason="not_ready"}' "Action API: no alert depends on traffic that stops when the replica becomes unready"
+Assert-Contains (Get-RenderedObject $actionMonitoring "Service" "$actionName-metrics" "default") "publishNotReadyAddresses: true" "Action API: an unready replica is still scraped, or its distrust would be invisible"
 Assert-Contains (Get-RenderedObject $actionMonitoring "ConfigMap" "$actionName-dashboard" "default") "kognition_action_api_actions_total" "Action API: a dashboard of the server's requests"
 Assert-NotContains $action "kind: ServiceMonitor" "Action API: no ServiceMonitor unless asked"
 Assert-NotContains $action "kind: PrometheusRule" "Action API: no alert rules unless asked"

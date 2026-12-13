@@ -43,6 +43,12 @@ data:
           "targets": [{"expr": "sum by (resource, verb) (rate(kognition_action_api_actions_total[5m]))"}]
         },
         {
+          "title": "Replicas that trust the platform",
+          "type": "stat",
+          "gridPos": {"h": 8, "w": 6, "x": 0, "y": 16},
+          "targets": [{"expr": "sum(kognition_action_api_platform_trusted)"}]
+        },
+        {
           "title": "Refused before an action",
           "type": "timeseries",
           "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
