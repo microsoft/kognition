@@ -194,22 +194,26 @@ who; the audit log names the person for every decision and reconciliation that c
 approval.
 
 The webhook's pods serve metrics only when `observability.metrics.serviceMonitor.enabled` is true,
-as the controller's do: then they listen on `8080`, the chart renders a `Service` and a
-`ServiceMonitor` named `<release>-kognition-webhook`, and the webhook's `NetworkPolicy` admits the
-scrape. Without it the counter exists and nothing can read it, so enable it before you start the
-period you are measuring.
+as the controller's do: then they listen on `8080`, the chart renders a `Service`
+(`<release>-kognition-webhook-metrics`) and a `ServiceMonitor` (`<release>-kognition-webhook`), and the
+webhook's `NetworkPolicy` admits the scrape. Without it the counter exists and nothing can read it,
+so enable it before you start the period you are measuring.
 
 Calls that sent no credential or a rejected one, such as a scanner, are in the counter too, so a
 count of the bearer-token channel is not zero on an exposed endpoint. Use the credentials that were
-accepted:
+accepted. A series appears when its first call arrives, with the value 1, so `increase` over the
+period would read that first call as zero, and every webhook pod starts its own series. Ask for any
+series that rose above zero instead:
 
 ```promql
-sum by (credential) (increase(kognition_runtime_approval_requests_total{channel="bearer-token", credential=~"person|service-account"}[30d]))
+max_over_time(kognition_runtime_approval_requests_total{channel="bearer-token", credential=~"person|service-account"}[30d]) > 0
 ```
 
-An empty result for the period you chose is the criterion. A non-zero `service-account` or `person`
-count is expected for as long as a cluster administrator or an automation decides there, and is not
-an error. The endpoints are not retired today, and the criteria do not cover those callers.
+Each result is one pod, endpoint, credential kind and status that saw a call in the period. No
+result for the period you chose is the criterion. The value is a floor, not the number of calls,
+because a restarted pod starts again from zero. A result with `service-account` or `person` is
+expected for as long as a cluster administrator or an automation decides there, and is not an
+error. The endpoints are not retired today, and the criteria do not cover those callers.
 
 ## Certificates
 

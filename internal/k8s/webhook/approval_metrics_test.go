@@ -84,6 +84,13 @@ func TestApprovalEndpointsCountEveryCallByTheCredentialThatMadeIt(t *testing.T) 
 			},
 			endpoint: DelegatedRuntimeApprovalDecisionPath, channel: delegated, credential: "action-server", code: "200",
 		},
+		"a relayed decision with no token at all": {
+			call: func(e loggedEndpoints) {
+				refusing := NewDelegatedRuntimeApprovalDecisionHandler(delegatedTestConfig(), &recordingTokenReviewer{response: &authenticationv1.TokenReview{}}, e.access, e.store)
+				post(refusing, DelegatedRuntimeApprovalDecisionPath, delegatedDecisionBody(attestedPerson("carol"), "inv-1", 7), "")
+			},
+			endpoint: DelegatedRuntimeApprovalDecisionPath, channel: delegated, credential: "none", code: "401",
+		},
 		"a relayed decision with a token that is not the server's": {
 			call: func(e loggedEndpoints) {
 				refusing := NewDelegatedRuntimeApprovalDecisionHandler(delegatedTestConfig(), &recordingTokenReviewer{response: &authenticationv1.TokenReview{}}, e.access, e.store)
@@ -100,6 +107,31 @@ func TestApprovalEndpointsCountEveryCallByTheCredentialThatMadeIt(t *testing.T) 
 				t.Fatalf("%s %s %s %s counted %v times, want once", test.endpoint, test.channel, test.credential, test.code, got)
 			}
 		})
+	}
+}
+
+// A call that ends in a panic is still a call. net/http recovers it and answers nothing countable, so
+// without this the use that mattered most, a handler that failed after the credential was accepted,
+// would leave no trace in the number the retirement is judged by.
+func TestApprovalCounterCountsACallWhoseHandlerPanicsAndLetsThePanicThrough(t *testing.T) {
+	const endpoint = "/runtimeapprovals/test-panic"
+	before := countOf(endpoint, runtimeapproval.ChannelBearerToken, credentialPerson, "500")
+	logger := newApprovalLogger(endpoint, runtimeapproval.ChannelBearerToken)
+	request := httptest.NewRequest(http.MethodPost, endpoint, nil)
+
+	recovered := func() (value any) {
+		defer func() { value = recover() }()
+		logger.serve(httptest.NewRecorder(), request, func(_ http.ResponseWriter, _ *http.Request, trace *approvalTrace) {
+			trace.credential = credentialPerson
+			panic("boom")
+		})
+		return nil
+	}()
+	if recovered != "boom" {
+		t.Fatalf("the panic did not reach the server: %v", recovered)
+	}
+	if got := countOf(endpoint, runtimeapproval.ChannelBearerToken, credentialPerson, "500") - before; got != 1 {
+		t.Fatalf("the panicking call was counted %v times, want once", got)
 	}
 }
 

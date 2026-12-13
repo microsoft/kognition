@@ -60,11 +60,14 @@ const (
 )
 
 // noteServerCredential records what authenticating the action server's token came to: the server, a
-// token that was refused (not the server's, or not valid), or no answer at all.
-func (t *approvalTrace) noteServerCredential(refusal *actionrules.Error) {
+// token that was refused (not the server's, or not valid), or no credential at all, which is counted
+// as none, as it is on the bearer-token endpoints.
+func (t *approvalTrace) noteServerCredential(refusal *actionrules.Error, authorization string) {
 	switch {
 	case refusal == nil:
 		t.credential = credentialActionServer
+	case bearerToken(authorization) == "":
+		t.credential = credentialNone
 	case refusal.Kind == actionrules.KindUnauthenticated || refusal.Kind == actionrules.KindForbidden:
 		t.credential = credentialRejected
 	}
@@ -160,7 +163,16 @@ func (l approvalLogger) serve(response http.ResponseWriter, request *http.Reques
 	}
 	recorder := &statusRecorder{ResponseWriter: response, status: http.StatusOK}
 	trace := &approvalTrace{}
+	// A handler that panics is still a call: net/http recovers it and answers nothing that could be
+	// counted, so the call is counted as a 500 and the panic goes on to the server.
+	finished := false
+	defer func() {
+		if !finished {
+			l.write(request, http.StatusInternalServerError, trace)
+		}
+	}()
 	handle(recorder, request, trace)
+	finished = true
 	l.write(request, recorder.status, trace)
 }
 
