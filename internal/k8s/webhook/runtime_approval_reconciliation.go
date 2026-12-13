@@ -129,11 +129,13 @@ func (h *RuntimeApprovalReconciliationHandler) serve(response http.ResponseWrite
 		return
 	}
 	if tokenReview == nil || !tokenReview.Status.Authenticated || tokenReview.Status.User.Username == "" {
+		trace.credential = credentialRejected
 		trace.refuse(response, http.StatusUnauthorized, "invalid credentials", "credential not accepted", nil)
 		return
 	}
 
 	user := tokenReview.Status.User
+	trace.credential = bearerCredential(user.Username)
 	caller := actionrules.Caller{Username: user.Username, UID: user.UID, Groups: user.Groups, Extra: callerExtra(user.Extra)}
 	approval, refusal := h.reconciler.Reconcile(request.Context(), caller, reconcileRequest)
 	if refusal != nil {

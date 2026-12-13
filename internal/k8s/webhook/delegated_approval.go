@@ -281,8 +281,10 @@ func (h *DelegatedRuntimeApprovalDecisionHandler) serve(response http.ResponseWr
 		trace.refuseWith(response, refusal)
 		return
 	}
-	if refusal := h.authenticator.authenticate(request.Context(), request.Header.Get("Authorization")); refusal != nil {
-		trace.refuseWith(response, refusal)
+	serverRefusal := h.authenticator.authenticate(request.Context(), request.Header.Get("Authorization"))
+	trace.noteServerCredential(serverRefusal)
+	if serverRefusal != nil {
+		trace.refuseWith(response, serverRefusal)
 		return
 	}
 	approval, refusal := h.decider.Decide(request.Context(), caller, decisionRequest)
@@ -364,8 +366,10 @@ func (h *DelegatedRuntimeApprovalReconciliationHandler) serve(response http.Resp
 		trace.refuseWith(response, refusal)
 		return
 	}
-	if refusal := h.authenticator.authenticate(request.Context(), request.Header.Get("Authorization")); refusal != nil {
-		trace.refuseWith(response, refusal)
+	serverRefusal := h.authenticator.authenticate(request.Context(), request.Header.Get("Authorization"))
+	trace.noteServerCredential(serverRefusal)
+	if serverRefusal != nil {
+		trace.refuseWith(response, serverRefusal)
 		return
 	}
 	approval, refusal := h.reconciler.Reconcile(request.Context(), caller, reconcileRequest)

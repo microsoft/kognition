@@ -6,9 +6,13 @@ package webhook
 import (
 	"net/http"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"go.uber.org/zap"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"github.com/kognition-ai/kognition/internal/actionrules"
 	"github.com/kognition-ai/kognition/internal/requestid"
@@ -34,6 +38,64 @@ type approvalTrace struct {
 	// refusal is the shared rules' refusal, when they refused it.
 	refusal *actionrules.Error
 	cause   error
+	// credential is the kind of credential the call carried, for the counter. Empty is credentialNone.
+	credential string
+}
+
+// The kinds of credential a call is counted under. They name a kind and never a caller: a metric
+// label is not access controlled the way the audit log is.
+const (
+	// credentialNone is a call with no credential identified: none sent, a malformed request refused
+	// before the credential was looked at, or an authentication that could not be asked.
+	credentialNone = "none"
+	// credentialRejected is a credential the cluster, or the webhook, did not accept.
+	credentialRejected = "rejected"
+	// credentialPerson is an authenticated username that is not a service account. It includes a
+	// cluster administrator, who decides here because the action API refuses a wildcard grant.
+	credentialPerson = "person"
+	// credentialServiceAccount is an authenticated service account.
+	credentialServiceAccount = "service-account"
+	// credentialActionServer is the action server, relaying a person's decision.
+	credentialActionServer = "action-server"
+)
+
+// noteServerCredential records what authenticating the action server's token came to: the server, a
+// token that was refused (not the server's, or not valid), or no answer at all.
+func (t *approvalTrace) noteServerCredential(refusal *actionrules.Error) {
+	switch {
+	case refusal == nil:
+		t.credential = credentialActionServer
+	case refusal.Kind == actionrules.KindUnauthenticated || refusal.Kind == actionrules.KindForbidden:
+		t.credential = credentialRejected
+	}
+}
+
+// bearerCredential classifies an authenticated username.
+func bearerCredential(username string) string {
+	if strings.HasPrefix(username, "system:serviceaccount:") {
+		return credentialServiceAccount
+	}
+	return credentialPerson
+}
+
+var (
+	approvalRequestsOnce sync.Once
+	approvalRequestsVec  *prometheus.CounterVec
+)
+
+// approvalRequests counts every call to an approval endpoint by the endpoint, the channel, the kind of
+// credential and the status. It is what the retirement of the bearer-token endpoints is measured by
+// (ADR-0035, OD-7g): nobody using them, over the period the owners set, is a criterion, and the log
+// line cannot be queried for that. It is registered where the controller's metrics endpoint serves it.
+func approvalRequests() *prometheus.CounterVec {
+	approvalRequestsOnce.Do(func() {
+		approvalRequestsVec = prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "kognition_runtime_approval_requests_total",
+			Help: "Calls to the runtime approval endpoints by endpoint, channel (bearer-token or action-api), kind of credential and HTTP status.",
+		}, []string{"endpoint", "channel", "credential", "code"})
+		ctrlmetrics.Registry.MustRegister(approvalRequestsVec)
+	})
+	return approvalRequestsVec
 }
 
 // target records the approval a call is about. Call it only with names the rules have validated.
@@ -103,6 +165,11 @@ func (l approvalLogger) serve(response http.ResponseWriter, request *http.Reques
 }
 
 func (l approvalLogger) write(request *http.Request, status int, trace *approvalTrace) {
+	credential := trace.credential
+	if credential == "" {
+		credential = credentialNone
+	}
+	approvalRequests().WithLabelValues(l.endpoint, l.channel, credential, strconv.Itoa(status)).Inc()
 	fields := []zap.Field{
 		zap.String("endpoint", l.endpoint), zap.String("channel", l.channel), zap.Int("status", status),
 		zap.String("remoteAddr", request.RemoteAddr), requestid.ZapField(request.Context()),
