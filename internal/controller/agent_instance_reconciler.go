@@ -939,10 +939,10 @@ func (r *AgentInstanceReconciler) handleDeletion(ctx context.Context, instance *
 	if instance.Status.Phase == v1alpha1.PhaseReady || instance.Status.Phase == v1alpha1.PhaseFailed {
 		if err := r.finishTerminalAccounting(ctx, instance); err != nil {
 			if instance.ObjectMeta.DeletionTimestamp != nil && time.Since(*instance.ObjectMeta.DeletionTimestamp) < terminalAccountingGrace {
-				log.Warn("terminal accounting failed; keeping the finalizer and retrying", zap.Error(err))
+				log.Warn("terminal accounting failed; keeping the finalizer and retrying")
 				return Result{RequeueAfter: terminalAccountingRetry}, nil
 			}
-			log.Warn("terminal accounting did not complete within the grace period; releasing the instance without it", zap.Error(err))
+			log.Warn("terminal accounting did not complete within the grace period; releasing the instance without it")
 		}
 	}
 
