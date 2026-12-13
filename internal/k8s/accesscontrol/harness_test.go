@@ -266,7 +266,7 @@ func (h *harness) probeAttributes(role accesscatalog.Role) (authorizationv1.Reso
 	for _, kind := range h.catalog.Kinds {
 		for _, sub := range []string{"", "status", "decision", "reconcile"} {
 			for _, verb := range []string{"get", "create", "use", "invoke", "approve", "reconcile", "update"} {
-				if h.catalog.Permits(role.Name, kind.Name, sub, verb) {
+				if h.catalog.PermitsWithoutActionAPI(role.Name, kind.Name, sub, verb) {
 					namespace := ""
 					if role.Binding == accesscatalog.BindingNamespace && kind.Scope == accesscatalog.ScopeNamespaced {
 						namespace = nsA

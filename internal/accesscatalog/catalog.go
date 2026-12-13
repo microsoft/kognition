@@ -114,6 +114,12 @@ type Grant struct {
 	APIGroup      string
 	Resources     []string
 	ResourceNames []string
+	// OnlyWithoutActionAPI marks a grant the role holds only while the cluster does not serve the
+	// action API, which the chart reports as actionAPI.enabled being false. The catalog's own view of
+	// a role (PolicyRules, Permits, ClusterRoles) is the one the action API runs against and leaves
+	// the grant out. The chart renders it behind that condition, and WithoutActionAPIRules and
+	// PermitsWithoutActionAPI describe it.
+	OnlyWithoutActionAPI bool
 }
 
 // Role is one human ClusterRole.
@@ -306,10 +312,12 @@ func shippedRoles() []Role {
 		},
 		{
 			Name: "kognition-chat", Binding: BindingNamespace,
-			Summary: "Chat with agents the caller may invoke. Holders can read every chat result in the namespace until the clients use the action API.",
+			Summary: "Chat with agents the caller may invoke. With the action API a holder reads only their own results; without it, a holder can read every chat result in the namespace.",
 			Grants: []Grant{
-				{Kinds: []string{"AgentInstance"}, Verbs: []string{"create", "get"}},
 				{Actions: []string{"AgentInvocation"}, Verbs: []string{"create", "get"}},
+				// Where the cluster does not serve the action API the clients use the direct path
+				// (ADR-0031 option C, namespace-wide visibility accepted).
+				{Kinds: []string{"AgentInstance"}, Verbs: []string{"create", "get"}, OnlyWithoutActionAPI: true},
 			},
 		},
 		{

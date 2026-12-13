@@ -110,7 +110,7 @@ func attempt(ctx context.Context, p *principal, crd accesscatalog.ShippedCRD, na
 // bound with a RoleBinding applies only in that namespace and never to
 // cluster-scoped kinds.
 func (h *harness) expected(role accesscatalog.Role, crd accesscatalog.ShippedCRD, namespace, sub, verb string) bool {
-	if !h.catalog.Permits(role.Name, crd.Kind, sub, verb) {
+	if !h.catalog.PermitsWithoutActionAPI(role.Name, crd.Kind, sub, verb) {
 		return false
 	}
 	if role.Binding == accesscatalog.BindingNamespace {

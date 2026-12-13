@@ -129,8 +129,9 @@ func TestChatIsAuthorizedAgainstRealRBAC(t *testing.T) {
 		}
 	})
 
-	// Documented limitation (OD-1 option C): RBAC cannot scope reads to the creator,
-	// so a chat holder can read any instance in its namespace by name, in line with
+	// Documented limitation (OD-1 option C), which holds only where the cluster does not serve the
+	// action API (the harness installs the chart's default, which does not): RBAC cannot scope reads
+	// to the creator, so a chat holder can read any instance in its namespace by name, in line with
 	// kognition-run-viewer and kognition-auditor. Pinned so a change is deliberate.
 	t.Run("characterization: chat results are readable namespace-wide, not across namespaces", func(t *testing.T) {
 		if !mustReview(t, chat, instanceAttrs("get", "someone-elses-conversation")) {

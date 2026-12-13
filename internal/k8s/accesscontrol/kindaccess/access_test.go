@@ -55,7 +55,7 @@ func namespacesFor(crd accesscatalog.ShippedCRD) []string {
 // expected is the catalog's answer, including how the binding is scoped: a role
 // bound in team-a applies only there and never to cluster-scoped kinds.
 func expected(role accesscatalog.Role, crd accesscatalog.ShippedCRD, namespace, subresource, verb string) bool {
-	if !s.catalog.Permits(role.Name, crd.Kind, subresource, verb) {
+	if !s.catalog.PermitsWithoutActionAPI(role.Name, crd.Kind, subresource, verb) {
 		return false
 	}
 	if role.Binding == accesscatalog.BindingNamespace {
@@ -435,7 +435,7 @@ func builtInExpected(builtin string, crd accesscatalog.ShippedCRD, namespace, su
 		targets["edit"] = true
 	}
 	for _, role := range s.catalog.Roles {
-		if targets[role.AggregateTo] && s.catalog.Permits(role.Name, crd.Kind, subresource, verb) {
+		if targets[role.AggregateTo] && s.catalog.PermitsWithoutActionAPI(role.Name, crd.Kind, subresource, verb) {
 			return true
 		}
 	}
@@ -555,7 +555,7 @@ func TestAuthListAndCanIAgreeWithTheClusterForBothCredentialTypes(t *testing.T) 
 						continue
 					}
 					for _, verb := range allVerbs {
-						if s.catalog.Permits(role.Name, kind.Name, "", verb) && !listed[kind.Resource][verb] {
+						if s.catalog.PermitsWithoutActionAPI(role.Name, kind.Name, "", verb) && !listed[kind.Resource][verb] {
 							t.Errorf("auth list omits %s on %s, which the role allows", verb, kind.Resource)
 						}
 					}

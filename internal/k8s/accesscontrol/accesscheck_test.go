@@ -90,7 +90,7 @@ func TestAccessCheckAgreesWithTheClusterForEveryRole(t *testing.T) {
 					continue
 				}
 				for _, verb := range standardVerbs {
-					if h.catalog.Permits(role.Name, kind.Name, "", verb) && !listed[kind.Resource][verb] {
+					if h.catalog.PermitsWithoutActionAPI(role.Name, kind.Name, "", verb) && !listed[kind.Resource][verb] {
 						t.Errorf("auth list omits %s on %s, which the role allows", verb, kind.Resource)
 					}
 				}

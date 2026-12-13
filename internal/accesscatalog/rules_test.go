@@ -110,10 +110,9 @@ func expectedRoles() []expectedRole {
 			{kinds: []string{"Workflow"}, verbs: []string{"use"}},
 			{kinds: []string{"Agent"}, verbs: []string{"invoke"}},
 		}},
-		// Chat keeps its direct instance rights until the CLI and Studio move to the action
-		// API in the same change that removes them (ADR-0035 OD-7f).
+		// With the action API chat holds only its own invocations. Where the cluster does not
+		// serve it, chat also keeps the direct instance rights (expectedWithoutActionAPI).
 		{name: "kognition-chat", binding: BindingNamespace, grants: []expectedGrant{
-			{kinds: []string{"AgentInstance"}, verbs: []string{"create", "get"}},
 			{actions: []string{"AgentInvocation"}, verbs: []string{"create", "get"}},
 		}},
 		{name: "kognition-invoker", binding: BindingNamespace, grants: []expectedGrant{
@@ -160,6 +159,13 @@ func (r expectedRole) allows(kind, sub, verb string) bool {
 		}
 	}
 	return false
+}
+
+// expectedWithoutActionAPI is what a role holds beyond expectedRoles where the cluster does not serve
+// the action API (ADR-0035 OD-7f, as decided for a default install, where the action API is off).
+// Chat keeps the direct path that ADR-0031 option C gave it.
+var expectedWithoutActionAPI = map[string][]expectedGrant{
+	"kognition-chat": {{kinds: []string{"AgentInstance"}, verbs: []string{"create", "get"}}},
 }
 
 func (r expectedRole) allowsAction(action, verb string) bool {
@@ -281,6 +287,43 @@ func subSuffix(sub string) string {
 		return ""
 	}
 	return "/" + sub
+}
+
+// Where the cluster does not serve the action API, a role holds what it always holds plus the extra
+// grants the plan names, and nothing else. Both the generated rules and Permits answer the same.
+func TestRulesWithoutTheActionAPIAddExactlyThePlannedGrants(t *testing.T) {
+	plurals := pluralByKind(t)
+	catalog := Default()
+	for _, role := range expectedRoles() {
+		t.Run(role.name, func(t *testing.T) {
+			extra := expectedRole{grants: expectedWithoutActionAPI[role.name]}
+			rules, err := catalog.WithoutActionAPIRules(role.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(extra.grants) == 0 && len(rules) != 0 {
+				t.Fatalf("%s holds %d extra rules without the action API, the plan has none", role.name, len(rules))
+			}
+			for kind := range expectedClasses {
+				for _, sub := range requestSubresources {
+					for _, verb := range requestVerbs {
+						want := role.allows(kind, sub, verb) || extra.allows(kind, sub, verb)
+						if got := catalog.PermitsWithoutActionAPI(role.name, kind, sub, verb); got != want {
+							t.Errorf("%s %s%s without the action API: Permits=%v, plan says %v", verb, kind, subSuffix(sub), got, want)
+						}
+						if inExtra := ruleAllows(rules, APIGroup, resourceFor(plurals[kind], sub), verb, ""); inExtra != extra.allows(kind, sub, verb) {
+							t.Errorf("%s %s%s: extra rules allow=%v, plan says %v", verb, kind, subSuffix(sub), inExtra, extra.allows(kind, sub, verb))
+						}
+					}
+				}
+			}
+			for action := range expectedActions {
+				if catalog.PermitsAction(role.name, action, "create") != role.allowsAction(action, "create") {
+					t.Errorf("%s: the action API grants changed with the action API off", role.name)
+				}
+			}
+		})
+	}
 }
 
 // requireCatalog fails loops over an empty catalog, which would pass vacuously.
