@@ -1,0 +1,51 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+{{- $observability := default (dict) .Values.observability }}
+{{- $metrics := default (dict) $observability.metrics }}
+{{- $serviceMonitor := default (dict) $metrics.serviceMonitor }}
+{{- if and (eq .Values.mode "kubernetes") .Values.webhook.enabled $serviceMonitor.enabled }}
+# The resource webhooks serve the call counter of the approval endpoints, which the retirement of the
+# bearer-token endpoints is measured by (ADR-0035, OD-7g). The pods serve metrics only when this is on.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "kognition.fullname" . }}-webhook-metrics
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+    app.kubernetes.io/component: resource-webhooks
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  selector:
+    app.kubernetes.io/component: resource-webhooks
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: metrics
+      port: 8080
+      targetPort: metrics
+      protocol: TCP
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "kognition.fullname" . }}-webhook
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+    {{- with $serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: resource-webhooks
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  namespaceSelector:
+    matchNames: [{{ .Release.Namespace | quote }}]
+  endpoints:
+    - port: metrics
+      path: /metrics
+      honorLabels: true
+      interval: {{ default "30s" $serviceMonitor.interval | quote }}
+{{- end }}

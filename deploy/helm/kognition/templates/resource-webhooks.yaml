@@ -3,6 +3,7 @@
 
 {{- if and (eq .Values.mode "kubernetes") .Values.webhook.enabled }}
 {{- $name := printf "%s-webhook" (include "kognition.fullname" .) }}
+{{- $webhookScraped := dig "metrics" "serviceMonitor" "enabled" false (default (dict) .Values.observability) }}
 {{- $controller := include "kognition.controllerServiceAccountName" . }}
 {{- if or (eq $name $controller) (eq $name (include "kognition.serviceAccountName" .)) }}
 {{- fail "resource webhook ServiceAccount must be distinct from controller and platform identities" }}
@@ -132,7 +133,7 @@ spec:
         - name: resource-webhooks
           image: {{ include "kognition.image" (dict "image" .Values.k8sController.image "defaultTag" .Chart.AppVersion "global" .Values.global) }}
           imagePullPolicy: {{ .Values.k8sController.image.pullPolicy }}
-          args: ["resource-webhooks", "--leader-elect=false", "--metrics-bind-address=0"]
+          args: ["resource-webhooks", "--leader-elect=false", "--metrics-bind-address={{ ternary ":8080" "0" $webhookScraped }}"]
           securityContext:
             {{- toYaml .Values.containerSecurityContext | nindent 12 }}
           env:
@@ -185,6 +186,10 @@ spec:
               containerPort: 9443
             - name: health
               containerPort: 8081
+            {{- if $webhookScraped }}
+            - name: metrics
+              containerPort: 8080
+            {{- end }}
           volumeMounts:
             {{- include "kognition.artifactSigningMount" . | nindent 12 }}
             - name: webhook-tls
@@ -231,6 +236,12 @@ spec:
     - ports:
         - port: 9443
           protocol: TCP
+    {{- if $webhookScraped }}
+    # Metrics, from scrapers whose source addresses vary by cluster, as for the controller's.
+    - ports:
+        - port: 8080
+          protocol: TCP
+    {{- end }}
     {{- include "kognition.kubeletProbeIngress" (dict "cidrs" .Values.networkPolicy.kubeletProbeIngressCIDRs "port" 8081) | nindent 4 }}
   egress:
     - ports:
