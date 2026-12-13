@@ -139,27 +139,4 @@ spec:
       k8s:app.kubernetes.io/instance: {{ .Release.Name }}
   {{- include "kognition.ciliumProbeIngress" (dict "port" $probePort) | nindent 2 }}
 {{- end }}
-{{- if .Values.networkPolicy.ciliumApiServerEgress }}
----
-# Cilium: reach the Kubernetes API by entity, wherever its endpoints are.
-apiVersion: cilium.io/v2
-kind: CiliumNetworkPolicy
-metadata:
-  name: {{ $name }}-kubernetes-api
-  namespace: {{ .Release.Namespace }}
-  {{- include "kognition.ciliumProbeOwnership" . | nindent 2 }}
-spec:
-  endpointSelector:
-    matchLabels:
-      k8s:app.kubernetes.io/component: action-server
-      k8s:app.kubernetes.io/instance: {{ .Release.Name }}
-  egress:
-    - toEntities: [host, kube-apiserver]
-      toPorts:
-        - ports:
-            - port: "443"
-              protocol: TCP
-            - port: "6443"
-              protocol: TCP
-{{- end }}
 {{- end }}

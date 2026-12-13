@@ -35,6 +35,7 @@ type Manifest struct {
 	Deployment            string
 	Guard                 string
 	KnowledgeGateway      bool `json:",omitempty"`
+	ActionServer          bool `json:",omitempty"`
 	Namespaces            []string
 	Objects               []*unstructured.Unstructured
 	digest                [sha256.Size]byte
@@ -46,6 +47,7 @@ func Parse(reader io.Reader) (Manifest, error) {
 	counts := map[string]int{}
 	namespaces := map[string]bool{}
 	gatewayNamespace, gatewayName := "", ""
+	actionNamespace, actionName := "", ""
 	for {
 		object := &unstructured.Unstructured{}
 		if err := decoder.Decode(object); errors.Is(err, io.EOF) {
@@ -64,6 +66,14 @@ func Parse(reader io.Reader) (Manifest, error) {
 			}
 			result.KnowledgeGateway = true
 			gatewayNamespace, gatewayName = object.GetNamespace(), object.GetName()
+		}
+		if object.GetKind() == "Deployment" && component == "action-server" {
+			account, found, err := unstructured.NestedString(object.Object, "spec", "template", "spec", "serviceAccountName")
+			if result.ActionServer || object.GetAPIVersion() != "apps/v1" || err != nil || !found || account != object.GetName() {
+				return result, errors.New("one explicit action API server identity is required")
+			}
+			result.ActionServer = true
+			actionNamespace, actionName = object.GetNamespace(), object.GetName()
 		}
 		if object.GetKind() == "Deployment" && component == "k8s-controller" {
 			if object.GetAPIVersion() != "apps/v1" {
@@ -114,6 +124,9 @@ func Parse(reader io.Reader) (Manifest, error) {
 	}
 	if result.KnowledgeGateway && (gatewayNamespace != result.Namespace || gatewayName != strings.TrimSuffix(result.Guard, "-admission-guard")+"-knowledge-gateway") {
 		return result, errors.New("Knowledge Gateway must belong to the reviewed installation release")
+	}
+	if result.ActionServer && (actionNamespace != result.Namespace || actionName != result.actionServerName()) {
+		return result, errors.New("the action API server must belong to the reviewed installation release")
 	}
 	if err := result.validate(); err != nil {
 		return result, err
@@ -367,7 +380,7 @@ func (manifest Manifest) validate() error {
 				return errors.New("guard identity mismatch")
 			}
 		case "CiliumNetworkPolicy":
-			if !manifest.isCiliumAPIEgress(object) && manifest.probeComponent(object) == "" && !slices.Contains(manifest.Namespaces, object.GetNamespace()) {
+			if !manifest.isCiliumAPIEgress(object) && !manifest.isCiliumActionServerIngress(object) && manifest.probeComponent(object) == "" && !slices.Contains(manifest.Namespaces, object.GetNamespace()) {
 				return errors.New("unexpected workload namespace")
 			}
 		case "CiliumClusterwideNetworkPolicy":
@@ -386,7 +399,7 @@ func (manifest Manifest) validate() error {
 		}
 		switch object.GetKind() {
 		case "CiliumNetworkPolicy":
-			if manifest.isCiliumAPIEgress(object) || manifest.probeComponent(object) != "" {
+			if manifest.isCiliumAPIEgress(object) || manifest.isCiliumActionServerIngress(object) || manifest.probeComponent(object) != "" {
 				continue
 			}
 			if denies[object.GetNamespace()] || !strings.HasSuffix(object.GetName(), "-stdio-deny") {

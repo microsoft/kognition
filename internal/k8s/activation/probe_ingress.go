@@ -17,7 +17,7 @@ func (manifest Manifest) probeComponent(object *unstructured.Unstructured) strin
 		return ""
 	}
 	prefix := strings.TrimSuffix(manifest.Deployment, "-k8s-controller")
-	for _, component := range []string{"postgres", "kb-pgvector", "memory-service", "memory-policy-gateway", "tool-gateway", "model-gateway", "agent-communication-gateway", "knowledge-gateway", "k8s-controller"} {
+	for _, component := range []string{"postgres", "kb-pgvector", "memory-service", "memory-policy-gateway", "tool-gateway", "model-gateway", "agent-communication-gateway", "knowledge-gateway", "action-server", "k8s-controller"} {
 		if object.GetName() == prefix+"-"+component+"-probes" {
 			return component
 		}
