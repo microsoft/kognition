@@ -50,6 +50,15 @@ func (r *RuntimeApprovalExpiryReconciler) Reconcile(ctx context.Context, req ctr
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	approval := runtimeApprovalFromKubernetes(object)
+	if approval.Status.DecisionState == "" {
+		// A create whose initial status write was interrupted. The lookup finishes it from the
+		// immutable spec, so the approval then follows the same path as any other.
+		recovered, err := r.store.GetRuntimeApprovalByInvocation(ctx, approval.Spec.Workspace, approval.Spec.InvocationID)
+		if err != nil {
+			return r.retryOnConflict(err, "recover RuntimeApproval initial status")
+		}
+		approval = recovered
+	}
 	switch approval.Status.DecisionState {
 	case api.RuntimeApprovalDecisionPending:
 		effectiveNow := r.store.runtimeApprovalNow().Add(r.store.runtimeApprovalClockSkew())

@@ -17,6 +17,7 @@ import (
 
 	k8s "github.com/kognition-ai/kognition/api/k8s/v1alpha1"
 	api "github.com/kognition-ai/kognition/api/v1alpha1"
+	"github.com/kognition-ai/kognition/internal/runtimeapproval"
 	"github.com/kognition-ai/kognition/internal/store"
 )
 
@@ -161,6 +162,50 @@ func TestRuntimeApprovalExpiryNeedsOnlyTheControllersStatusUpdateGrant(t *testin
 	}
 	if live := liveApproval(t, base, approval); live.Status.DecisionState != api.RuntimeApprovalDecisionExpired || !live.Status.DecisionEvidenceDelivered {
 		t.Fatalf("decision %q delivered %v", live.Status.DecisionState, live.Status.DecisionEvidenceDelivered)
+	}
+}
+
+// A create whose initial status write failed leaves an approval with no decision state at all. The
+// reconciler must recover it the way a lookup does; skipping it would leave an abandoned approval
+// that never expires and never compacts.
+func abandonedApprovalFixture(t *testing.T, invocationID string) (client.Client, *StoreAdapter, api.RuntimeApproval) {
+	t.Helper()
+	base := newFakeClient(t)
+	adapter := newRuntimeApprovalTestStore(t, &runtimeApprovalSuccessfulErrorClient{Client: base, failBefore: true})
+	adapter.ConfigureRuntimeApprovalBindingKeys(kubernetesRuntimeApprovalTestKeys(t))
+	if _, _, err := adapter.CreateOrGetRuntimeApproval(context.Background(), kubernetesRuntimeApprovalFixture(t, invocationID, api.RuntimeApprovalDecisionPending), kubernetesRuntimeApprovalPayload, time.Minute); err == nil {
+		t.Fatal("create with an interrupted status initialization unexpectedly succeeded")
+	}
+	abandoned := &k8s.RuntimeApproval{}
+	if err := base.Get(context.Background(), types.NamespacedName{Namespace: "team-a", Name: runtimeapproval.CanonicalName("team-a", invocationID)}, abandoned); err != nil {
+		t.Fatal(err)
+	}
+	if abandoned.Status.DecisionState != "" {
+		t.Fatalf("setup: the approval was initialized (%q)", abandoned.Status.DecisionState)
+	}
+	return base, adapter, runtimeApprovalFromKubernetes(abandoned)
+}
+
+func TestRuntimeApprovalExpiryExpiresAnApprovalWhoseCreationWasInterrupted(t *testing.T) {
+	c, adapter, approval := abandonedApprovalFixture(t, "expire-abandoned")
+	adapter.now = func() time.Time { return approval.Spec.ExpiresAt.Add(time.Minute) }
+	if _, err := NewRuntimeApprovalExpiryReconciler(c, adapter, nil).Reconcile(context.Background(), expiryRequest(approval)); err != nil {
+		t.Fatal(err)
+	}
+	if live := liveApproval(t, c, approval); live.Status.DecisionState != api.RuntimeApprovalDecisionExpired || !live.Status.DecisionEvidenceDelivered {
+		t.Fatalf("decision %q delivered %v", live.Status.DecisionState, live.Status.DecisionEvidenceDelivered)
+	}
+}
+
+func TestRuntimeApprovalExpiryRecoversTheStatusOfAnInterruptedApprovalInsideItsWindow(t *testing.T) {
+	c, adapter, approval := abandonedApprovalFixture(t, "recover-abandoned")
+	adapter.now = func() time.Time { return approval.Spec.CreatedAt }
+	result, err := NewRuntimeApprovalExpiryReconciler(c, adapter, nil).Reconcile(context.Background(), expiryRequest(approval))
+	if err != nil || result.RequeueAfter <= 0 {
+		t.Fatalf("Reconcile() = %+v, %v; want a requeue for the end of the window", result, err)
+	}
+	if live := liveApproval(t, c, approval); live.Status.DecisionState != api.RuntimeApprovalDecisionPending {
+		t.Fatalf("decision %q, want the recovered Pending", live.Status.DecisionState)
 	}
 }
 
