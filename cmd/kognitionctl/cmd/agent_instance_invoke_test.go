@@ -229,7 +229,7 @@ func TestFailureMessageNamesTheFailedReadyConditionAndNotTheNewestOne(t *testing
 			want:       "agent run failed: ReconcileError",
 		},
 		"Ready outranks another failed condition": {
-			conditions: []chatCondition{{Type: "Reconciled", Status: "False", Reason: "ReconcileError"}, failed},
+			conditions: []chatCondition{failed, {Type: "Reconciled", Status: "False", Reason: "ReconcileError"}},
 			want:       "agent run failed: RuntimeStatusError",
 		},
 		"a message on a condition that is not failing, as before": {
