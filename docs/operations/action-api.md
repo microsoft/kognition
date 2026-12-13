@@ -176,6 +176,35 @@ with a message that says so, and does not read instances instead. The next `helm
 the `APIService`. To retire the server on its own, delete the `APIService` first and then remove the
 release; `helm uninstall` removes it with the server.
 
+## Watching the bearer-token endpoints
+
+The webhook also serves two bearer-token endpoints that record a decision or a reconciliation for a
+caller the API server authenticated with a token. They are the path a cluster administrator and a
+service account use, and the one people used before the action API. They are retired by criteria and
+not by a date ([ADR-0035](../adr/0035-aggregated-action-api.md), OD-7g), and one criterion is that
+nobody uses them for a period the owners set. The webhook counts every call to its four approval
+endpoints:
+
+| Metric | Meaning |
+| --- | --- |
+| `kognition_runtime_approval_requests_total{endpoint,channel,credential,code}` | `channel` is `bearer-token` or `action-api`. `credential` is the kind of credential: `person` (an authenticated username that is not a service account, a cluster administrator included), `service-account`, `action-server` (the server relaying a person's decision), `rejected` (a credential that was not accepted) or `none` (no credential identified: none sent, a malformed request, or an authentication that could not be asked). `code` is the HTTP status. |
+
+A label never carries who the caller was, so the metric says that someone used an endpoint and not
+who; the audit log names the person for every decision and reconciliation that could change an
+approval.
+
+Calls that sent no credential or a rejected one, such as a scanner, are in the counter too, so a
+count of the bearer-token channel is not zero on an exposed endpoint. Use the credentials that were
+accepted:
+
+```promql
+sum by (credential) (increase(kognition_runtime_approval_requests_total{channel="bearer-token", credential=~"person|service-account"}[30d]))
+```
+
+An empty result for the period you chose is the criterion. A non-zero `service-account` or `person`
+count is expected for as long as a cluster administrator or an automation decides there, and is not
+an error. The endpoints are not retired today, and the criteria do not cover those callers.
+
 ## Certificates
 
 The serving certificate renews on its own (valid 90 days, renewed 30 days before expiry). The CA that
