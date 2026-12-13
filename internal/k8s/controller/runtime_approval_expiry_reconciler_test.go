@@ -5,10 +5,12 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -129,6 +131,35 @@ func TestRuntimeApprovalExpiryAcknowledgesAnExpiryThatNobodyAcknowledged(t *test
 		t.Fatal(err)
 	}
 	if live := liveApproval(t, c, approval); !live.Status.DecisionEvidenceDelivered || live.Status.DecisionState != api.RuntimeApprovalDecisionExpired {
+		t.Fatalf("decision %q delivered %v", live.Status.DecisionState, live.Status.DecisionEvidenceDelivered)
+	}
+}
+
+// The chart gives the controller get and update on runtimeapprovals/status and deliberately no patch
+// (helm-regression-tests.ps1 asserts it). The expiry path must work within that grant, which a fake
+// client that accepts every verb cannot show.
+type statusPatchForbiddenClient struct{ client.Client }
+
+func (c statusPatchForbiddenClient) Status() client.SubResourceWriter {
+	return statusPatchForbiddenWriter{c.Client.Status()}
+}
+
+type statusPatchForbiddenWriter struct{ client.SubResourceWriter }
+
+func (statusPatchForbiddenWriter) Patch(context.Context, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
+	return apierrors.NewForbidden(schema.GroupResource{Group: "kognition.dev", Resource: "runtimeapprovals/status"}, "", errors.New("the controller may not patch status"))
+}
+
+func TestRuntimeApprovalExpiryNeedsOnlyTheControllersStatusUpdateGrant(t *testing.T) {
+	base := newFakeClient(t)
+	adapter, approval, expiresAt := pendingApprovalFixture(t, base, "expire-update-only")
+	restricted := statusPatchForbiddenClient{base}
+	adapter.client = restricted
+	adapter.now = func() time.Time { return expiresAt.Add(time.Minute) }
+	if _, err := NewRuntimeApprovalExpiryReconciler(restricted, adapter, nil).Reconcile(context.Background(), expiryRequest(approval)); err != nil {
+		t.Fatalf("Reconcile() under the controller's grant: %v", err)
+	}
+	if live := liveApproval(t, base, approval); live.Status.DecisionState != api.RuntimeApprovalDecisionExpired || !live.Status.DecisionEvidenceDelivered {
 		t.Fatalf("decision %q delivered %v", live.Status.DecisionState, live.Status.DecisionEvidenceDelivered)
 	}
 }
