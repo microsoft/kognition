@@ -38,7 +38,7 @@ const (
 // +kubebuilder:object:root=true
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.spec.phase`
 // +kubebuilder:printcolumn:name="Bytes",type=integer,JSONPath=`.spec.chargedBytes`
-// +kubebuilder:printcolumn:name="Retain Until",type=date,JSONPath=`.spec.retentionDeadline`
+// +kubebuilder:printcolumn:name="Retain Until",type=string,JSONPath=`.spec.retentionDeadline`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 type RuntimeApprovalQuotaTicket struct {
 	metav1.TypeMeta   `json:",inline"`
