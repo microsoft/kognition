@@ -11,6 +11,7 @@
     { "repository": "kognition-agent-runtime", "kind": "python", "dockerfile": "runtime/agent/Dockerfile", "buildArgs": { "KOGNITION_RUNTIME_PROFILE": "native" }, "tier": "required", "usedBy": "Agent runtime" },
     { "repository": "kognition-kb-ingester", "kind": "python", "dockerfile": "runtime/ingester/Dockerfile", "tier": "required", "usedBy": "KnowledgeBase ingestion" },
     { "repository": "kognition-knowledge-gateway", "kind": "go", "target": "knowledge-gateway", "tier": "optional", "usedBy": "knowledgeGateway.enabled=true" },
+    { "repository": "kognition-action-server", "kind": "go", "target": "action-server", "tier": "optional", "usedBy": "actionAPI.enabled=true" },
     { "repository": "kognition-knowledge-pgvector", "kind": "go", "target": "knowledge-pgvector", "tier": "optional", "usedBy": "pgvector provider adapter" },
     { "repository": "kognition-knowledge-azuresearch", "kind": "go", "target": "knowledge-azuresearch", "tier": "optional", "usedBy": "Azure AI Search provider chart" },
     { "repository": "kognition-workload-identity-proxy", "kind": "go", "target": "workload-identity-proxy", "tier": "optional", "usedBy": "Sidecar for an operator-managed worker" },

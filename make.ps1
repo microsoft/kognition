@@ -100,6 +100,7 @@ $Binaries = @(
     @{ Name = 'kognition-model-gateway';         Pkg = './cmd/kognition-model-gateway' }
     @{ Name = 'kognition-agent-communication-gateway'; Pkg = './cmd/kognition-agent-communication-gateway' }
     @{ Name = 'kognition-knowledge-gateway'; Pkg = './cmd/kognition-knowledge-gateway' }
+    @{ Name = 'kognition-action-server'; Pkg = './cmd/kognition-action-server' }
     @{ Name = 'kognition-knowledge-azuresearch'; Pkg = './cmd/kognition-knowledge-azuresearch' }
 )
 $ChartFile = Join-Path $RepoRoot 'deploy/helm/kognition/Chart.yaml'
@@ -122,6 +123,7 @@ $DockerImages = @(
     @{ Repo = 'kognition-agent-communication-gateway'; Target = 'agent-communication-gateway'; ChartTagged = $true }
     @{ Repo = 'kognition-intent-gateway';     Target = 'intent-gateway'; ChartTagged = $true  }
     @{ Repo = 'kognition-knowledge-gateway'; Target = 'knowledge-gateway'; ChartTagged = $true }
+    @{ Repo = 'kognition-action-server'; Target = 'action-server'; ChartTagged = $true }
     @{ Repo = 'kognition-knowledge-azuresearch'; Target = 'knowledge-azuresearch'; ChartTagged = $true }
 )
 # Python images use repository-root build contexts to include legal files.

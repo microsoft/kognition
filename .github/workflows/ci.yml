@@ -348,6 +348,7 @@ jobs:
             go build -o bin/kognition-knowledge-gateway ./cmd/kognition-knowledge-gateway
             go build -o bin/kognition-knowledge-indexer ./cmd/kognition-knowledge-indexer
             go build -o bin/kognition-knowledge-azuresearch ./cmd/kognition-knowledge-azuresearch
+            go build -o bin/kognition-action-server ./cmd/kognition-action-server
 
   proto:
     runs-on: ubuntu-latest
