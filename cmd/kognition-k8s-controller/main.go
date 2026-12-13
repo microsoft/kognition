@@ -465,6 +465,7 @@ func runControllerWithManager(
 		k8sctrl.NewRuntimeApprovalToolPreparationReconciler(mgr.GetClient(), st),
 		k8sctrl.NewRuntimeApprovalClaimRecoveryReconciler(mgr.GetClient(), st),
 		k8sctrl.NewRuntimeApprovalCompactionReconciler(mgr.GetClient(), st, logger, runtimeApprovalRetention),
+		k8sctrl.NewRuntimeApprovalExpiryReconciler(mgr.GetClient(), st, logger),
 		k8sctrl.NewRuntimeApprovalRetentionReconciler(mgr.GetClient(), st, logger),
 		k8sctrl.NewRuntimeApprovalQuotaTicketRetirementReconciler(mgr.GetClient(), st, logger),
 	)
