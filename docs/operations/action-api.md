@@ -90,9 +90,9 @@ All of it is opt-in under `actionAPI.monitoring`.
 | Alert | Fires when | Needs |
 | --- | --- | --- |
 | `KognitionActionAPIUnavailable` | The kube-apiserver marks the `APIService` unavailable (`aggregator_unavailable_apiservice`). The one that matters most. | The kube-apiserver's metrics in the same Prometheus. Without them it never fires. |
-| `KognitionActionAPINoReadyReplica` | No replica is being scraped. | The ServiceMonitor. |
-| `KognitionActionAPINotTrustingThePlatform` | The server refuses requests because it cannot validate the aggregation layer. | The ServiceMonitor. |
-| `KognitionActionAPIServerErrors` | More than 5% of requests that reach it fail with `internal` or `unavailable`, which includes a webhook that cannot be reached. | The ServiceMonitor. |
+| `KognitionActionAPINoReadyReplica` | No replica is being scraped. | The ServiceMonitor. Not rendered without it. |
+| `KognitionActionAPINotTrustingThePlatform` | The server refuses requests because it cannot validate the aggregation layer. | The ServiceMonitor. Not rendered without it. |
+| `KognitionActionAPIServerErrors` | More than 5% of requests that reach it fail with `internal` or `unavailable`, which includes a webhook that cannot be reached. | The ServiceMonitor. Not rendered without it. |
 | `KognitionActionAPIServingCertificateExpiring` | The serving certificate is within seven days of expiry and has not renewed. | cert-manager's metrics. |
 
 Audit `actions.kognition.dev` at the `Metadata` level in the kube-apiserver's audit policy. At

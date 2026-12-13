@@ -88,6 +88,7 @@ spec:
           annotations:
             summary: The actions.kognition.dev APIService is unavailable
             description: Namespace deletion and the group's discovery degrade cluster-wide until it returns. Run kubectl get apiservice v1alpha1.actions.kognition.dev (docs/operations/action-api.md).
+        {{- if $serviceMonitor.enabled }}
         - alert: KognitionActionAPINoReadyReplica
           expr: |
             (sum(up{namespace={{ .Release.Namespace | quote }}, service="{{ $name }}-metrics"}) or vector(0)) < 1
@@ -112,6 +113,7 @@ spec:
           annotations:
             summary: The action API is failing more than 5% of the requests that reach it
             description: Failures to record an approval through the resource webhook are counted here as unavailable.
+        {{- end }}
         {{- if $a.tls.certManager.enabled }}
         - alert: KognitionActionAPIServingCertificateExpiring
           expr: |

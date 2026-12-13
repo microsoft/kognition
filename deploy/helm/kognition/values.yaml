@@ -275,6 +275,8 @@ actionAPI:
     requestTimeout: ""
   priorityClass:
     # -- Create a PriorityClass for the server. Or name an existing one with name.
+    # Kubernetes does not allow changing a PriorityClass's value once created: to change
+    # it, delete the class (the server's pods keep running) and upgrade, or create your own.
     create: true
     name: ""
     value: 1000000
@@ -295,7 +297,9 @@ actionAPI:
       interval: 30s
     # -- Alerts for the APIService not Available, a server that is down or does not trust
     # the platform, a rising 5xx ratio and an expiring serving certificate. The first and
-    # last need the kube-apiserver's and cert-manager's metrics in the same Prometheus.
+    # last need the kube-apiserver's and cert-manager's metrics in the same Prometheus. The
+    # three that read the server's own metrics render only with serviceMonitor.enabled,
+    # because without it nothing scrapes the server and they would page for a healthy one.
     prometheusRule:
       enabled: false
       labels: {}

@@ -1449,6 +1449,12 @@ foreach ($alert in @("KognitionActionAPIUnavailable", "KognitionActionAPINoReady
     Assert-Contains $actionRules "alert: $alert" "Action API: alert $alert"
 }
 Assert-Contains $actionRules 'aggregator_unavailable_apiservice{name="v1alpha1.actions.kognition.dev"}' "Action API: the first alert watches the APIService itself"
+$actionRulesOnly = Get-RenderedObject (Invoke-HelmTemplate -SetValues ($actionBase + @("actionAPI.monitoring.prometheusRule.enabled=true"))) "PrometheusRule" $actionName "default"
+Assert-Contains $actionRulesOnly "alert: KognitionActionAPIUnavailable" "Action API: the APIService alert needs no scrape of the server"
+Assert-Contains $actionRulesOnly "alert: KognitionActionAPIServingCertificateExpiring" "Action API: the certificate alert needs no scrape of the server"
+foreach ($alert in @("KognitionActionAPINoReadyReplica", "KognitionActionAPINotTrustingThePlatform", "KognitionActionAPIServerErrors")) {
+    Assert-NotContains $actionRulesOnly "alert: $alert" "Action API: $alert reads the server's own series, so it does not render when nothing scrapes it (it would page for a healthy server)"
+}
 Assert-Contains $actionRules 'kognition_action_api_requests_refused_total{reason="not_ready"}' "Action API: the platform-trust alert uses the server's metric"
 Assert-Contains (Get-RenderedObject $actionMonitoring "ConfigMap" "$actionName-dashboard" "default") "kognition_action_api_actions_total" "Action API: a dashboard of the server's requests"
 Assert-NotContains $action "kind: ServiceMonitor" "Action API: no ServiceMonitor unless asked"
