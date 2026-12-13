@@ -202,3 +202,34 @@ func TestInvokeInteractiveAgentK8sReturnsControllerFailure(t *testing.T) {
 		})
 	}
 }
+
+// A later condition that has a reason and no message must not hide the message of an earlier one. The
+// reason is only for an invocation served by the action API, which leaves every message out.
+func TestInvokeInteractiveAgentK8sKeepsAnEarlierMessageBehindALaterReasonOnlyCondition(t *testing.T) {
+	client := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+	previousClient := k8sDynClient
+	k8sDynClient = client
+	t.Cleanup(func() { k8sDynClient = previousClient })
+	client.PrependReactor("get", "agents", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "kognition.dev/v1alpha1", "kind": "Agent",
+			"metadata": map[string]any{"name": "researcher", "namespace": "team-a"},
+		}}, nil
+	})
+	client.PrependReactor("get", "agentinstances", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		return true, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "kognition.dev/v1alpha1", "kind": "AgentInstance",
+			"metadata": map[string]any{"name": action.(k8stesting.GetAction).GetName(), "namespace": "team-a"},
+			"status": map[string]any{"phase": "Failed", "conditions": []any{
+				map[string]any{"type": "Ready", "status": "False", "reason": "InvocationFailed", "message": "the model timed out"},
+				map[string]any{"type": "Reconciled", "status": "True", "reason": "Reconciled"},
+			}},
+		}}, nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err := invokeInteractiveAgentK8s(ctx, "team-a", "researcher", "analyze data", "", "cli")
+	if err == nil || !strings.Contains(err.Error(), "the model timed out") {
+		t.Fatalf("error = %v, want the earlier condition's message", err)
+	}
+}

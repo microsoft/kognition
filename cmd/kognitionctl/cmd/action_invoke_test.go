@@ -111,6 +111,10 @@ func TestChatUsesTheActionAPIWhenTheClusterServesIt(t *testing.T) {
 	if result.Output != "analysis complete" || result.ToolCalls != 1 || result.TokenUsage["promptTokens"] != float64(8) || len(result.ToolCallsDetail) != 1 {
 		t.Fatalf("result = %#v", result)
 	}
+	// An invocation has no runtime session id to report; a caller that reads one gets it empty.
+	if result.SessionID != "" {
+		t.Fatalf("SessionID = %q, want empty on the action API path", result.SessionID)
+	}
 	if len(cluster.created) != 1 {
 		t.Fatalf("created %d invocations, want one", len(cluster.created))
 	}

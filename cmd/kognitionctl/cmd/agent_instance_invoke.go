@@ -73,8 +73,9 @@ func invokeThroughInstances(ctx context.Context, namespace, agentName, message, 
 	})
 }
 
-// awaitInvocation polls read until the turn ends. The status it reads has the same shape on an
-// AgentInstance and on an AgentInvocation, which is a projection of one.
+// awaitInvocation polls read until the turn ends. An AgentInstance and an AgentInvocation share the
+// fields this reads, except that an invocation has no sessionID, so SessionID is empty for one, and
+// no condition message (see failureMessage).
 func awaitInvocation(ctx context.Context, what string, read func(context.Context) ([]byte, error), explainForbidden func(error) error) (interactiveAgentResult, error) {
 	deadline := time.Now().Add(5 * time.Minute)
 	for {
@@ -106,12 +107,7 @@ func awaitInvocation(ctx context.Context, what string, read func(context.Context
 				TokenUsage      map[string]any   `json:"tokenUsage"`
 				ToolCalls       int64            `json:"toolCalls"`
 				ToolCallsDetail []map[string]any `json:"toolCallsDetail"`
-				Conditions      []struct {
-					Type    string `json:"type"`
-					Status  string `json:"status"`
-					Reason  string `json:"reason"`
-					Message string `json:"message"`
-				} `json:"conditions"`
+				Conditions      []chatCondition  `json:"conditions"`
 			} `json:"status"`
 		}
 		if err := json.Unmarshal(raw, &instance); err != nil {
@@ -137,24 +133,37 @@ func awaitInvocation(ctx context.Context, what string, read func(context.Context
 				ToolCallsDetail: instance.Status.ToolCallsDetail,
 			}, nil
 		case "failed":
-			// The action API leaves a condition's message out, so the reason is what a person gets.
-			message := "agent run failed"
-			for index := len(instance.Status.Conditions) - 1; index >= 0; index-- {
-				if text := strings.TrimSpace(instance.Status.Conditions[index].Message); text != "" {
-					message = text
-					break
-				}
-				if reason := instance.Status.Conditions[index].Reason; reason != "" {
-					message = "agent run failed: " + reason
-					break
-				}
-			}
-			return interactiveAgentResult{}, fmt.Errorf("%s", message)
+			return interactiveAgentResult{}, fmt.Errorf("%s", failureMessage(instance.Status.Conditions))
 		}
 		if time.Now().After(deadline) {
 			return interactiveAgentResult{}, fmt.Errorf("timed out waiting for agent response")
 		}
 	}
+}
+
+// chatCondition is the part of a status condition that chat reads.
+type chatCondition struct {
+	Type    string `json:"type"`
+	Status  string `json:"status"`
+	Reason  string `json:"reason"`
+	Message string `json:"message"`
+}
+
+// failureMessage says why a turn failed. It prefers the newest condition that has a message. The action
+// API leaves every message out, because controllers fill them with internal names, so the newest reason
+// is what a person gets there; a reason is used only when no condition has a message.
+func failureMessage(conditions []chatCondition) string {
+	for index := len(conditions) - 1; index >= 0; index-- {
+		if text := strings.TrimSpace(conditions[index].Message); text != "" {
+			return text
+		}
+	}
+	for index := len(conditions) - 1; index >= 0; index-- {
+		if reason := strings.TrimSpace(conditions[index].Reason); reason != "" {
+			return "agent run failed: " + reason
+		}
+	}
+	return "agent run failed"
 }
 
 // explainChatForbidden turns a Forbidden failure on the interactive chat path into

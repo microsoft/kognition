@@ -66,6 +66,10 @@ authenticated person may read, so nobody needs a right on `apiservices`.
 | Does not list it | Creates and reads an `AgentInstance`, as before. |
 | Cannot be read | Fails with the error. It does not guess. |
 
+The action API returns no runtime session id, so `kognitionctl chat -o json` and Studio report
+`sessionID` as empty on this path. Multi-turn memory is keyed by `conversationID` (`--session` in
+the CLI), which both paths honour.
+
 The `kognition-chat` role follows `actionAPI.enabled`. While it is false, chat holds `create` and
 `get` on `agentinstances` (every holder can read every chat result in the namespace, as
 [access control](../concepts/access-control.md#limitations) says). When it is true, chat holds
