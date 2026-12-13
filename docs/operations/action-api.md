@@ -187,33 +187,37 @@ endpoints:
 
 | Metric | Meaning |
 | --- | --- |
-| `kognition_runtime_approval_requests_total{endpoint,channel,credential,code}` | `channel` is `bearer-token` or `action-api`. `credential` is the kind of credential: `person` (an authenticated username that is not a service account, a cluster administrator included), `service-account`, `action-server` (the server relaying a person's decision), `rejected` (a credential that was not accepted) or `none` (no credential identified: none sent, a malformed request, or an authentication that could not be asked). `code` is the HTTP status. |
+| `kognition_runtime_approval_requests_total{endpoint,channel,credential,code}` | How often, and with what result. `channel` is `bearer-token` or `action-api`. `credential` is the kind of credential: `person` (an authenticated username that is not a service account, a cluster administrator included), `service-account`, `action-server` (the server relaying a person's decision), `rejected` (a credential that was not accepted) or `none` (no credential identified: none sent, a malformed request, or an authentication that could not be asked). `code` is the HTTP status. |
+| `kognition_runtime_approval_last_request_timestamp_seconds{endpoint,channel,credential}` | The Unix time of the last call, with the same `channel` and `credential`. It answers "has anyone called in the last N days". |
 
-A label never carries who the caller was, so the metric says that someone used an endpoint and not
+A label never carries who the caller was, so the metrics say that someone used an endpoint and not
 who; the audit log names the person for every decision and reconciliation that could change an
 approval.
 
 The webhook's pods serve metrics only when `observability.metrics.serviceMonitor.enabled` is true,
 as the controller's do: then they listen on `8080`, the chart renders a `Service`
 (`<release>-kognition-webhook-metrics`) and a `ServiceMonitor` (`<release>-kognition-webhook`), and the
-webhook's `NetworkPolicy` admits the scrape. Without it the counter exists and nothing can read it,
+webhook's `NetworkPolicy` admits the scrape. Without it the metrics exist and nothing can read them,
 so enable it before you start the period you are measuring.
 
-Calls that sent no credential or a rejected one, such as a scanner, are in the counter too, so a
-count of the bearer-token channel is not zero on an exposed endpoint. Use the credentials that were
-accepted. A series appears when its first call arrives, with the value 1, so `increase` over the
-period would read that first call as zero, and every webhook pod starts its own series. Ask for any
-series that rose above zero instead:
+Calls that sent no credential or a rejected one, such as a scanner, are recorded too, so the
+bearer-token channel is not quiet on an exposed endpoint. Judge the credentials that were accepted,
+and judge them by the timestamp. The counter cannot answer "any call in the last 30 days": a series
+starts at its first call, so `increase` reads that call as zero, and a pod that has been idle for
+months still exposes its old total, so a test on the total reports use forever.
 
 ```promql
-max_over_time(kognition_runtime_approval_requests_total{channel="bearer-token", credential=~"person|service-account"}[30d]) > 0
+max_over_time(kognition_runtime_approval_last_request_timestamp_seconds{channel="bearer-token", credential=~"person|service-account"}[30d]) > time() - 30 * 24 * 3600
 ```
 
-Each result is one pod, endpoint, credential kind and status that saw a call in the period. No
-result for the period you chose is the criterion. The value is a floor, not the number of calls,
-because a restarted pod starts again from zero. A result with `service-account` or `person` is
-expected for as long as a cluster administrator or an automation decides there, and is not an
-error. The endpoints are not retired today, and the criteria do not cover those callers.
+Each result is a pod, endpoint and credential kind that was called in the last 30 days, and its
+value is the time of that call. **No result is the criterion.** The `max_over_time` is there so that
+a pod that restarted, or one that has gone, still counts for the calls it served inside the window.
+A pod that restarted forgets its own last call, so keep the metrics' retention longer than the
+period. A result with `service-account` or `person` is expected for as long as a cluster
+administrator or an automation decides there, and is not an error. The endpoints are not retired
+today, and the criteria do not cover those callers. This query has not been run against a
+Prometheus: the cluster used for verification has none.
 
 ## Certificates
 

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -132,6 +133,39 @@ func TestApprovalCounterCountsACallWhoseHandlerPanicsAndLetsThePanicThrough(t *t
 	}
 	if got := countOf(endpoint, runtimeapproval.ChannelBearerToken, credentialPerson, "500") - before; got != 1 {
 		t.Fatalf("the panicking call was counted %v times, want once", got)
+	}
+}
+
+// The counter says how often, and cannot say whether anything happened in a period: a series starts at
+// its first call, and a pod that has been idle for months still exposes the old total. What the
+// retirement asks is "has anyone called in the last N days", so each call also stamps the time.
+func TestApprovalEndpointsStampTheTimeOfTheLastCallByKindOfCredential(t *testing.T) {
+	stamp := func(endpoint, channel, credential string) float64 {
+		return testutil.ToFloat64(approvalLastRequest().WithLabelValues(endpoint, channel, credential))
+	}
+	e := loggedSetup(true, nil)
+	payload, _ := json.Marshal(decisionBody(7))
+	call := func() {
+		request := httptest.NewRequest(http.MethodPost, RuntimeApprovalDecisionPath, bytes.NewReader(payload))
+		request.Header.Set("Authorization", "Bearer tok")
+		e.decision.ServeHTTP(httptest.NewRecorder(), request)
+	}
+
+	serviceAccountBefore := stamp(RuntimeApprovalDecisionPath, runtimeapproval.ChannelBearerToken, credentialServiceAccount)
+	started := time.Now()
+	call()
+	first := stamp(RuntimeApprovalDecisionPath, runtimeapproval.ChannelBearerToken, credentialPerson)
+	if first < float64(started.Unix()) || first > float64(time.Now().Unix())+1 {
+		t.Fatalf("last-call time = %v, want the time of the call (%v)", first, started.Unix())
+	}
+	// A different kind of credential has its own stamp, which this call must not have moved.
+	if got := stamp(RuntimeApprovalDecisionPath, runtimeapproval.ChannelBearerToken, credentialServiceAccount); got != serviceAccountBefore {
+		t.Fatalf("a person's call moved the service-account stamp from %v to %v", serviceAccountBefore, got)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	call()
+	if second := stamp(RuntimeApprovalDecisionPath, runtimeapproval.ChannelBearerToken, credentialPerson); second <= first {
+		t.Fatalf("a later call left the stamp at %v (was %v)", second, first)
 	}
 }
 

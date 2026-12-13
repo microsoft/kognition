@@ -84,19 +84,32 @@ func bearerCredential(username string) string {
 var (
 	approvalRequestsOnce sync.Once
 	approvalRequestsVec  *prometheus.CounterVec
+	approvalLastVec      *prometheus.GaugeVec
 )
 
+// approvalLastRequest is the Unix time of the last call to an approval endpoint, by endpoint, channel
+// and kind of credential. The retirement of the bearer-token endpoints asks whether anyone called in a
+// period, which a counter cannot answer: a series starts at its first call, and a pod idle for months
+// still exposes its old total. The timestamp can.
+func approvalLastRequest() *prometheus.GaugeVec {
+	approvalRequests()
+	return approvalLastVec
+}
+
 // approvalRequests counts every call to an approval endpoint by the endpoint, the channel, the kind of
-// credential and the status. It is what the retirement of the bearer-token endpoints is measured by
-// (ADR-0035, OD-7g): nobody using them, over the period the owners set, is a criterion, and the log
-// line cannot be queried for that. It is registered where the controller's metrics endpoint serves it.
+// credential and the status. It says how often and with what result; approvalLastRequest says when
+// (ADR-0035, OD-7g). Both are registered where the controller's metrics endpoint serves them.
 func approvalRequests() *prometheus.CounterVec {
 	approvalRequestsOnce.Do(func() {
 		approvalRequestsVec = prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "kognition_runtime_approval_requests_total",
 			Help: "Calls to the runtime approval endpoints by endpoint, channel (bearer-token or action-api), kind of credential and HTTP status.",
 		}, []string{"endpoint", "channel", "credential", "code"})
-		ctrlmetrics.Registry.MustRegister(approvalRequestsVec)
+		approvalLastVec = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "kognition_runtime_approval_last_request_timestamp_seconds",
+			Help: "Unix time of the last call to a runtime approval endpoint, by endpoint, channel and kind of credential.",
+		}, []string{"endpoint", "channel", "credential"})
+		ctrlmetrics.Registry.MustRegister(approvalRequestsVec, approvalLastVec)
 	})
 	return approvalRequestsVec
 }
@@ -182,6 +195,7 @@ func (l approvalLogger) write(request *http.Request, status int, trace *approval
 		credential = credentialNone
 	}
 	approvalRequests().WithLabelValues(l.endpoint, l.channel, credential, strconv.Itoa(status)).Inc()
+	approvalLastRequest().WithLabelValues(l.endpoint, l.channel, credential).SetToCurrentTime()
 	fields := []zap.Field{
 		zap.String("endpoint", l.endpoint), zap.String("channel", l.channel), zap.Int("status", status),
 		zap.String("remoteAddr", request.RemoteAddr), requestid.ZapField(request.Context()),
