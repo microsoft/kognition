@@ -1123,7 +1123,7 @@ for a server that stores nothing.
       `kognition_action_api_requests_refused_total`), so the authorization latency, cache hit and
       delegation metrics this decision lists are not built; delegation failures are counted as
       `unavailable` results.
-    - **Tests.** 137 chart assertions (rendering, every refusal, every forbidden verb, the absence
+    - **Tests.** 144 chart assertions (rendering, every refusal, every forbidden verb, the absence
       of the webhook's key, the CA chain, the priority and the policy), mutation-checked, and
       `internal/actionapi/webhook_tls_test.go` for the renewal.
     - **Not yet done** (slice 12 and the CLI and Studio slice): the `APIService` reaching
