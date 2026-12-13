@@ -149,18 +149,38 @@ type chatCondition struct {
 	Message string `json:"message"`
 }
 
-// failureMessage says why a turn failed. It prefers the newest condition that has a message. The action
-// API leaves every message out, because controllers fill them with internal names, so the newest reason
-// is what a person gets there; a reason is used only when no condition has a message.
+// failureMessage says why a turn failed. The condition that says so is Ready=False, then any other
+// failing condition. SetCondition updates a condition where it already is, so the newest condition is
+// not the cause: a passing probe can follow the failure. Within a condition the message wins, but the
+// action API leaves every message out, because controllers fill them with internal names, so there the
+// reason is what a person gets. Only when no condition is failing is any message used, as before.
 func failureMessage(conditions []chatCondition) string {
-	for index := len(conditions) - 1; index >= 0; index-- {
-		if text := strings.TrimSpace(conditions[index].Message); text != "" {
+	describe := func(condition chatCondition) string {
+		if text := strings.TrimSpace(condition.Message); text != "" {
 			return text
+		}
+		if reason := strings.TrimSpace(condition.Reason); reason != "" {
+			return "agent run failed: " + reason
+		}
+		return ""
+	}
+	for _, condition := range conditions {
+		if condition.Type == "Ready" && condition.Status == "False" {
+			if text := describe(condition); text != "" {
+				return text
+			}
 		}
 	}
 	for index := len(conditions) - 1; index >= 0; index-- {
-		if reason := strings.TrimSpace(conditions[index].Reason); reason != "" {
-			return "agent run failed: " + reason
+		if conditions[index].Status == "False" {
+			if text := describe(conditions[index]); text != "" {
+				return text
+			}
+		}
+	}
+	for index := len(conditions) - 1; index >= 0; index-- {
+		if text := strings.TrimSpace(conditions[index].Message); text != "" {
+			return text
 		}
 	}
 	return "agent run failed"

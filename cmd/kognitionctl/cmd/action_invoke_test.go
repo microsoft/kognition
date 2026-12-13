@@ -282,6 +282,13 @@ func TestChatReportsAFailedInvocationByItsReason(t *testing.T) {
 			want:   "InvocationFailed",
 		},
 		"a failure with no reason": {status: map[string]any{"phase": "Failed"}, want: "agent run failed"},
+		"a passing probe after the failure": {
+			status: map[string]any{"phase": "Failed", "conditions": []any{
+				map[string]any{"type": "Ready", "status": "False", "reason": "RuntimeStatusError"},
+				map[string]any{"type": "ProbeHealthy", "status": "True", "reason": "ProbeHealthy"},
+			}},
+			want: "RuntimeStatusError",
+		},
 		"a model that was denied": {
 			status: map[string]any{"phase": "Pending", "conditions": []any{map[string]any{"type": "Ready", "status": "False", "reason": "ModelAccessDenied"}}},
 			want:   "model access denied",
