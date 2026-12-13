@@ -6,9 +6,13 @@ package webhook
 import (
 	"net/http"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"go.uber.org/zap"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"github.com/kognition-ai/kognition/internal/actionrules"
 	"github.com/kognition-ai/kognition/internal/requestid"
@@ -34,6 +38,80 @@ type approvalTrace struct {
 	// refusal is the shared rules' refusal, when they refused it.
 	refusal *actionrules.Error
 	cause   error
+	// credential is the kind of credential the call carried, for the counter. Empty is credentialNone.
+	credential string
+}
+
+// The kinds of credential a call is counted under. They name a kind and never a caller: a metric
+// label is not access controlled the way the audit log is.
+const (
+	// credentialNone is a call with no credential identified: none sent, a malformed request refused
+	// before the credential was looked at, or an authentication that could not be asked.
+	credentialNone = "none"
+	// credentialRejected is a credential the cluster, or the webhook, did not accept.
+	credentialRejected = "rejected"
+	// credentialPerson is an authenticated username that is not a service account. It includes a
+	// cluster administrator, who decides here because the action API refuses a wildcard grant.
+	credentialPerson = "person"
+	// credentialServiceAccount is an authenticated service account.
+	credentialServiceAccount = "service-account"
+	// credentialActionServer is the action server, relaying a person's decision.
+	credentialActionServer = "action-server"
+)
+
+// noteServerCredential records what authenticating the action server's token came to: the server, a
+// token that was refused (not the server's, or not valid), or no credential at all, which is counted
+// as none, as it is on the bearer-token endpoints.
+func (t *approvalTrace) noteServerCredential(refusal *actionrules.Error, authorization string) {
+	switch {
+	case refusal == nil:
+		t.credential = credentialActionServer
+	case bearerToken(authorization) == "":
+		t.credential = credentialNone
+	case refusal.Kind == actionrules.KindUnauthenticated || refusal.Kind == actionrules.KindForbidden:
+		t.credential = credentialRejected
+	}
+}
+
+// bearerCredential classifies an authenticated username.
+func bearerCredential(username string) string {
+	if strings.HasPrefix(username, "system:serviceaccount:") {
+		return credentialServiceAccount
+	}
+	return credentialPerson
+}
+
+var (
+	approvalRequestsOnce sync.Once
+	approvalRequestsVec  *prometheus.CounterVec
+	approvalLastVec      *prometheus.GaugeVec
+)
+
+// approvalLastRequest is the Unix time of the last call to an approval endpoint, by endpoint, channel
+// and kind of credential. The retirement of the bearer-token endpoints asks whether anyone called in a
+// period, which a counter cannot answer: a series starts at its first call, and a pod idle for months
+// still exposes its old total. The timestamp can.
+func approvalLastRequest() *prometheus.GaugeVec {
+	approvalRequests()
+	return approvalLastVec
+}
+
+// approvalRequests counts every call to an approval endpoint by the endpoint, the channel, the kind of
+// credential and the status. It says how often and with what result; approvalLastRequest says when
+// (ADR-0035, OD-7g). Both are registered where the controller's metrics endpoint serves them.
+func approvalRequests() *prometheus.CounterVec {
+	approvalRequestsOnce.Do(func() {
+		approvalRequestsVec = prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "kognition_runtime_approval_requests_total",
+			Help: "Calls to the runtime approval endpoints by endpoint, channel (bearer-token or action-api), kind of credential and HTTP status.",
+		}, []string{"endpoint", "channel", "credential", "code"})
+		approvalLastVec = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "kognition_runtime_approval_last_request_timestamp_seconds",
+			Help: "Unix time of the last call to a runtime approval endpoint, by endpoint, channel and kind of credential.",
+		}, []string{"endpoint", "channel", "credential"})
+		ctrlmetrics.Registry.MustRegister(approvalRequestsVec, approvalLastVec)
+	})
+	return approvalRequestsVec
 }
 
 // target records the approval a call is about. Call it only with names the rules have validated.
@@ -98,11 +176,26 @@ func (l approvalLogger) serve(response http.ResponseWriter, request *http.Reques
 	}
 	recorder := &statusRecorder{ResponseWriter: response, status: http.StatusOK}
 	trace := &approvalTrace{}
+	// A handler that panics is still a call: net/http recovers it and answers nothing that could be
+	// counted, so the call is counted as a 500 and the panic goes on to the server.
+	finished := false
+	defer func() {
+		if !finished {
+			l.write(request, http.StatusInternalServerError, trace)
+		}
+	}()
 	handle(recorder, request, trace)
+	finished = true
 	l.write(request, recorder.status, trace)
 }
 
 func (l approvalLogger) write(request *http.Request, status int, trace *approvalTrace) {
+	credential := trace.credential
+	if credential == "" {
+		credential = credentialNone
+	}
+	approvalRequests().WithLabelValues(l.endpoint, l.channel, credential, strconv.Itoa(status)).Inc()
+	approvalLastRequest().WithLabelValues(l.endpoint, l.channel, credential).SetToCurrentTime()
 	fields := []zap.Field{
 		zap.String("endpoint", l.endpoint), zap.String("channel", l.channel), zap.Int("status", status),
 		zap.String("remoteAddr", request.RemoteAddr), requestid.ZapField(request.Context()),

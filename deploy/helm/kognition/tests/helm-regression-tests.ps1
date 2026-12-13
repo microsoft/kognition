@@ -1345,6 +1345,23 @@ foreach ($roleName in @("kognition-viewer", "kognition-consumer", "kognition-inv
     }
 }
 
+# The webhook serves the counter the bearer-token endpoints are retired by (ADR-0035, OD-7g), so its
+# pods serve metrics where the controller's do: only when ServiceMonitors are asked for.
+$webhookName = "test-release-kognition-webhook"
+$whDefault = Invoke-HelmTemplate -SetValues @("mode=kubernetes", "networkPolicy.enabled=true")
+$whScraped = Invoke-HelmTemplate -SetValues @("mode=kubernetes", "networkPolicy.enabled=true", "observability.metrics.serviceMonitor.enabled=true")
+$whDefaultDeployment = Get-RenderedObject $whDefault "Deployment" $webhookName "default"
+$whScrapedDeployment = Get-RenderedObject $whScraped "Deployment" $webhookName "default"
+Assert-Contains $whDefaultDeployment '"--metrics-bind-address=0"' "Webhook metrics: off unless ServiceMonitors are enabled"
+Assert-NotContains $whDefaultDeployment "name: metrics" "Webhook metrics: no metrics port unless enabled"
+Assert-NotContains $whDefault "$webhookName-metrics" "Webhook metrics: no Service or ServiceMonitor unless enabled"
+Assert-NotContains (Get-RenderedObject $whDefault "NetworkPolicy" $webhookName "default") "port: 8080" "Webhook metrics: the policy opens no metrics port unless enabled"
+Assert-Contains $whScrapedDeployment '"--metrics-bind-address=:8080"' "Webhook metrics: served on 8080 when ServiceMonitors are enabled"
+Assert-RegexMatch $whScrapedDeployment '(?s)- name: metrics\s*\r?\n\s*containerPort: 8080' "Webhook metrics: the container declares the metrics port"
+Assert-RegexMatch (Get-RenderedObject $whScraped "Service" "$webhookName-metrics" "default") '(?s)app.kubernetes.io/component: resource-webhooks.*port: 8080\s*\r?\n\s*targetPort: metrics' "Webhook metrics: a Service selects the webhook pods"
+Assert-Contains (Get-RenderedObject $whScraped "ServiceMonitor" $webhookName "default") "app.kubernetes.io/component: resource-webhooks" "Webhook metrics: a ServiceMonitor scrapes them"
+Assert-Contains (Get-RenderedObject $whScraped "NetworkPolicy" $webhookName "default") "port: 8080" "Webhook metrics: the policy admits the scrape"
+
 # The serving certificate is issued by a long-lived CA, so a leaf renewal does not change the trust anchor.
 Assert-Contains (Get-RenderedObject $action "Issuer" "$actionName-bootstrap" "default") "selfSigned: {}" "Action API: a self-signed issuer only bootstraps the CA"
 $actionCA = Get-RenderedObject $action "Certificate" "$actionName-ca" "default"
