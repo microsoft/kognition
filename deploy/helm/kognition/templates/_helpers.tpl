@@ -208,6 +208,14 @@ caBundle: {{ .Values.webhook.caBundle | quote }}
 {{- end }}
 
 {{/*
+Aggregated action API server name (ADR-0035). Used for its Deployment, Service,
+ServiceAccount and for the account the resource webhook and admission recognise.
+*/}}
+{{- define "kognition.actionAPIName" -}}
+{{- printf "%s-action-server" (include "kognition.fullname" . | trunc 40 | trimSuffix "-") -}}
+{{- end }}
+
+{{/*
 Chart label
 */}}
 {{- define "kognition.chart" -}}

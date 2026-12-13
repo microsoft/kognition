@@ -1,0 +1,96 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+{{- /*
+Serving certificate for the aggregated action API server (ADR-0035, decision 13).
+
+The webhook's pattern (a self-signed leaf that is its own CA) would change the trust
+anchor at every renewal, and the server could present a new certificate before the
+cainjector, which is eventually consistent, updated the APIService's caBundle. That
+window is a cluster-wide discovery error. So the leaf is issued by a long-lived CA
+issuer: the leaf rotates under a CA that does not change, and the cainjector copies that
+CA (the leaf Secret's ca.crt) into the APIService.
+
+The CA's private key is never rotated, so a re-issued CA certificate still verifies the
+leaves it signed. A CA rotation (a new key) still needs a staged overlap, which
+docs/operations/action-api.md describes.
+*/ -}}
+{{- $a := .Values.actionAPI }}
+{{- if and $a.enabled $a.tls.certManager.enabled }}
+{{- $name := include "kognition.actionAPIName" . }}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ $name }}-bootstrap
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+    app.kubernetes.io/component: action-server
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $name }}-ca
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+    app.kubernetes.io/component: action-server
+spec:
+  isCA: true
+  commonName: {{ $name }}-ca
+  secretName: {{ $name }}-ca
+  duration: {{ $a.tls.certManager.caDuration }}
+  renewBefore: {{ $a.tls.certManager.caRenewBefore }}
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Never
+  issuerRef:
+    name: {{ $name }}-bootstrap
+    kind: Issuer
+    group: cert-manager.io
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+    app.kubernetes.io/component: action-server
+spec:
+  ca:
+    secretName: {{ $name }}-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+    app.kubernetes.io/component: action-server
+spec:
+  secretName: {{ $name }}-tls
+  duration: {{ $a.tls.certManager.duration }}
+  renewBefore: {{ $a.tls.certManager.renewBefore }}
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  usages:
+    - digital signature
+    - server auth
+  issuerRef:
+    name: {{ $name }}
+    kind: Issuer
+    group: cert-manager.io
+  dnsNames:
+    - {{ $name }}
+    - {{ $name }}.{{ .Release.Namespace }}
+    - {{ $name }}.{{ .Release.Namespace }}.svc
+    - {{ $name }}.{{ .Release.Namespace }}.svc.cluster.local
+{{- end }}

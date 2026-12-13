@@ -162,6 +162,12 @@ spec:
             {{- end }}
             - name: KOGNITION_CONTROLLER_SERVICE_ACCOUNT
               value: {{ include "kognition.controllerServiceAccountName" . | quote }}
+            {{- if .Values.actionAPI.enabled }}
+            - name: KOGNITION_ACTION_SERVER_SERVICE_ACCOUNT
+              value: {{ include "kognition.actionAPIName" . | quote }}
+            - name: KOGNITION_ACTION_SERVER_TOKEN_AUDIENCE
+              value: {{ .Values.actionAPI.webhook.tokenAudience | quote }}
+            {{- end }}
             - name: KOGNITION_RUNTIME_APPROVAL_DECISION_SERVICE_ACCOUNT
               value: {{- if .Values.webhook.enabled }} {{ printf "%s-webhook" (include "kognition.fullname" .) | quote }} {{- else }} {{ include "kognition.controllerServiceAccountName" . | quote }} {{- end }}
             - name: KOGNITION_RUNTIME_APPROVAL_TOOL_SERVICE_ACCOUNT

@@ -1,0 +1,125 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+{{- /*
+Monitoring for the aggregated action API server (ADR-0035, decision 14), all opt-in.
+
+The alerts that matter most are about availability, because an unavailable APIService
+degrades namespace deletion and the group's discovery cluster-wide (decision 11):
+  * KognitionActionAPIUnavailable reads the kube-apiserver's own view of the APIService,
+    so it needs the API server's metrics in the same Prometheus.
+  * KognitionActionAPIServingCertificateExpiring reads cert-manager's metrics, and only
+    exists when cert-manager issues the certificate.
+The others use the server's metrics.
+*/ -}}
+{{- $a := .Values.actionAPI }}
+{{- $monitoring := default (dict) $a.monitoring }}
+{{- $serviceMonitor := default (dict) $monitoring.serviceMonitor }}
+{{- $prometheusRule := default (dict) $monitoring.prometheusRule }}
+{{- if and $a.enabled $serviceMonitor.enabled }}
+{{- $name := include "kognition.actionAPIName" . }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-metrics
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+    app.kubernetes.io/component: action-server
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/component: action-server
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: metrics
+      port: {{ int $a.probePort }}
+      targetPort: metrics
+      protocol: TCP
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+    {{- with $serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: action-server
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  namespaceSelector:
+    matchNames: [{{ .Release.Namespace | quote }}]
+  endpoints:
+    - port: metrics
+      path: /metrics
+      honorLabels: true
+      interval: {{ default "30s" $serviceMonitor.interval | quote }}
+{{- end }}
+{{- if and $a.enabled $prometheusRule.enabled }}
+{{- $name := include "kognition.actionAPIName" . }}
+{{- $for := default "5m" $prometheusRule.for | quote }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+    {{- with $prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: kognition.action-api
+      rules:
+        - alert: KognitionActionAPIUnavailable
+          expr: |
+            max(aggregator_unavailable_apiservice{name="v1alpha1.actions.kognition.dev"}) > 0
+          for: {{ $for }}
+          labels: {severity: critical}
+          annotations:
+            summary: The actions.kognition.dev APIService is unavailable
+            description: Namespace deletion and the group's discovery degrade cluster-wide until it returns. Run kubectl get apiservice v1alpha1.actions.kognition.dev (docs/operations/action-api.md).
+        - alert: KognitionActionAPINoReadyReplica
+          expr: |
+            (sum(up{namespace={{ .Release.Namespace | quote }}, service="{{ $name }}-metrics"}) or vector(0)) < 1
+          for: {{ $for }}
+          labels: {severity: critical}
+          annotations:
+            summary: No action API server replica is being scraped
+        - alert: KognitionActionAPINotTrustingThePlatform
+          expr: |
+            sum(rate(kognition_action_api_requests_refused_total{reason="not_ready"}[5m])) > 0
+          for: 10m
+          labels: {severity: warning}
+          annotations:
+            summary: The action API server is refusing requests because it does not trust the aggregation layer
+            description: The kube-apiserver's request-header CA or allowed names did not validate. Check the extension-apiserver-authentication ConfigMap and actionAPI.aggregatorCommonNames.
+        - alert: KognitionActionAPIServerErrors
+          expr: |
+            sum(rate(kognition_action_api_actions_total{result=~"internal|unavailable"}[10m]))
+              / clamp_min(sum(rate(kognition_action_api_actions_total[10m])), 0.001) > 0.05
+          for: {{ $for }}
+          labels: {severity: warning}
+          annotations:
+            summary: The action API is failing more than 5% of the requests that reach it
+            description: Failures to record an approval through the resource webhook are counted here as unavailable.
+        {{- if $a.tls.certManager.enabled }}
+        - alert: KognitionActionAPIServingCertificateExpiring
+          expr: |
+            (certmanager_certificate_expiration_timestamp_seconds{name="{{ $name }}"} - time()) < 7 * 24 * 3600
+          for: 1h
+          labels: {severity: critical}
+          annotations:
+            summary: The action API serving certificate is close to expiry and has not renewed
+            description: An expired serving certificate makes the APIService unavailable cluster-wide. Check the Certificate and cert-manager.
+        {{- end }}
+{{- end }}

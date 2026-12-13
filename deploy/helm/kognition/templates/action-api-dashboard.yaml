@@ -1,0 +1,53 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+{{- $a := .Values.actionAPI }}
+{{- $monitoring := default (dict) $a.monitoring }}
+{{- $dashboard := default (dict) $monitoring.grafanaDashboard }}
+{{- if and $a.enabled $dashboard.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "kognition.actionAPIName" . }}-dashboard
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+    {{- with $dashboard.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+data:
+  action-api.json: |
+    {
+      "title": "Action API",
+      "uid": "kognition-action-api",
+      "schemaVersion": 39,
+      "refresh": "30s",
+      "time": {"from": "now-1h", "to": "now"},
+      "panels": [
+        {
+          "title": "Requests (1h)",
+          "type": "stat",
+          "gridPos": {"h": 8, "w": 6, "x": 0, "y": 0},
+          "targets": [{"expr": "sum(increase(kognition_action_api_actions_total[1h]))"}]
+        },
+        {
+          "title": "Result mix",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 18, "x": 6, "y": 0},
+          "targets": [{"expr": "sum by (result) (rate(kognition_action_api_actions_total[5m]))"}]
+        },
+        {
+          "title": "Requests by resource and verb",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+          "targets": [{"expr": "sum by (resource, verb) (rate(kognition_action_api_actions_total[5m]))"}]
+        },
+        {
+          "title": "Refused before an action",
+          "type": "timeseries",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+          "targets": [{"expr": "sum by (reason) (rate(kognition_action_api_requests_refused_total[5m]))"}]
+        }
+      ]
+    }
+{{- end }}

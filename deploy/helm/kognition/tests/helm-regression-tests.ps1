@@ -1259,6 +1259,205 @@ Assert-Contains $hostedCilium "-studio-probes" "Hosted Studio: Cilium probe poli
 Assert-Contains $hostedCilium "-studio-kubernetes-api" "Hosted Studio: Cilium API policy selects Studio"
 
 # ============================================================
+# Aggregated action API (ADR-0035, decision 13): opt-in, never on by default
+# ============================================================
+Write-Host ""
+Write-Host "[Group 16] Aggregated action API" -ForegroundColor Yellow
+
+function Get-RenderedObject {
+    param([string]$Output, [string]$Kind, [string]$Name, [string]$Namespace = "")
+    $documents = @($Output -split '(?m)^---\s*$' | Where-Object {
+        $_ -match "(?m)^kind: $Kind\s*$" -and $_ -match ('(?m)^  name: "?' + [regex]::Escape($Name) + '"?\s*$')
+    })
+    if ($Namespace) {
+        $documents = @($documents | Where-Object { $_ -match ('(?m)^  namespace: "?' + [regex]::Escape($Namespace) + '"?\s*$') })
+    }
+    return ($documents -join "`n---`n")
+}
+
+$actionName = "test-release-kognition-action-server"
+$actionBase = @("mode=kubernetes", "actionAPI.enabled=true")
+Assert-NotContains $workflowDefault "kind: APIService" "Action API: no APIService unless enabled"
+Assert-NotContains $workflowDefault "kognition-action-server" "Action API: renders nothing by default"
+Assert-NotContains $workflowDefault "KOGNITION_ACTION_SERVER_SERVICE_ACCOUNT" "Action API: the webhook is not told of a server that is not installed"
+Assert-NotContains $workflowDefault "KOGNITION_ACTION_SERVER_TOKEN_AUDIENCE" "Action API: no delegated-approval audience unless enabled"
+
+$action = Invoke-HelmTemplate -SetValues $actionBase
+$actionDeployment = Get-RenderedObject $action "Deployment" $actionName "default"
+Assert-Contains $actionDeployment "replicas: 2" "Action API: two replicas, since an unavailable APIService is cluster-wide (decision 11)"
+Assert-Contains $actionDeployment "image: kognition-action-server:" "Action API: its own image"
+Assert-Contains $actionDeployment "readOnlyRootFilesystem: true" "Action API: read-only root filesystem"
+Assert-Contains $actionDeployment "runAsNonRoot: true" "Action API: non-root"
+Assert-Contains $actionDeployment "type: RuntimeDefault" "Action API: RuntimeDefault seccomp"
+Assert-RegexMatch $actionDeployment '(?s)capabilities:\s*\r?\n\s*drop:\s*\r?\n\s*- ALL' "Action API: all capabilities dropped"
+Assert-RegexMatch $actionDeployment '(?s)rollingUpdate:\s*\r?\n\s*maxSurge: 1\s*\r?\n\s*maxUnavailable: 0' "Action API: a rollout never drops below the replicas it has"
+Assert-Contains $actionDeployment "priorityClassName: $actionName" "Action API: its own priority class"
+Assert-Contains $actionDeployment "topologySpreadConstraints:" "Action API: replicas are spread across nodes and zones"
+Assert-Contains $actionDeployment "topologyKey: topology.kubernetes.io/zone" "Action API: spread across zones"
+Assert-Contains $actionDeployment "topologyKey: kubernetes.io/hostname" "Action API: spread across nodes"
+Assert-Contains $actionDeployment "path: /readyz" "Action API: readiness follows the platform trust, so the aggregator stops routing to a replica that cannot answer"
+Assert-Contains $actionDeployment "path: /livez" "Action API: liveness does not restart a pod for a refused platform"
+Assert-NotContains $actionDeployment "hostNetwork" "Action API: never on the host network"
+Assert-NotContains $actionDeployment "insecureSkipVerify" "Action API: never skips verification"
+Assert-Contains $actionDeployment "- name: KOGNITION_ACTION_LISTEN_ADDRESS`n              value: `":8443`"" "Action API: serves on a non-privileged port"
+Assert-Contains $actionDeployment "- name: KOGNITION_ACTION_PROBE_ADDRESS`n              value: `":8081`"" "Action API: probes and metrics on their own port"
+Assert-Contains $actionDeployment "value: /var/run/kognition/tls/tls.crt" "Action API: serving certificate path"
+Assert-Contains $actionDeployment "value: /var/run/kognition/tls/tls.key" "Action API: serving key path"
+Assert-Contains $actionDeployment 'value: "https://test-release-kognition-webhook.default.svc"' "Action API: calls the resource webhook over https by its Service name"
+Assert-Contains $actionDeployment "value: /var/run/kognition/webhook-ca/ca.crt" "Action API: verifies the webhook with the CA file"
+Assert-Contains $actionDeployment "value: /var/run/kognition/webhook-token/token" "Action API: presents the projected token"
+Assert-RegexMatch $actionDeployment '(?s)serviceAccountToken:\s*\r?\n\s*audience: kognition-action-server\s*\r?\n\s*expirationSeconds: 600\s*\r?\n\s*path: token' "Action API: the webhook token has an audience of its own and is rotated"
+Assert-RegexMatch $actionDeployment '(?s)name: webhook-ca\s*\r?\n\s*secret:\s*\r?\n\s*secretName: test-release-kognition-webhook-tls\s*\r?\n\s*items:\s*\r?\n\s*- key: tls\.crt\s*\r?\n\s*path: ca\.crt' "Action API: gets the webhook's certificate, as its CA"
+Assert-RegexNotMatch $actionDeployment 'secretName: test-release-kognition-webhook-tls\s*\r?\n\s*items:\s*\r?\n(?:\s*- key: [a-z.]+\s*\r?\n\s*path: [a-z.]+\s*\r?\n)*?\s*- key: tls\.key' "Action API: never mounts the webhook's private key"
+Assert-RegexMatch $actionDeployment '(?s)name: tls\s*\r?\n\s*secret:\s*\r?\n\s*secretName: test-release-kognition-action-server-tls' "Action API: serves with the certificate cert-manager issues"
+Assert-NotContains $actionDeployment "KOGNITION_ACTION_AGGREGATOR_COMMON_NAMES" "Action API: trusts the names the platform publishes unless pinned"
+Assert-NotContains $actionDeployment "KOGNITION_ACTION_ACCEPT_ANY_AGGREGATOR_NAME" "Action API: never accepts any aggregator name unless the operator says so"
+Assert-NotContains $actionDeployment "KOGNITION_ACTION_UID_HEADER" "Action API: no UID header unless the platform needs one"
+Assert-NotContains $actionDeployment "KOGNITION_ACTION_MAX_IN_FLIGHT" "Action API: limits are the server's own unless set"
+
+$actionAccount = Get-RenderedObject $action "ServiceAccount" $actionName "default"
+Assert-Contains $actionAccount "kind: ServiceAccount" "Action API: has a service account of its own"
+$actionService = Get-RenderedObject $action "Service" $actionName "default"
+Assert-RegexMatch $actionService '(?s)port: 443\s*\r?\n\s*targetPort: https' "Action API: Service answers on 443 and reaches the serving port"
+$actionBudget = Get-RenderedObject $action "PodDisruptionBudget" $actionName "default"
+Assert-Contains $actionBudget "minAvailable: 1" "Action API: a disruption budget keeps one replica"
+$actionPriority = Get-RenderedObject $action "PriorityClass" $actionName
+Assert-Contains $actionPriority "value: 1000000" "Action API: a priority class above the workloads it serves"
+Assert-Contains $actionPriority "globalDefault: false" "Action API: the priority class is not the cluster default"
+
+# The serving certificate is issued by a long-lived CA, so a leaf renewal does not change the trust anchor.
+Assert-Contains (Get-RenderedObject $action "Issuer" "$actionName-bootstrap" "default") "selfSigned: {}" "Action API: a self-signed issuer only bootstraps the CA"
+$actionCA = Get-RenderedObject $action "Certificate" "$actionName-ca" "default"
+Assert-Contains $actionCA "isCA: true" "Action API: the CA certificate is a CA"
+Assert-Contains $actionCA "duration: 87600h" "Action API: the CA is long-lived"
+Assert-Contains $actionCA "secretName: $actionName-ca" "Action API: the CA key stays in its own Secret"
+Assert-RegexMatch $actionCA 'issuerRef:\s*\r?\n\s*name: test-release-kognition-action-server-bootstrap' "Action API: the CA is issued by the bootstrap issuer"
+Assert-RegexMatch (Get-RenderedObject $action "Issuer" $actionName "default") 'ca:\s*\r?\n\s*secretName: test-release-kognition-action-server-ca' "Action API: the issuing CA is the long-lived one"
+$actionCertificate = Get-RenderedObject $action "Certificate" $actionName "default"
+Assert-Contains $actionCertificate "secretName: $actionName-tls" "Action API: serving certificate Secret"
+Assert-Contains $actionCertificate "duration: 2160h" "Action API: the leaf is short-lived"
+Assert-Contains $actionCertificate "renewBefore: 720h" "Action API: the leaf renews well before it expires"
+Assert-RegexMatch $actionCertificate 'issuerRef:\s*\r?\n\s*name: test-release-kognition-action-server\s*\r?\n' "Action API: the leaf is issued by the long-lived CA issuer, not the bootstrap one"
+Assert-Contains $actionCertificate "- test-release-kognition-action-server.default.svc" "Action API: the certificate covers the name the aggregator dials"
+Assert-Contains $actionCertificate "- test-release-kognition-action-server.default.svc.cluster.local" "Action API: and the fully qualified name"
+Assert-Contains $actionCertificate "server auth" "Action API: a server certificate only"
+
+# The APIService, with an explicit priority and a CA injected from the leaf's issuer.
+$actionAPIService = Get-RenderedObject $action "APIService" "v1alpha1.actions.kognition.dev"
+Assert-Contains $actionAPIService "group: actions.kognition.dev" "Action API: the group"
+Assert-Contains $actionAPIService "version: v1alpha1" "Action API: the version"
+Assert-Contains $actionAPIService "groupPriorityMinimum: 2000" "Action API: group priority is explicit and in the platform range"
+Assert-Contains $actionAPIService "versionPriority: 15" "Action API: version priority is explicit"
+Assert-Contains $actionAPIService "cert-manager.io/inject-ca-from: default/$actionName" "Action API: the CA is injected from the serving certificate"
+Assert-RegexMatch $actionAPIService '(?s)service:\s*\r?\n\s*name: test-release-kognition-action-server\s*\r?\n\s*namespace: default\s*\r?\n\s*port: 443' "Action API: routes to the Service"
+Assert-NotContains $actionAPIService "insecureSkipTLSVerify" "Action API: the APIService never skips verification"
+
+# Bindings the library needs, and no others.
+$actionReader = Get-RenderedObject $action "RoleBinding" "$actionName-auth-reader" "kube-system"
+Assert-Contains $actionReader "name: extension-apiserver-authentication-reader" "Action API: may read the authentication ConfigMap"
+Assert-RegexMatch $actionReader '(?s)kind: ServiceAccount\s*\r?\n\s*name: test-release-kognition-action-server\s*\r?\n\s*namespace: default' "Action API: only its own account is bound there"
+$actionDelegator = Get-RenderedObject $action "ClusterRoleBinding" "$actionName-auth-delegator"
+Assert-Contains $actionDelegator "name: system:auth-delegator" "Action API: may ask for token and access reviews"
+Assert-Contains $actionDelegator "kind: ClusterRole" "Action API: bound to the built-in delegation role"
+Assert-RegexNotMatch $action '(?ms)^kind: ClusterRole\s*\r?\n(?:(?!^---).)*?^  name: test-release-kognition-action-server' "Action API: no ClusterRole of its own"
+
+# Least privilege in the namespaces the chart already declares for the controller, never cluster-wide.
+$actionRole = Get-RenderedObject $action "Role" $actionName "default"
+Assert-RegexMatch $actionRole 'apiGroups: \["kognition\.dev"\]\s*\r?\n\s*resources: \["agentinstances"\]\s*\r?\n\s*verbs: \["create", "get", "list"\]' "Action API: create, get and list AgentInstances, as ADR-0035 decision 13 says"
+foreach ($forbidden in @("watch", "update", "patch", "delete", "deletecollection", "impersonate", "bind", "escalate", "approve", "secrets", "configmaps", "runtimeapprovals", "'*'", '"*"')) {
+    Assert-NotContains $actionRole $forbidden "Action API: its Role holds no $forbidden"
+}
+Assert-Contains (Get-RenderedObject $action "RoleBinding" $actionName "default") "name: $actionName" "Action API: the Role is bound to its account"
+$actionManaged = Invoke-HelmTemplate -SetValues ($actionBase + @("k8sController.managedNamespaces[0]=team-a"))
+Assert-Contains (Get-RenderedObject $actionManaged "Role" $actionName "team-a") 'resources: ["agentinstances"]' "Action API: a Role in each managed namespace, so it can start Agents there"
+Assert-Contains (Get-RenderedObject $actionManaged "RoleBinding" $actionName "team-a") "namespace: default" "Action API: and the binding names the account in the control namespace"
+
+# The webhook and the admission rules learn the server's account, and only when it is installed.
+$actionWebhooks = Get-RenderedObject $action "Deployment" "test-release-kognition-webhook" "default"
+Assert-Contains $actionWebhooks "- name: KOGNITION_ACTION_SERVER_SERVICE_ACCOUNT`n              value: `"$actionName`"" "Action API: the webhook names the server's account"
+Assert-Contains $actionWebhooks "- name: KOGNITION_ACTION_SERVER_TOKEN_AUDIENCE`n              value: `"kognition-action-server`"" "Action API: and the audience of its token"
+$actionController = Get-RenderedObject (Invoke-HelmTemplate -SetValues ($actionBase + @("k8sController.replicas=1"))) "Deployment" "test-release-kognition-k8s-controller" "default"
+Assert-Contains $actionController "- name: KOGNITION_ACTION_SERVER_SERVICE_ACCOUNT`n              value: `"$actionName`"" "Action API: the controller's admission names the server's account too"
+Assert-Contains $actionController "- name: KOGNITION_ACTION_SERVER_TOKEN_AUDIENCE" "Action API: and its audience"
+
+# Pinning the aggregator, the UID header and limits reach the server.
+$actionPinned = Invoke-HelmTemplate -SetValues ($actionBase + @("actionAPI.aggregatorCommonNames[0]=front-proxy-client", "actionAPI.aggregatorCommonNames[1]=aggregator", "actionAPI.acceptAnyAggregatorName=true", "actionAPI.uidHeader=X-Remote-Uid", "actionAPI.limits.maxInFlight=20", "actionAPI.limits.maxMessageBytes=8192", "actionAPI.limits.requestTimeout=45s"))
+$actionPinnedDeployment = Get-RenderedObject $actionPinned "Deployment" $actionName "default"
+Assert-Contains $actionPinnedDeployment 'value: "front-proxy-client,aggregator"' "Action API: pinned aggregator names"
+Assert-Contains $actionPinnedDeployment "KOGNITION_ACTION_ACCEPT_ANY_AGGREGATOR_NAME" "Action API: the opt-out reaches the server"
+Assert-Contains $actionPinnedDeployment 'value: "X-Remote-Uid"' "Action API: the UID header reaches the server"
+Assert-Contains $actionPinnedDeployment 'name: KOGNITION_ACTION_MAX_IN_FLIGHT' "Action API: in-flight limit"
+Assert-Contains $actionPinnedDeployment 'value: "8192"' "Action API: message limit"
+Assert-Contains $actionPinnedDeployment 'value: "45s"' "Action API: request timeout"
+
+# An operator without cert-manager supplies the serving Secret and the CA.
+$actionOwnTLS = Invoke-HelmTemplate -SetValues ($actionBase + @("actionAPI.tls.certManager.enabled=false", "actionAPI.tls.existingSecret=own-serving-tls", "actionAPI.tls.caBundle=Q0E="))
+Assert-Contains (Get-RenderedObject $actionOwnTLS "APIService" "v1alpha1.actions.kognition.dev") 'caBundle: "Q0E="' "Action API: the operator's CA bundle is set"
+Assert-NotContains (Get-RenderedObject $actionOwnTLS "APIService" "v1alpha1.actions.kognition.dev") "inject-ca-from" "Action API: no injection without cert-manager"
+Assert-NotContains (Get-RenderedObject $actionOwnTLS "Deployment" $actionName "default") "action-server-tls" "Action API: serves with the operator's Secret"
+Assert-Contains (Get-RenderedObject $actionOwnTLS "Deployment" $actionName "default") "secretName: own-serving-tls" "Action API: the operator's serving Secret is mounted"
+Assert-RegexNotMatch ($actionOwnTLS -split '(?m)^---\s*$' | Where-Object { $_ -match "action-server" }) '(?m)^kind: Certificate' "Action API: no cert-manager objects when the operator brings the certificate"
+Assert-HelmTemplateFails -SetValues ($actionBase + @("actionAPI.tls.certManager.enabled=false")) -Pattern @("actionAPI.tls.existingSecret") -TestName "Action API: no certificate source is refused"
+Assert-HelmTemplateFails -SetValues ($actionBase + @("actionAPI.tls.certManager.enabled=false", "actionAPI.tls.existingSecret=own-serving-tls")) -Pattern @("actionAPI.tls.caBundle") -TestName "Action API: an operator's certificate needs its CA bundle, since the APIService never skips verification"
+Assert-HelmTemplateFails -SetValues ($actionBase + @("actionAPI.tls.caBundle=Q0E=")) -Pattern @("actionAPI.tls.caBundle") -TestName "Action API: a CA bundle with cert-manager is refused, so it cannot disagree with the injected one"
+
+# The webhook's CA comes from a ConfigMap when the operator provisions the webhook's TLS.
+$actionOwnWebhook = Invoke-HelmTemplate -SetValues ($actionBase + @("webhook.certManager.enabled=false", "webhook.caBundle=Q0E="))
+Assert-Contains (Get-RenderedObject $actionOwnWebhook "ConfigMap" "$actionName-webhook-ca" "default") "ca.crt:" "Action API: publishes the webhook's CA alone, in a ConfigMap"
+Assert-RegexMatch (Get-RenderedObject $actionOwnWebhook "Deployment" $actionName "default") '(?s)name: webhook-ca\s*\r?\n\s*configMap:\s*\r?\n\s*name: test-release-kognition-action-server-webhook-ca' "Action API: mounts that ConfigMap"
+Assert-HelmTemplateFails -SetValues ($actionBase + @("webhook.certManager.enabled=false")) -Pattern @("actionAPI.enabled needs webhook.caBundle") -TestName "Action API: the webhook's CA is needed to verify it"
+
+# What it refuses to render.
+Assert-HelmTemplateFails -SetValues @("actionAPI.enabled=true", "apiserver.auth.allowUnauthenticated=true") -Pattern @("actionAPI.enabled needs mode=kubernetes") -TestName "Action API: needs the Kubernetes mode"
+Assert-HelmTemplateFails -SetValues ($actionBase + @("webhook.enabled=false")) -Pattern @("actionAPI.enabled needs webhook.enabled=true") -TestName "Action API: needs the admission webhook that enforces the owner rules"
+Assert-HelmTemplateFails -SetValues ($actionBase + @("actionAPI.replicaCount=1")) -Pattern @("/actionAPI/replicaCount") -TestName "Action API: a single replica is refused"
+Assert-HelmTemplateFails -SetValues ($actionBase + @("actionAPI.webhook.tokenAudience=https://kubernetes.default.svc")) -Pattern @("actionAPI.webhook.tokenAudience must not be a URL") -TestName "Action API: a URL-shaped audience is refused"
+Assert-HelmTemplateFails -SetValues ($actionBase + @("actionAPI.port=443")) -Pattern @("/actionAPI/port") -TestName "Action API: a privileged serving port is refused"
+Assert-HelmTemplateFails -SetValues ($actionBase + @("actionAPI.probePort=8443")) -Pattern @("actionAPI.probePort must differ from actionAPI.port") -TestName "Action API: the probe port cannot be the serving port"
+Assert-HelmTemplateFails -SetValues ($actionBase + @("actionAPI.apiService.groupPriorityMinimum=0")) -Pattern @("/actionAPI/apiService/groupPriorityMinimum") -TestName "Action API: an out-of-range priority is refused"
+Assert-HelmTemplateFails -SetValues ($actionBase + @("actionAPI.serviceAccount.name=test-release-kognition-controller")) -Pattern @("serviceAccount", "additional properties") -TestName "Action API: its account cannot be pointed at a privileged one"
+Assert-HelmTemplateFails -SetValues ($actionBase + @("actionAPI.rbac.create=true")) -Pattern @("rbac", "additional properties") -TestName "Action API: no further RBAC can be requested for it"
+
+# The network policy must let the kube-apiserver reach the serving port, or the group is unavailable cluster-wide.
+$actionNetworkBase = $actionBase + @("networkPolicy.enabled=true", "networkPolicy.kubeletProbeIngressCIDRs[0]=172.16.0.0/12", "networkPolicy.kubernetesApiEgressCIDRs[0]=10.0.0.1/32")
+Assert-HelmTemplateFails -SetValues $actionNetworkBase -Pattern @("apiServerIngressCIDRs") -TestName "Action API: a policy that would block the kube-apiserver is refused"
+$actionNetwork = Invoke-HelmTemplate -SetValues ($actionNetworkBase + @("actionAPI.networkPolicy.apiServerIngressCIDRs[0]=10.1.0.0/24"))
+$actionPolicy = Get-RenderedObject $actionNetwork "NetworkPolicy" $actionName "default"
+Assert-Contains $actionPolicy "cidr: `"10.1.0.0/24`"" "Action API: admits the reviewed kube-apiserver addresses"
+Assert-RegexMatch $actionPolicy '(?s)ipBlock:\s*\r?\n\s*cidr: "10\.1\.0\.0/24"\s*\r?\n\s*ports:\s*\r?\n\s*- port: 8443' "Action API: on the serving port"
+Assert-RegexMatch $actionPolicy '(?s)cidr: "172\.16\.0\.0/12"\s*\r?\n\s*ports:\s*\r?\n\s*- port: 8081' "Action API: the probe port is open to the kubelet"
+Assert-RegexNotMatch $actionPolicy 'podSelector: \{\}' "Action API: nothing in the namespace is admitted by default"
+Assert-RegexMatch $actionPolicy '(?s)egress:.*component: resource-webhooks.*port: 9443' "Action API: may reach the resource webhook"
+Assert-RegexMatch $actionPolicy '(?s)egress:.*port: 53' "Action API: may resolve names"
+Assert-RegexMatch $actionPolicy '(?s)egress:.*cidr: "10\.0\.0\.1/32"' "Action API: may reach the Kubernetes API"
+Assert-HelmTemplateFails -SetValues @("mode=kubernetes", "actionAPI.enabled=true", "networkPolicy.enabled=true", "networkPolicy.kubeletProbeIngressCIDRs[0]=172.16.0.0/12", "actionAPI.networkPolicy.apiServerIngressCIDRs[0]=10.1.0.0/24") -Pattern @("kubernetesApiEgressCIDRs") -TestName "Action API: it cannot reach the Kubernetes API without reviewed addresses"
+Assert-HelmTemplateFails -SetValues @("mode=kubernetes", "actionAPI.enabled=true", "networkPolicy.enabled=true", "networkPolicy.kubernetesApiEgressCIDRs[0]=10.0.0.1/32", "actionAPI.networkPolicy.apiServerIngressCIDRs[0]=10.1.0.0/24") -Pattern @("kubeletProbeIngressCIDRs") -TestName "Action API: its probes are not blocked without saying how the kubelet reaches them"
+$actionCilium = Invoke-HelmTemplate -SetValues ($actionBase + @("networkPolicy.enabled=true", "networkPolicy.ciliumHostProbeIngress=true", "networkPolicy.ciliumApiServerEgress=true", "admissionGuard.stdioIsolationProfile=cilium", "actionAPI.networkPolicy.ciliumApiServerIngress=true"))
+$actionCiliumIngress = Get-RenderedObject $actionCilium "CiliumNetworkPolicy" "$actionName-apiserver" "default"
+Assert-Contains $actionCiliumIngress "fromEntities" "Action API: Cilium admits the kube-apiserver by entity"
+Assert-Contains $actionCiliumIngress "kube-apiserver" "Action API: the kube-apiserver entity"
+
+# Monitoring: the metrics port is open to the monitoring namespace only when someone scrapes it.
+$actionMonitoringBase = $actionBase + @("actionAPI.monitoring.serviceMonitor.enabled=true", "actionAPI.monitoring.prometheusRule.enabled=true", "actionAPI.monitoring.grafanaDashboard.enabled=true")
+$actionMonitoring = Invoke-HelmTemplate -SetValues $actionMonitoringBase
+Assert-RegexMatch (Get-RenderedObject $actionMonitoring "Service" "$actionName-metrics" "default") '(?s)name: metrics\s*\r?\n\s*port: 8081\s*\r?\n\s*targetPort: metrics' "Action API: a metrics Service on the probe port"
+$actionServiceMonitor = Get-RenderedObject $actionMonitoring "ServiceMonitor" $actionName "default"
+Assert-Contains $actionServiceMonitor "port: metrics" "Action API: scraped on the metrics port"
+Assert-Contains $actionServiceMonitor "path: /metrics" "Action API: scraped at /metrics"
+$actionRules = Get-RenderedObject $actionMonitoring "PrometheusRule" $actionName "default"
+foreach ($alert in @("KognitionActionAPIUnavailable", "KognitionActionAPINoReadyReplica", "KognitionActionAPINotTrustingThePlatform", "KognitionActionAPIServerErrors", "KognitionActionAPIServingCertificateExpiring")) {
+    Assert-Contains $actionRules "alert: $alert" "Action API: alert $alert"
+}
+Assert-Contains $actionRules 'aggregator_unavailable_apiservice{name="v1alpha1.actions.kognition.dev"}' "Action API: the first alert watches the APIService itself"
+Assert-Contains $actionRules 'kognition_action_api_requests_refused_total{reason="not_ready"}' "Action API: the platform-trust alert uses the server's metric"
+Assert-Contains (Get-RenderedObject $actionMonitoring "ConfigMap" "$actionName-dashboard" "default") "kognition_action_api_actions_total" "Action API: a dashboard of the server's requests"
+Assert-NotContains $action "kind: ServiceMonitor" "Action API: no ServiceMonitor unless asked"
+Assert-NotContains $action "kind: PrometheusRule" "Action API: no alert rules unless asked"
+$actionMonitoredPolicy = Invoke-HelmTemplate -SetValues ($actionNetworkBase + @("actionAPI.networkPolicy.apiServerIngressCIDRs[0]=10.1.0.0/24", "actionAPI.monitoring.serviceMonitor.enabled=true", "actionAPI.networkPolicy.monitoringNamespaceSelector.matchLabels.kubernetes\.io/metadata\.name=monitoring"))
+Assert-RegexMatch (Get-RenderedObject $actionMonitoredPolicy "NetworkPolicy" $actionName "default") '(?s)namespaceSelector:\s*\r?\n\s*matchLabels:\s*\r?\n\s*kubernetes\.io/metadata\.name: monitoring\s*\r?\n\s*ports:\s*\r?\n\s*- port: 8081' "Action API: the monitoring namespace may scrape the probe port"
+Assert-HelmTemplateFails -SetValues ($actionNetworkBase + @("actionAPI.networkPolicy.apiServerIngressCIDRs[0]=10.1.0.0/24", "actionAPI.monitoring.serviceMonitor.enabled=true")) -Pattern @("monitoringNamespaceSelector") -TestName "Action API: a ServiceMonitor behind a policy that blocks it is refused"
+
+# ============================================================
 # RESULTS
 # ============================================================
 Write-Host ""

@@ -1,0 +1,162 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+{{- /*
+NetworkPolicy for the aggregated action API server (ADR-0035, decision 13), rendered
+with the other policies when networkPolicy.enabled is set.
+
+The kube-apiserver's address is not stable and, on managed clusters, is not a pod. A
+policy that blocks it makes the APIService unavailable, and that is a cluster-wide
+effect (decision 11), so the chart refuses to render the policy unless it is told how
+the kube-apiserver reaches the serving port: reviewed CIDRs, or on Cilium the
+kube-apiserver entity. The same goes for the kubelet's probes and the server's own
+way to the Kubernetes API, which the hosted Studio review found a blocked policy hides
+as an outage.
+
+Ingress: the serving port from the kube-apiserver only; the probe and metrics port from
+the kubelet and, when something scrapes it, the monitoring namespace only. Egress: DNS,
+the Kubernetes API and the resource webhook. Nothing else.
+*/ -}}
+{{- $a := .Values.actionAPI }}
+{{- if and $a.enabled .Values.networkPolicy.enabled }}
+{{- $name := include "kognition.actionAPIName" . }}
+{{- $port := int $a.port }}
+{{- $probePort := int $a.probePort }}
+{{- $scraped := $a.monitoring.serviceMonitor.enabled }}
+{{- if and (not $a.networkPolicy.apiServerIngressCIDRs) (not $a.networkPolicy.ciliumApiServerIngress) }}
+{{- fail "actionAPI with networkPolicy.enabled needs actionAPI.networkPolicy.apiServerIngressCIDRs (the reviewed kube-apiserver addresses) or actionAPI.networkPolicy.ciliumApiServerIngress=true, or the kube-apiserver cannot reach the server and the whole group is unavailable" }}
+{{- end }}
+{{- if and (not .Values.networkPolicy.kubeletProbeIngressCIDRs) (not .Values.networkPolicy.ciliumHostProbeIngress) }}
+{{- fail "actionAPI with networkPolicy.enabled needs networkPolicy.kubeletProbeIngressCIDRs or networkPolicy.ciliumHostProbeIngress=true, or the readiness and liveness probes are blocked" }}
+{{- end }}
+{{- if and (not .Values.networkPolicy.kubernetesApiEgressCIDRs) (not .Values.networkPolicy.ciliumApiServerEgress) }}
+{{- fail "actionAPI with networkPolicy.enabled needs networkPolicy.kubernetesApiEgressCIDRs (the reviewed API Service and endpoint CIDRs) or networkPolicy.ciliumApiServerEgress=true, or the server cannot reach the Kubernetes API" }}
+{{- end }}
+{{- if and $scraped (not $a.networkPolicy.monitoringNamespaceSelector) }}
+{{- fail "actionAPI.monitoring.serviceMonitor.enabled behind networkPolicy.enabled needs actionAPI.networkPolicy.monitoringNamespaceSelector, the namespace of the monitoring system, or the metrics port is closed to it" }}
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+    app.kubernetes.io/component: action-server
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: action-server
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    {{- with $a.networkPolicy.apiServerIngressCIDRs }}
+    - from:
+        {{- range . }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        - port: {{ $port }}
+          protocol: TCP
+    {{- end }}
+    {{- include "kognition.kubeletProbeIngress" (dict "cidrs" .Values.networkPolicy.kubeletProbeIngressCIDRs "port" $probePort) | nindent 4 }}
+    {{- if $scraped }}
+    - from:
+        - namespaceSelector:
+            {{- toYaml $a.networkPolicy.monitoringNamespaceSelector | nindent 12 }}
+      ports:
+        - port: {{ $probePort }}
+          protocol: TCP
+    {{- end }}
+  egress:
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: resource-webhooks
+              app.kubernetes.io/instance: {{ .Release.Name }}
+      ports:
+        - port: {{ .Values.webhook.port }}
+          protocol: TCP
+    {{- with .Values.networkPolicy.kubernetesApiEgressCIDRs }}
+    - to:
+        {{- range . }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        - port: 443
+          protocol: TCP
+        - port: 6443
+          protocol: TCP
+    {{- end }}
+{{- if $a.networkPolicy.ciliumApiServerIngress }}
+{{- if or (ne .Values.mode "kubernetes") (ne .Values.admissionGuard.stdioIsolationProfile "cilium") }}
+{{- fail "actionAPI.networkPolicy.ciliumApiServerIngress requires Kubernetes mode and the cilium isolation profile" }}
+{{- end }}
+---
+# Cilium: admit the kube-apiserver to the serving port by entity, wherever it runs.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ $name }}-apiserver
+  namespace: {{ .Release.Namespace }}
+  {{- include "kognition.ciliumProbeOwnership" . | nindent 2 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      k8s:app.kubernetes.io/component: action-server
+      k8s:app.kubernetes.io/instance: {{ .Release.Name }}
+  ingress:
+    - fromEntities: [kube-apiserver, host]
+      toPorts:
+        - ports:
+            - port: {{ $port | quote }}
+              protocol: TCP
+{{- end }}
+{{- if .Values.networkPolicy.ciliumHostProbeIngress }}
+---
+# Cilium: let the kubelet probe the server by host and health entity, as it does the other components.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ $name }}-probes
+  namespace: {{ .Release.Namespace }}
+  {{- include "kognition.ciliumProbeOwnership" . | nindent 2 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      k8s:app.kubernetes.io/component: action-server
+      k8s:app.kubernetes.io/instance: {{ .Release.Name }}
+  {{- include "kognition.ciliumProbeIngress" (dict "port" $probePort) | nindent 2 }}
+{{- end }}
+{{- if .Values.networkPolicy.ciliumApiServerEgress }}
+---
+# Cilium: reach the Kubernetes API by entity, wherever its endpoints are.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ $name }}-kubernetes-api
+  namespace: {{ .Release.Namespace }}
+  {{- include "kognition.ciliumProbeOwnership" . | nindent 2 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      k8s:app.kubernetes.io/component: action-server
+      k8s:app.kubernetes.io/instance: {{ .Release.Name }}
+  egress:
+    - toEntities: [host, kube-apiserver]
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+            - port: "6443"
+              protocol: TCP
+{{- end }}
+{{- end }}
