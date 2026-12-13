@@ -20,7 +20,7 @@ when you ask (`actionAPI.enabled=true`).
 
 | Requirement | Why | Check |
 | --- | --- | --- |
-| `mode=kubernetes` and `webhook.enabled=true` | The admission webhook is what stops anyone except the action server from recording who owns an invocation. The chart refuses to render without it. | `helm template` fails with the reason. |
+| `mode=kubernetes`, `webhook.enabled=true` and `webhook.failurePolicy=Fail` | The admission webhook is what stops anyone except the action server from recording who owns an invocation, and with fail-open admission a CRD writer could forge that during a webhook outage. The chart refuses to render without it, even with `webhook.allowFailOpen`. It also refuses a service account name shared with the controller or the platform. | `helm template` fails with the reason. |
 | The cluster hosts aggregated APIs safely | The request-header CA must be separate from the client CA, and the platform must publish allowed names or you must pin one. | [Aggregation platform check](aggregation-platform-check.md). |
 | cert-manager, or your own certificate | The serving certificate and the `caBundle` are automated so neither can go stale. | `kubectl get crd certificates.cert-manager.io`. |
 | One installation per cluster | The `APIService` name and the `kognition-*` roles are cluster-wide. | |
@@ -83,6 +83,13 @@ The probe and metrics port serves no authentication and is open to the kubelet a
 the ServiceMonitor, to the namespace in `actionAPI.networkPolicy.monitoringNamespaceSelector`.
 Egress is DNS, the Kubernetes API and the resource webhook.
 
+**Cilium and the installer.** The installer's activation verifies every Cilium policy in the control
+namespace and refuses one it does not recognise. The server's are recognised: its probe policy, its
+ingress policy (own pods, the `kube-apiserver` and `host` entities, one TCP port; refused if
+broader or without the server in the same release), and its access to the Kubernetes API, which the
+installation's one scoped egress policy grants by selecting the server. The native NetworkPolicy,
+including `apiServerIngressFrom`, is not part of that check.
+
 ## Monitoring
 
 All of it is opt-in under `actionAPI.monitoring`.
@@ -90,8 +97,8 @@ All of it is opt-in under `actionAPI.monitoring`.
 | Alert | Fires when | Needs |
 | --- | --- | --- |
 | `KognitionActionAPIUnavailable` | The kube-apiserver marks the `APIService` unavailable (`aggregator_unavailable_apiservice`). The one that matters most. | The kube-apiserver's metrics in the same Prometheus. Without them it never fires. |
-| `KognitionActionAPINoReadyReplica` | No replica is being scraped. | The ServiceMonitor. Not rendered without it. |
-| `KognitionActionAPINotTrustingThePlatform` | The server refuses requests because it cannot validate the aggregation layer. | The ServiceMonitor. Not rendered without it. |
+| `KognitionActionAPINoReadyReplica` | No replica trusts the platform: every one is down, unscraped or unready (`kognition_action_api_platform_trusted`). | The ServiceMonitor. Not rendered without it. |
+| `KognitionActionAPINotTrustingThePlatform` | Any replica cannot validate the aggregation layer, so it is not ready. It reads a state gauge because an unready replica stops receiving requests, and a counter of refusals would stop moving. The metrics `Service` publishes unready addresses so such a replica is still scraped. | The ServiceMonitor. Not rendered without it. |
 | `KognitionActionAPIServerErrors` | More than 5% of requests that reach it fail with `internal` or `unavailable`, which includes a webhook that cannot be reached. | The ServiceMonitor. Not rendered without it. |
 | `KognitionActionAPIServingCertificateExpiring` | The serving certificate is within seven days of expiry and has not renewed. | cert-manager's metrics. |
 

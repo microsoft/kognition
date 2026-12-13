@@ -1117,14 +1117,29 @@ for a server that stores nothing.
       from the kubelet and the monitoring namespace; egress is DNS, the Kubernetes API and the
       resource webhook. The pods do not carry `app.kubernetes.io/part-of`, so no other component's
       policy admits them as a control-plane peer.
-    - **Monitoring.** A metrics `Service`, `ServiceMonitor`, `PrometheusRule` and dashboard, each
+    - **Monitoring.** A metrics `Service` (publishing unready addresses, so a replica that does not
+      trust the platform is still scraped), `ServiceMonitor`, `PrometheusRule` and dashboard, each
       opt-in. Alerts: the `APIService` unavailable (the API server's `aggregator_unavailable_apiservice`),
-      no replica scraped, the platform not trusted, a 5xx ratio and an expiring serving certificate.
-      Only two server metrics exist today (`kognition_action_api_actions_total` and
-      `kognition_action_api_requests_refused_total`), so the authorization latency, cache hit and
+      no replica that trusts the platform, a replica that does not, a 5xx ratio and an expiring serving
+      certificate; the three that read the server's series render only with the ServiceMonitor.
+      Three server metrics exist today (`kognition_action_api_actions_total`,
+      `kognition_action_api_requests_refused_total` and the gauge `kognition_action_api_platform_trusted`, which
+      exists because an unready replica receives no requests, so no counter shows its distrust), so the authorization latency, cache hit and
       delegation metrics this decision lists are not built; delegation failures are counted as
       `unavailable` results.
-    - **Tests.** 146 chart assertions (rendering, every refusal, every forbidden verb, the absence
+    - **Activation.** The installer's verifier accepts only the Cilium policies it can name in the
+      control namespace (review of the chart found the server's were not among them). It now
+      detects the server's Deployment as it does the Knowledge Gateway, adds the server to the
+      installation's scoped Kubernetes API egress policy (so the server has none of its own),
+      recognises its probe policy and gives its ingress policy a strict validator tied to a server
+      in the same release. A test renders the chart with the API on Cilium and parses it as an
+      activation candidate, and refuses sixteen broadened or misplaced variants.
+    - **Fail-closed admission and the account.** The chart refuses `webhook.failurePolicy` other
+      than `Fail` even with `webhook.allowFailOpen` (a CRD writer could forge the owner annotations
+      during an outage), and refuses a server account equal to the controller's or the platform's
+      (admission applies the server's rule to whoever holds the name). The token audience is
+      always a string.
+    - **Tests.** 154 chart assertions (rendering, every refusal, every forbidden verb, the absence
       of the webhook's key, the CA chain, the priority and the policy), mutation-checked, and
       `internal/actionapi/webhook_tls_test.go` for the renewal.
     - **Not yet done** (slice 12 and the CLI and Studio slice): the measured outage with this chart,
