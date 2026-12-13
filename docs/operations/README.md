@@ -22,6 +22,7 @@ state and execution results for that installation.
 | Hosted Studio acting as each signed-in person | [Hosted Studio](hosted-studio.md). |
 | Reading, verifying, retaining and exporting audit evidence in Kubernetes mode | [Audit evidence](audit-evidence.md). |
 | Whether a cluster can host the aggregated action API | [Aggregation platform check](aggregation-platform-check.md). |
+| Installing, securing, monitoring and recovering the aggregated action API server | [Action API operations](action-api.md). |
 | Metrics, logs and opt-in traces | [Observability](../observability.md). |
 | Sample profile and evidence | [Sample matrix](../sample-matrix.md). |
 | Vulnerability reporting | [Security reporting policy](../../SECURITY.md). |

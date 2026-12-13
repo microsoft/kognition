@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 
 	admissionv1 "k8s.io/api/admissionregistration/v1"
@@ -22,6 +23,86 @@ func (manifest Manifest) isCiliumAPIEgress(object *unstructured.Unstructured) bo
 	return object.GetKind() == "CiliumNetworkPolicy" &&
 		object.GetNamespace() == manifest.Namespace &&
 		object.GetName() == strings.TrimSuffix(manifest.Guard, "-admission-guard")+"-kubernetes-api"
+}
+
+// actionServerName is the aggregated action API server's identity: it belongs to the installation
+// release the guard names, as the Knowledge Gateway does.
+func (manifest Manifest) actionServerName() string {
+	return strings.TrimSuffix(manifest.Guard, "-admission-guard") + "-action-server"
+}
+
+func (manifest Manifest) isCiliumActionServerIngress(object *unstructured.Unstructured) bool {
+	return object.GetKind() == "CiliumNetworkPolicy" &&
+		object.GetNamespace() == manifest.Namespace &&
+		object.GetName() == manifest.actionServerName()+"-apiserver"
+}
+
+// validateCiliumActionServerIngress accepts only the policy that lets the kube-apiserver reach the
+// action API server's serving port: its own pods, the two entities the aggregation layer can arrive
+// from, one TCP port, nothing else. A broader one would open the server to the cluster.
+func (manifest Manifest) validateCiliumActionServerIngress(object *unstructured.Unstructured) error {
+	if manifest.StdioIsolationProfile != "cilium" {
+		return errors.New("Cilium action API ingress requires the cilium isolation profile")
+	}
+	if !manifest.ActionServer {
+		return errors.New("Cilium action API ingress requires the action API server in the same release")
+	}
+	release := ""
+	for _, guard := range manifest.Objects {
+		if guard == nil {
+			return errors.New("nil bootstrap object")
+		}
+		if guard.GetKind() == "Deployment" && guard.GetName() == manifest.Guard {
+			var err error
+			release, _, err = unstructured.NestedString(guard.Object, "spec", "template", "metadata", "labels", "app.kubernetes.io/instance")
+			if err != nil {
+				return err
+			}
+		}
+	}
+	if release == "" || object.GetLabels()["app.kubernetes.io/instance"] != release {
+		return errors.New("Cilium action API ingress must select the reviewed guard release")
+	}
+	rules, _, err := unstructured.NestedSlice(object.Object, "spec", "ingress")
+	if err != nil || len(rules) != 1 {
+		return errors.New("Cilium action API ingress requires one scoped rule")
+	}
+	rule, ok := rules[0].(map[string]interface{})
+	if !ok {
+		return errors.New("invalid Cilium action API ingress rule")
+	}
+	groups, _ := rule["toPorts"].([]interface{})
+	if len(groups) != 1 {
+		return errors.New("Cilium action API ingress requires one port group")
+	}
+	group, _ := groups[0].(map[string]interface{})
+	ports, _ := group["ports"].([]interface{})
+	if len(ports) != 1 {
+		return errors.New("Cilium action API ingress requires one TCP port")
+	}
+	port, _ := ports[0].(map[string]interface{})
+	text, _ := port["port"].(string)
+	if number, err := strconv.Atoi(text); err != nil || number < 1 || number > 65535 {
+		return errors.New("invalid Cilium action API ingress port")
+	}
+	expected := map[string]interface{}{
+		"endpointSelector": map[string]interface{}{
+			"matchLabels": map[string]interface{}{
+				"k8s:app.kubernetes.io/component": "action-server",
+				"k8s:app.kubernetes.io/instance":  release,
+			},
+		},
+		"ingress": []interface{}{map[string]interface{}{
+			"fromEntities": []interface{}{"kube-apiserver", "host"},
+			"toPorts": []interface{}{map[string]interface{}{
+				"ports": []interface{}{map[string]interface{}{"port": text, "protocol": "TCP"}},
+			}},
+		}},
+	}
+	if !reflect.DeepEqual(object.Object["spec"], expected) || object.Object["specs"] != nil {
+		return errors.New("invalid scoped Cilium action API ingress policy")
+	}
+	return nil
 }
 
 func (manifest Manifest) validateCiliumAPIEgress(object *unstructured.Unstructured) error {
@@ -47,6 +128,9 @@ func (manifest Manifest) validateCiliumAPIEgress(object *unstructured.Unstructur
 	components := []interface{}{"k8s-controller", "memory-service", "memory-policy-gateway", "tool-gateway", "model-gateway", "agent-communication-gateway"}
 	if manifest.KnowledgeGateway {
 		components = append(components, "knowledge-gateway")
+	}
+	if manifest.ActionServer {
+		components = append(components, "action-server")
 	}
 	expected := map[string]interface{}{
 		"endpointSelector": map[string]interface{}{
@@ -84,6 +168,9 @@ func (manifest Manifest) validateObject(object *unstructured.Unstructured) error
 		}
 		if manifest.isCiliumAPIEgress(object) {
 			return manifest.validateCiliumAPIEgress(object)
+		}
+		if manifest.isCiliumActionServerIngress(object) {
+			return manifest.validateCiliumActionServerIngress(object)
 		}
 		if manifest.probeComponent(object) != "" || manifest.isRuntimeProbe(object) {
 			return manifest.validateProbeIngress(object)

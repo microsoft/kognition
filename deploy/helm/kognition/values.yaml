@@ -207,7 +207,125 @@ hostedStudio:
   nodeSelector: {}
   tolerations: []
   affinity: {}
-# -- Security hardening for control-plane workloads (apiserver,
+
+# -- Aggregated action API (ADR-0035): the actions.kognition.dev group, served by
+# one extra server behind an APIService, through which people start Agents and
+# decide RuntimeApprovals as themselves. Off by default; needs mode=kubernetes and
+# the admission webhook, which enforces who may record an owner.
+#
+# An unavailable APIService affects the whole cluster (namespace deletion and the
+# group's discovery), so the server runs at least two replicas, spread, with a
+# disruption budget and a priority class, and its serving certificate is issued by
+# a long-lived CA so a renewal never changes the CA the API server trusts.
+# Uninstalling removes the APIService with the server; remove the APIService first
+# (kubectl delete apiservice v1alpha1.actions.kognition.dev) when retiring the
+# server separately. docs/operations/action-api.md has the symptoms and recovery.
+actionAPI:
+  enabled: false
+  image:
+    repository: kognition-action-server
+    tag: ""  # defaults to appVersion
+    digest: ""
+    pullPolicy: IfNotPresent
+  # -- At least two: with one, a restart makes the group unavailable cluster-wide.
+  replicaCount: 2
+  # -- Serving port (non-privileged) and the second listener that carries probes
+  # and metrics and serves no authentication.
+  port: 8443
+  probePort: 8081
+  # -- Certificate names the kube-apiserver's aggregation layer may present, when
+  # the platform does not publish its own list (requestheader-allowed-names).
+  aggregatorCommonNames: []
+  # -- Accept any aggregator name signed by the request-header CA when none is
+  # published or pinned. Weakens the check; use only when the platform gives you no list.
+  acceptAnyAggregatorName: false
+  # -- Header that carries the caller's UID on a platform that forwards it without
+  # publishing the header's name.
+  uidHeader: ""
+  apiService:
+    # -- Platform groups are recommended to sit in the 2000s (the APIService type's
+    # own guidance); a group's own name keeps it from colliding with another.
+    groupPriorityMinimum: 2000
+    versionPriority: 15
+  tls:
+    certManager:
+      # -- Issue the serving certificate with cert-manager, under a long-lived CA the
+      # chart creates. When false, set existingSecret and caBundle.
+      enabled: true
+      duration: 2160h
+      renewBefore: 720h
+      caDuration: 87600h
+      caRenewBefore: 8760h
+    # -- A kubernetes.io/tls Secret in this namespace, when cert-manager is not used.
+    # You own its renewal.
+    existingSecret: ""
+    # -- Base64 PEM of the CA that signed existingSecret. The APIService never skips
+    # verification, so it is required in that case and refused with cert-manager.
+    caBundle: ""
+  webhook:
+    # -- Audience of the projected service account token the server presents to the
+    # resource webhook's delegated approval endpoints. It is the server's own; it
+    # must not be an audience the API server accepts, and must not be a URL.
+    tokenAudience: kognition-action-server
+    tokenExpirationSeconds: 600
+  limits:
+    # -- Zero or unset keeps the server's own defaults.
+    maxInFlight: 0
+    maxMessageBytes: 0
+    requestTimeout: ""
+  priorityClass:
+    # -- Create a PriorityClass for the server. Or name an existing one with name.
+    # Kubernetes does not allow changing a PriorityClass's value once created: to change
+    # it, delete the class (the server's pods keep running) and upgrade, or create your own.
+    create: true
+    name: ""
+    value: 1000000
+  # -- With networkPolicy.enabled the server's policy must let the kube-apiserver
+  # reach the serving port. Its address is not stable and on managed clusters is not
+  # a pod, so the chart refuses to render unless it is given reviewed CIDRs or, on
+  # Cilium, selects the kube-apiserver entity.
+  networkPolicy:
+    apiServerIngressCIDRs: []
+    # -- NetworkPolicy peers (namespaceSelector and/or podSelector) that carry the
+    # kube-apiserver's traffic to the server. On AKS the kube-apiserver reaches the
+    # server through the konnectivity agents in kube-system (verified on AKS 1.35.9: the
+    # Cilium kube-apiserver entity alone leaves the APIService FailedDiscoveryCheck):
+    #   - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+    #     podSelector: {matchLabels: {app: konnectivity-agent}}
+    apiServerIngressFrom: []
+    ciliumApiServerIngress: false
+    # -- Namespace of the monitoring system that scrapes the probe and metrics port.
+    # Required when the ServiceMonitor is enabled behind a policy.
+    monitoringNamespaceSelector: {}
+  monitoring:
+    serviceMonitor:
+      enabled: false
+      labels: {}
+      interval: 30s
+    # -- Alerts for the APIService not Available, a server that is down or does not trust
+    # the platform, a rising 5xx ratio and an expiring serving certificate. The first and
+    # last need the kube-apiserver's and cert-manager's metrics in the same Prometheus. The
+    # three that read the server's own metrics render only with serviceMonitor.enabled,
+    # because without it nothing scrapes the server and they would page for a healthy one.
+    prometheusRule:
+      enabled: false
+      labels: {}
+      for: 5m
+    grafanaDashboard:
+      enabled: false
+      labels:
+        grafana_dashboard: "1"
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
 # controller-manager, k8s-controller, memory-service). Their images are
 # distroless static (nonroot), so the strict profile below — including
 # readOnlyRootFilesystem — is safe.

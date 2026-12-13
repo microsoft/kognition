@@ -1,0 +1,115 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+{{- /*
+The APIService for the action API group and what the server needs to be one
+(ADR-0035, decision 13).
+
+  * The APIService never skips TLS verification. With cert-manager its CA is injected
+    from the serving certificate's issuer; otherwise the operator's caBundle is used.
+  * Priority is explicit: groupPriorityMinimum in the range Kubernetes recommends for
+    platform groups, and a version priority. An implicit one is a surprise for the next
+    group added.
+  * The two bindings the Kubernetes extension-server guide describes, and no others:
+    read the authentication ConfigMap in kube-system, and system:auth-delegator to ask
+    for token and access reviews. The second is cluster-wide create on tokenreviews and
+    subjectaccessreviews, which the ADR's threat model lists as a side effect.
+  * Least privilege for the server's own account: a Role (never a ClusterRole) in each
+    namespace the chart already declares for the controller. It creates and reads
+    AgentInstances and lists them for the in-flight count. No watch, update, patch or
+    delete (retention deletes through the controller), nothing on Secrets or ConfigMaps,
+    nothing on RuntimeApproval, and none of impersonate, bind or escalate.
+*/ -}}
+{{- $a := .Values.actionAPI }}
+{{- if $a.enabled }}
+{{- $name := include "kognition.actionAPIName" . }}
+---
+apiVersion: apiregistration.k8s.io/v1
+kind: APIService
+metadata:
+  name: v1alpha1.actions.kognition.dev
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+    app.kubernetes.io/component: action-server
+  {{- if $a.tls.certManager.enabled }}
+  annotations:
+    cert-manager.io/inject-ca-from: {{ .Release.Namespace }}/{{ $name }}
+  {{- end }}
+spec:
+  group: actions.kognition.dev
+  version: v1alpha1
+  groupPriorityMinimum: {{ int $a.apiService.groupPriorityMinimum }}
+  versionPriority: {{ int $a.apiService.versionPriority }}
+  {{- if not $a.tls.certManager.enabled }}
+  caBundle: {{ $a.tls.caBundle | quote }}
+  {{- end }}
+  service:
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+    port: 443
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-auth-reader
+  namespace: kube-system
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+    app.kubernetes.io/component: action-server
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: extension-apiserver-authentication-reader
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}-auth-delegator
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+    app.kubernetes.io/component: action-server
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+{{- range $namespace := (include "kognition.controllerNamespaces" . | fromJsonArray) }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "kognition.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: action-server
+rules:
+  - apiGroups: ["kognition.dev"]
+    resources: ["agentinstances"]
+    verbs: ["create", "get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "kognition.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: action-server
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- end }}

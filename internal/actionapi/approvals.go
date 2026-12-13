@@ -6,8 +6,6 @@ package actionapi
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -102,15 +100,11 @@ func NewWebhookApprovals(cfg WebhookConfig) (Approvals, error) {
 	}
 	transport := cfg.Transport
 	if transport == nil {
-		pem, err := os.ReadFile(cfg.CAFile)
+		followed, err := newCAFollowingTransport(cfg.CAFile)
 		if err != nil {
-			return nil, fmt.Errorf("read the webhook's CA: %w", err)
+			return nil, err
 		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, errors.New("the webhook's CA file holds no certificate")
-		}
-		transport = &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}, ResponseHeaderTimeout: 30 * time.Second}
+		transport = followed
 	}
 	return &webhookApprovals{url: base, tokenFile: cfg.TokenFile, client: &http.Client{
 		Transport: transport, Timeout: cfg.Timeout,

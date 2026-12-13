@@ -351,6 +351,34 @@ func TestHandlerCountsRefusals(t *testing.T) {
 	}
 }
 
+func TestMetricsReportWhetherThePlatformIsTrusted(t *testing.T) {
+	f := newServerFixture(t, nil)
+	probe := httptest.NewServer(NewProbeHandler(f.guard, f.metrics))
+	defer probe.Close()
+	scrape := func() string {
+		response, err := http.Get(probe.URL + "/metrics")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		raw, _ := io.ReadAll(response.Body)
+		return string(raw)
+	}
+	// A replica that does not trust the platform is not ready, so the aggregator stops routing to it
+	// and no request ever increments a counter. Only a state metric can say it persists.
+	if body := scrape(); !strings.Contains(body, "kognition_action_api_platform_trusted 1") {
+		t.Errorf("a trusted platform is not reported:\n%s", body)
+	}
+	f.source.set(nil, nil)
+	_ = f.guard.Refresh(context.Background())
+	if body := scrape(); !strings.Contains(body, "kognition_action_api_platform_trusted 0") {
+		t.Errorf("a platform that is no longer trusted is not reported:\n%s", body)
+	}
+	// Serving a second probe handler from the same metrics must not register the gauge twice.
+	other := httptest.NewServer(NewProbeHandler(f.guard, f.metrics))
+	defer other.Close()
+}
+
 func TestProbeHandler(t *testing.T) {
 	f := newServerFixture(t, nil)
 	probe := httptest.NewServer(NewProbeHandler(f.guard, f.metrics))

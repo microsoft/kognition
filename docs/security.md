@@ -453,8 +453,8 @@ audit entry for the calls that matter. A flood of calls to these endpoints is sa
 controller's production logger (the first 100 lines of a level and message per second, then every
 100th), so the log is not what a flood fills. This covers the webhook's endpoints, the bearer-token and the delegated ones; the standalone API server
 writes no such entry. The delegated
-endpoints are registered only when the webhook has an audit log and can read the cluster. Do not enable them on a real
-deployment until the chart installs the server and slice 6 has had its security review. Whoever controls the action server can attest any person who is not refused above and
+endpoints are registered only when the webhook has an audit log and can read the cluster. The chart sets the two variables that enable them only with `actionAPI.enabled`
+(see [Action API operations](operations/action-api.md)); the findings of the security review of slice 6 were fixed in #119, #120 and #121. Whoever controls the action server can attest any person who is not refused above and
 could decide (ADR-0035 records this residual); the webhook's own review bounds it to people who
 could already decide. The control namespace is part of the trust boundary: the webhook's port
 is open to every source, and the token is the only gate.

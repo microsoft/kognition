@@ -1,0 +1,302 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+{{- /*
+Aggregated action API server (ADR-0035, decision 13): the actions.kognition.dev group,
+registered with an APIService (action-api-aggregation.yaml). Off by default
+(actionAPI.enabled).
+
+An unavailable APIService affects the whole cluster (decision 11), so this renders:
+  * at least two replicas, spread across zones and nodes, a rollout that never drops
+    below the replicas it has, a disruption budget and a priority class;
+  * readiness that follows the platform's trust (/readyz), so the aggregator stops
+    routing to a replica that cannot answer, and liveness that does not restart a pod
+    for a refused platform (/livez).
+
+The server holds no key of the webhook's: it gets the webhook's certificate as a CA
+file (never its private key) and a projected token with an audience of its own.
+*/ -}}
+{{- $a := .Values.actionAPI }}
+{{- if $a.enabled }}
+{{- if ne .Values.mode "kubernetes" }}
+{{- fail "actionAPI.enabled needs mode=kubernetes: the action API is served in front of the Kubernetes API" }}
+{{- end }}
+{{- $name := include "kognition.actionAPIName" . }}
+{{- if not .Values.webhook.enabled }}
+{{- fail "actionAPI.enabled needs webhook.enabled=true: the admission webhook is what stops anyone but the action server from recording an owner (ADR-0035)" }}
+{{- end }}
+{{- if ne .Values.webhook.failurePolicy "Fail" }}
+{{- fail "actionAPI.enabled needs webhook.failurePolicy=Fail: with fail-open admission a CRD writer could forge the owner annotations and conversation ids the action API trusts during a webhook outage, so not even webhook.allowFailOpen permits it" }}
+{{- end }}
+{{- if or (eq $name (include "kognition.controllerServiceAccountName" .)) (eq $name (include "kognition.serviceAccountName" .)) }}
+{{- fail "actionAPI service account must be distinct from the controller and the shared platform service accounts: sharing one would give the server that principal's power, and admission applies the action server's rules to whoever holds the name" }}
+{{- end }}
+{{- if contains "://" $a.webhook.tokenAudience }}
+{{- fail "actionAPI.webhook.tokenAudience must not be a URL: the audience is the server's own, and a URL-shaped one is what the API server accepts" }}
+{{- end }}
+{{- if eq (int $a.port) (int $a.probePort) }}
+{{- fail "actionAPI.probePort must differ from actionAPI.port: the probe listener serves no authentication" }}
+{{- end }}
+{{- if $a.tls.certManager.enabled }}
+{{- if $a.tls.caBundle }}
+{{- fail "actionAPI.tls.caBundle needs actionAPI.tls.certManager.enabled=false: with cert-manager the CA is injected from the serving certificate, and a second one could disagree with it" }}
+{{- end }}
+{{- else }}
+{{- if not $a.tls.existingSecret }}
+{{- fail "actionAPI.tls.certManager.enabled=false needs actionAPI.tls.existingSecret, a kubernetes.io/tls Secret that serves <service>.<namespace>.svc" }}
+{{- end }}
+{{- if not $a.tls.caBundle }}
+{{- fail "actionAPI.tls.caBundle (base64 PEM of the CA that signed actionAPI.tls.existingSecret) is required without cert-manager: the APIService never skips verification" }}
+{{- end }}
+{{- end }}
+{{- if and (not .Values.webhook.certManager.enabled) (not .Values.webhook.caBundle) }}
+{{- fail "actionAPI.enabled needs webhook.caBundle when webhook.certManager.enabled=false: the server verifies the resource webhook with its CA" }}
+{{- end }}
+{{- $limits := default (dict) $a.limits }}
+{{- $priorityName := ternary (default $name $a.priorityClass.name) ($a.priorityClass.name | default "") $a.priorityClass.create }}
+{{- $selector := dict "app.kubernetes.io/component" "action-server" "app.kubernetes.io/instance" .Release.Name }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+    app.kubernetes.io/component: action-server
+{{- if $a.priorityClass.create }}
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: {{ $priorityName }}
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+    app.kubernetes.io/component: action-server
+value: {{ int $a.priorityClass.value }}
+globalDefault: false
+preemptionPolicy: PreemptLowerPriority
+description: The Kognition action API server. If it is evicted the actions.kognition.dev group is unavailable, which delays namespace deletion cluster-wide.
+{{- end }}
+{{- if not .Values.webhook.certManager.enabled }}
+---
+# The resource webhook's CA alone, for an operator who provisions the webhook's TLS.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-webhook-ca
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+    app.kubernetes.io/component: action-server
+data:
+  ca.crt: {{ .Values.webhook.caBundle | b64dec | quote }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+    app.kubernetes.io/component: action-server
+spec:
+  replicas: {{ $a.replicaCount }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      {{- toYaml $selector | nindent 6 }}
+  template:
+    metadata:
+      # No part-of=kognition: other components admit that label as a control-plane
+      # peer, and this server needs none of what they guard.
+      labels:
+        helm.sh/chart: {{ include "kognition.chart" . }}
+        app.kubernetes.io/name: {{ include "kognition.name" . }}
+        app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+        app.kubernetes.io/managed-by: {{ .Release.Service }}
+        app.kubernetes.io/component: action-server
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      serviceAccountName: {{ $name }}
+      {{- if $priorityName }}
+      priorityClassName: {{ $priorityName }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- toYaml $selector | nindent 14 }}
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- toYaml $selector | nindent 14 }}
+      containers:
+        - name: action-server
+          image: {{ include "kognition.image" (dict "global" .Values.global "image" $a.image "defaultTag" .Chart.AppVersion) }}
+          imagePullPolicy: {{ $a.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          env:
+            - name: KOGNITION_ACTION_LISTEN_ADDRESS
+              value: {{ printf ":%d" (int $a.port) | quote }}
+            - name: KOGNITION_ACTION_PROBE_ADDRESS
+              value: {{ printf ":%d" (int $a.probePort) | quote }}
+            - name: KOGNITION_ACTION_TLS_CERT_FILE
+              value: /var/run/kognition/tls/tls.crt
+            - name: KOGNITION_ACTION_TLS_KEY_FILE
+              value: /var/run/kognition/tls/tls.key
+            - name: KOGNITION_ACTION_WEBHOOK_URL
+              value: {{ printf "https://%s-webhook.%s.svc" (include "kognition.fullname" .) .Release.Namespace | quote }}
+            - name: KOGNITION_ACTION_WEBHOOK_CA_FILE
+              value: /var/run/kognition/webhook-ca/ca.crt
+            - name: KOGNITION_ACTION_WEBHOOK_TOKEN_FILE
+              value: /var/run/kognition/webhook-token/token
+            {{- if $a.aggregatorCommonNames }}
+            - name: KOGNITION_ACTION_AGGREGATOR_COMMON_NAMES
+              value: {{ join "," $a.aggregatorCommonNames | quote }}
+            {{- end }}
+            {{- if $a.acceptAnyAggregatorName }}
+            - name: KOGNITION_ACTION_ACCEPT_ANY_AGGREGATOR_NAME
+              value: "true"
+            {{- end }}
+            {{- if $a.uidHeader }}
+            - name: KOGNITION_ACTION_UID_HEADER
+              value: {{ $a.uidHeader | quote }}
+            {{- end }}
+            {{- if gt (int $limits.maxInFlight) 0 }}
+            - name: KOGNITION_ACTION_MAX_IN_FLIGHT
+              value: {{ int $limits.maxInFlight | quote }}
+            {{- end }}
+            {{- if gt (int $limits.maxMessageBytes) 0 }}
+            - name: KOGNITION_ACTION_MAX_MESSAGE_BYTES
+              value: {{ int $limits.maxMessageBytes | quote }}
+            {{- end }}
+            {{- if $limits.requestTimeout }}
+            - name: KOGNITION_ACTION_REQUEST_TIMEOUT
+              value: {{ $limits.requestTimeout | quote }}
+            {{- end }}
+          ports:
+            - name: https
+              containerPort: {{ int $a.port }}
+              protocol: TCP
+            - name: metrics
+              containerPort: {{ int $a.probePort }}
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: metrics
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: metrics
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            {{- toYaml $a.resources | nindent 12 }}
+          volumeMounts:
+            - name: tls
+              mountPath: /var/run/kognition/tls
+              readOnly: true
+            - name: webhook-ca
+              mountPath: /var/run/kognition/webhook-ca
+              readOnly: true
+            - name: webhook-token
+              mountPath: /var/run/kognition/webhook-token
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tls
+          secret:
+            secretName: {{ ternary (printf "%s-tls" $name) $a.tls.existingSecret $a.tls.certManager.enabled }}
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+        # The webhook's certificate signs itself, so it is its own CA. Only the certificate
+        # is mounted, never the private key that sits in the same Secret.
+        - name: webhook-ca
+          {{- if .Values.webhook.certManager.enabled }}
+          secret:
+            secretName: {{ include "kognition.fullname" . }}-webhook-tls
+            items:
+              - key: tls.crt
+                path: ca.crt
+          {{- else }}
+          configMap:
+            name: {{ $name }}-webhook-ca
+          {{- end }}
+        - name: webhook-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: {{ $a.webhook.tokenAudience | quote }}
+                  expirationSeconds: {{ int $a.webhook.tokenExpirationSeconds }}
+                  path: token
+        - name: tmp
+          emptyDir: {}
+      {{- with $a.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $a.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $a.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+    app.kubernetes.io/component: action-server
+spec:
+  type: ClusterIP
+  selector:
+    {{- toYaml $selector | nindent 4 }}
+  ports:
+    - name: https
+      port: 443
+      targetPort: https
+      protocol: TCP
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kognition.labels" . | nindent 4 }}
+    app.kubernetes.io/component: action-server
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      {{- toYaml $selector | nindent 6 }}
+{{- end }}

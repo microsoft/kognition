@@ -456,8 +456,9 @@ for a server that stores nothing.
    bearer-token path either. The reconciliation handler of the bearer-token endpoint moved onto
    the same function, with unchanged messages. A test runs the independence rule through both
    channels. **The audit work (decision 8) is slice 6c-3 and is delivered** (below). The
-   endpoints are still not to be enabled on a real deployment until the chart installs the server
-   (slice 9) and slice 6 as a whole has had its own security review; and they are not even
+   endpoints are enabled on a real deployment only by the chart, and only with
+   `actionAPI.enabled` (decision 13, delivered in slice 9); the findings of the security review of
+   slice 6 as a whole were fixed in #119, #120 and #121. They are not even
    registered without an audit log, so a deployment cannot relay a decision the platform could
    not record.
 
@@ -1003,13 +1004,13 @@ for a server that stores nothing.
       strictly) fails here and not on a cluster.
     - **Configuration.** `KOGNITION_ACTION_WEBHOOK_URL` (https), `..._CA_FILE` and `..._TOKEN_FILE`
       are all or nothing; `KOGNITION_ACTION_MAX_IN_FLIGHT`, `..._MAX_MESSAGE_BYTES` and
-      `..._REQUEST_TIMEOUT` are optional. The chart sets them in slice 9.
+      `..._REQUEST_TIMEOUT` are optional. The chart sets them (decision 13, slice 9).
     - **Metrics and logs.** `kognition_action_api_actions_total{resource,verb,result}`. A refusal
       that is a failure is logged with the resource, verb, namespace, kind and cause, and never
       the prompt, the result, the caller or the conversation id (a test asserts it).
     - **Not yet done:** OpenAPI
-      v3 and `kubectl create -f` against a real server, and the chart, which keeps the server off
-      every real deployment. (Retention of finished instances is implemented: decision 9.)
+      v3 and `kubectl create -f` against a real server. (The chart is decision 13; retention of
+      finished instances is implemented: decision 9.)
 
 13. **Deployment.**
     - **Serving certificate and `caBundle` are automated, under a stable CA.** The chart
@@ -1066,6 +1067,100 @@ for a server that stores nothing.
     - **Hardening.** The same profile as the other control-plane workloads: non-root,
       read-only root filesystem, all capabilities dropped, `RuntimeDefault` seccomp, a
       digest-pinned image built from the same pipeline, and its own service account.
+
+    **Implemented (T-0462 slice 9).** `actionAPI` in the chart, off by default, needs
+    `mode=kubernetes` and the admission webhook, and renders nothing otherwise. The image is
+    `kognition-action-server`, an optional entry in `deploy/images.json` and the release matrix.
+    - **Availability (decision 11).** Two replicas at least (a lower value is refused by the values
+      schema), spread by soft topology constraints across zones and nodes, `maxUnavailable: 0`, a
+      `PodDisruptionBudget` of one, a `PriorityClass` (created, or one you name), readiness on
+      `/readyz` and liveness on `/livez` of the probe listener.
+    - **Certificates.** An `Issuer` that signs itself bootstraps a CA `Certificate` (ten years,
+      renewed a year before expiry, key never rotated, so a re-issued CA still verifies what it
+      signed); a CA `Issuer` signs the serving `Certificate` (90 days, renewed 30 days before, key
+      rotated), covering `<service>.<namespace>.svc` and `.svc.cluster.local`. The `APIService`
+      carries `cert-manager.io/inject-ca-from` for the serving certificate, whose Secret's `ca.crt`
+      is the CA, so a leaf renewal never changes the `caBundle`. Without cert-manager the operator
+      sets `actionAPI.tls.existingSecret` and `actionAPI.tls.caBundle`; the chart refuses either
+      without the other, and refuses a `caBundle` next to cert-manager. `insecureSkipTLSVerify` is
+      never rendered.
+    - **`APIService`.** `v1alpha1.actions.kognition.dev`, `groupPriorityMinimum: 2000` (the
+      APIService type's own guidance puts platforms in the 2000s) and `versionPriority: 15`, both
+      validated to Kubernetes' ranges.
+    - **Bindings and RBAC.** A `RoleBinding` in `kube-system` to
+      `extension-apiserver-authentication-reader` and a `ClusterRoleBinding` to
+      `system:auth-delegator`, nothing else cluster-wide, and no `ClusterRole` of its own. A `Role`
+      and `RoleBinding` in each namespace `kognition.controllerNamespaces` names: `create`, `get`
+      and `list` on `agentinstances`. The chart's tests assert the absence of `watch`, `update`,
+      `patch`, `delete`, `impersonate`, `bind`, `escalate`, `approve`, Secrets, ConfigMaps,
+      `runtimeapprovals` and wildcards.
+    - **The webhook.** The resource webhook and the controller, which both run the admission hooks,
+      get `KOGNITION_ACTION_SERVER_SERVICE_ACCOUNT` and `KOGNITION_ACTION_SERVER_TOKEN_AUDIENCE`
+      only when the API is enabled. The server gets the webhook's **certificate** as `ca.crt`
+      (a self-signed leaf is its own CA; only that key of the webhook's Secret is mounted, never
+      `tls.key`; or a ConfigMap built from `webhook.caBundle` when the operator provisions the
+      webhook's TLS) and a projected token of the audience `actionAPI.webhook.tokenAudience`
+      (default `kognition-action-server`, refused if it is a URL), rotated at 600 seconds.
+    - **A defect this found, fixed in the same change.** The relay client read the webhook's CA
+      once at start. The webhook certificate is a self-signed leaf, so each renewal is a new trust
+      anchor and the kubelet rewrites the mounted file in place; every approval through the action
+      API would have failed after the first renewal until a restart. The client now reads the file
+      for every call and rebuilds its trust when the content changes, keeping the last good CA when
+      the file is unreadable or holds no certificate (`internal/actionapi/webhook_tls.go`). During
+      the short window in which the file and the webhook disagree, approvals fail with `503`.
+    - **Network.** With `networkPolicy.enabled` the chart renders the policy only if
+      `actionAPI.networkPolicy.apiServerIngressCIDRs`, `apiServerIngressFrom` (peers; the
+      konnectivity agents on AKS) or `ciliumApiServerIngress` is given, along with the kubelet
+      probe addresses and the Kubernetes API egress addresses are given, and, when a ServiceMonitor
+      is enabled, the monitoring namespace; each is a failure the hosted Studio review showed reads
+      as an outage. Ingress is the serving port from the kube-apiserver only and the probe port
+      from the kubelet and the monitoring namespace; egress is DNS, the Kubernetes API and the
+      resource webhook. The pods do not carry `app.kubernetes.io/part-of`, so no other component's
+      policy admits them as a control-plane peer.
+    - **Monitoring.** A metrics `Service` (publishing unready addresses, so a replica that does not
+      trust the platform is still scraped), `ServiceMonitor`, `PrometheusRule` and dashboard, each
+      opt-in. Alerts: the `APIService` unavailable (the API server's `aggregator_unavailable_apiservice`),
+      no replica that trusts the platform, a replica that does not, a 5xx ratio and an expiring serving
+      certificate; the three that read the server's series render only with the ServiceMonitor.
+      Three server metrics exist today (`kognition_action_api_actions_total`,
+      `kognition_action_api_requests_refused_total` and the gauge `kognition_action_api_platform_trusted`, which
+      exists because an unready replica receives no requests, so no counter shows its distrust), so the authorization latency, cache hit and
+      delegation metrics this decision lists are not built; delegation failures are counted as
+      `unavailable` results.
+    - **Activation.** The installer's verifier accepts only the Cilium policies it can name in the
+      control namespace (review of the chart found the server's were not among them). It now
+      detects the server's Deployment as it does the Knowledge Gateway, adds the server to the
+      installation's scoped Kubernetes API egress policy (so the server has none of its own),
+      recognises its probe policy and gives its ingress policy a strict validator tied to a server
+      in the same release. A test renders the chart with the API on Cilium and parses it as an
+      activation candidate, and refuses sixteen broadened or misplaced variants.
+    - **Fail-closed admission and the account.** The chart refuses `webhook.failurePolicy` other
+      than `Fail` even with `webhook.allowFailOpen` (a CRD writer could forge the owner annotations
+      during an outage), and refuses a server account equal to the controller's or the platform's
+      (admission applies the server's rule to whoever holds the name). The token audience is
+      always a string.
+    - **Tests.** 154 chart assertions (rendering, every refusal, every forbidden verb, the absence
+      of the webhook's key, the CA chain, the priority and the policy), mutation-checked, and
+      `internal/actionapi/webhook_tls_test.go` for the renewal.
+    - **Not yet done** (slice 12 and the CLI and Studio slice): the measured outage with this chart,
+      the CA key rotation procedure, EKS and GKE, and a decision recorded by a person.
+
+    **Verified on AKS 1.35.9 (2026-12-13), Azure CNI with Cilium, cert-manager 1.21.3.** The
+    `APIService` reached `Available` with the chart's certificate chain, but **only after the
+    kube-apiserver's path was admitted**: with the Cilium `kube-apiserver` entity alone it stayed
+    `FailedDiscoveryCheck` (a timeout), because on AKS its traffic arrives from the
+    `konnectivity-agent` pods in `kube-system`. That is a defect the chart tests could not see; the
+    chart gained `actionAPI.networkPolicy.apiServerIngressFrom` (NetworkPolicy peers) and the
+    operations guide gives the AKS value. Then: discovery lists the three resources; an invocation
+    ran the Agent through the real aggregation layer and returned its output and token usage;
+    repeating the `clientToken` returned the same name; deleting the serving Secret made cert-manager
+    re-issue the leaf with the `caBundle` unchanged and no unavailable poll or discovery failure in 45
+    checks; cert-manager fills `ca.crt` in the webhook certificate's Secret (identical to `tls.crt`);
+    a decision posted through the API reached the webhook over its CA and audience-bound token and was
+    refused by the webhook as designed (`400 invalid identity` for a `system:masters` caller); and the
+    controller stamped `actions.kognition.dev/completed-at`. Also learned: a `helm upgrade` leaves
+    the controller at the chart's zero replicas, since the installer's activation scales it up.
+    The operations guide is [Action API operations](../operations/action-api.md).
 
 14. **Observability and logging.** The server exports metrics for requests by resource,
     verb and result; authorization latency and cache hits; ownership refusals;
@@ -1250,7 +1345,7 @@ compromised action server.
 | OD-7n | Idempotency and existence disclosure. | **Confirmed 2026-12-04:** an owner-scoped `clientToken` makes create idempotent, and a non-owner's read is `404` (decision 12). | T-0462 |
 | OD-7o | Can a person approve an action raised by their own invocation? | **Decided 2026-12-04:** yes by default, as in agent frameworks and GitHub; an opt-in `requireIndependentApprover` policy flag makes the webhook refuse the invocation's owner (GitHub's "Prevent self-review", Azure Pipelines' setting); every decision records `selfApproved` (decision 5). | T-0462 |
 | OD-7p | The protected prefix and the rule's details, which the 2026-12-04 text left open ("the protected prefix (below)") or did not state. | **Proposed 2026-12-09, implemented in T-0462 slice 5 (#112), awaiting the owners' confirmation:** the prefix is `actions.kognition.dev/` with four keys (`owner`, `owner-uid`, `conversation-id`, `client-token`); the server's account is also refused an owner reference, any update, and a `conversation_id` that is not empty or derived; the `AgentJob` hook refuses the prefix and the controller leaves it out of the job-to-instance copy; the standalone API server refuses the prefix from everyone (`ReservedAnnotationGuard`), since it has no action server (decision 5). Cheap to change before the chart and the server's create path ship. | T-0462 |
-| OD-7q | What may the action server attest to the webhook, and when may the endpoint be enabled? | **Proposed 2026-12-09, implemented in T-0462 slice 6b, awaiting the owners' confirmation (the security review of 6b and 6c may settle it):** the attested identity must be a person's, not a `system:` username, not in `system:masters` or `system:unauthenticated`, with only printable characters that show (see OD-7v); the audience of the server's token must not also authenticate against the API server (the webhook asks, with an audience-less `TokenReview`; a URL-shaped audience is also refused); the account is a forbidden subject on every approval endpoint as soon as it is named; and the two variables that enable the endpoint are not set on a real deployment before the audit work (6c-3, delivered), the chart (slice 9) and the security review of slice 6 as a whole. A cluster-admin or a service account decides through the bearer-token endpoint. | T-0462 |
+| OD-7q | What may the action server attest to the webhook, and when may the endpoint be enabled? | **Proposed 2026-12-09, implemented in T-0462 slice 6b, awaiting the owners' confirmation (the security review of 6b and 6c may settle it):** the attested identity must be a person's, not a `system:` username, not in `system:masters` or `system:unauthenticated`, with only printable characters that show (see OD-7v); the audience of the server's token must not also authenticate against the API server (the webhook asks, with an audience-less `TokenReview`; a URL-shaped audience is also refused); the account is a forbidden subject on every approval endpoint as soon as it is named; and the two variables that enable the endpoint are not set on a real deployment before the audit work (6c-3, delivered), the chart (slice 9, delivered: it sets them only with `actionAPI.enabled`) and the security review of slice 6 as a whole (its findings were fixed in #119, #120 and #121). A cluster-admin or a service account decides through the bearer-token endpoint. | T-0462 |
 | OD-7r | What does the decision evidence say, and what if the owner cannot be determined? | **Proposed 2026-12-10, implemented in T-0462 slice 6c-1, awaiting the owners' confirmation:** `channel` (`bearer-token`, `action-api`, `standalone-api`) is set by the endpoint, never the caller; `selfApproved` is true only when the decider matches the owner recorded on the exact instance the approval references (same username; same UID when one was recorded); absent means false; a lookup that cannot be answered refuses the decision (`503`) instead of recording a guess; a webhook without an instance reader records false. Recorded in the frozen decision evidence, so no new object. | T-0462 |
 | OD-7s | Where does `requireIndependentApprover` live, and what exactly does it refuse? | **Proposed 2026-12-10, implemented in T-0462 slice 6c-2, awaiting the owners' confirmation:** on the approval's `AutonomyClass` (`spec.approvalPolicy.requireIndependentApprover`, default false): the approval already pins the class, the class already carries the approval policy, and being cluster-scoped it can be set only by a cluster administrator. It is judged when the decision is made, against the class incarnation the approval pinned. Because the class's `resourceVersion` is part of the signed action binding, any edit of the class (this flag included) stops an action pending under the old version from resuming, as for every class change since ADR-0014, so the live flag and the flag the approval was raised under agree for everything that can still run. A gone or replaced class refuses the owner's approval with `503` rather than dropping the rule; it is read only when the owner approves a decision that would be new, so it never blocks a rejection, someone else's approval, or the repeat of a recorded decision. It refuses only **approving** by the invocation's owner; rejecting stays allowed. The alternative, a snapshot of the flag in the approval's spec, would put a new field in the HMAC-bound action and change all three gateways; it can be added later if pinned-at-creation semantics are wanted. | T-0462 |
 | OD-7t | What does the platform audit log hold for a decision or reconciliation, and for whom? | **Proposed 2026-12-10, implemented in T-0462 slice 6c-3b, awaiting the owners' confirmation:** one write-ahead entry per authorized decision, reconciliation, or refusal of an owner's approval, on every webhook endpoint, only for a call that can still change the approval (a missing approval is `404`, a decided one is answered from its record, a reconciliation of anything but an `Uncertain` execution is a conflict, and so is a call that names a version the approval has moved past), with the person as identity and the action server's account as `actor` when it relayed the request; a refusal that stays repeatable at the current version (an owner under the policy, a workflow's initiator) is recorded once per approval, version, person, channel and reason per ten minutes by a bounded per-replica in-memory limiter, an attempt never being skipped; identifiers and references only, bounded before they are recorded, no `schemaVersion`; `503` and no change when it cannot be written; **nothing for a caller who is not authorized**, because these are not API-server requests and a stream of refused calls would fill the log (the webhook's own log has it). The alternative, also recording refused authorizations, needs a limit that holds across replicas first. The admission audit's `resources: ["*"]` rule is left as it is: it does not match `status`, by design (see decision 8). | T-0462 |

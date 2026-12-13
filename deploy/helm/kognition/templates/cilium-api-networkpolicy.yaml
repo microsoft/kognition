@@ -33,6 +33,9 @@ spec:
           {{- if .Values.knowledgeGateway.enabled }}
           - knowledge-gateway
           {{- end }}
+          {{- if .Values.actionAPI.enabled }}
+          - action-server
+          {{- end }}
   egress:
     - toEntities: [host, kube-apiserver]
       toPorts:

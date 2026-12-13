@@ -5,6 +5,7 @@ package actionapi
 
 import (
 	"net/http"
+	"sync"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -23,6 +24,7 @@ type Metrics struct {
 	registry *prometheus.Registry
 	refused  *prometheus.CounterVec
 	actions  *prometheus.CounterVec
+	trust    sync.Once
 }
 
 // NewMetrics creates the metrics on a registry of their own.
@@ -56,6 +58,27 @@ func (m *Metrics) refuse(reason string) {
 	if m != nil {
 		m.refused.WithLabelValues(reason).Inc()
 	}
+}
+
+// observePlatformTrust reports whether the guard currently trusts the aggregation layer, read at
+// every scrape: 1 while it does, 0 while it does not. A replica that does not is not ready, so the
+// aggregator stops routing to it and no request counts the refusal; this is the only signal that the
+// condition persists. It registers once, whatever the number of listeners built on the same metrics.
+func (m *Metrics) observePlatformTrust(guard *Guard) {
+	if m == nil || guard == nil {
+		return
+	}
+	m.trust.Do(func() {
+		m.registry.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+			Name: "kognition_action_api_platform_trusted",
+			Help: "1 while the server trusts the kube-apiserver's aggregation layer, 0 while it does not (and so is not ready).",
+		}, func() float64 {
+			if guard.Ready() != nil {
+				return 0
+			}
+			return 1
+		}))
+	})
 }
 
 // Handler serves the metrics in the Prometheus text format.

@@ -151,6 +151,12 @@ spec:
               value: {{ ternary (printf "%s-agent-communication-gateway" (include "kognition.fullname" .)) "" .Values.agentCommunicationGateway.enabled | quote }}
             - name: KOGNITION_MANAGED_NAMESPACES
               value: {{ include "kognition.controllerNamespaces" . | fromJsonArray | join "," | quote }}
+            {{- if .Values.actionAPI.enabled }}
+            - name: KOGNITION_ACTION_SERVER_SERVICE_ACCOUNT
+              value: {{ include "kognition.actionAPIName" . | quote }}
+            - name: KOGNITION_ACTION_SERVER_TOKEN_AUDIENCE
+              value: {{ .Values.actionAPI.webhook.tokenAudience | quote }}
+            {{- end }}
             {{- if dig "enabled" false (include "kognition.workflowCollaboration" . | fromJson) }}
             - name: KOGNITION_WORKFLOW_COLLABORATION_ENABLED
               value: "true"
