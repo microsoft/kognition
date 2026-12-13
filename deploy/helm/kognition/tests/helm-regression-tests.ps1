@@ -1325,6 +1325,26 @@ $actionPriority = Get-RenderedObject $action "PriorityClass" $actionName
 Assert-Contains $actionPriority "value: 1000000" "Action API: a priority class above the workloads it serves"
 Assert-Contains $actionPriority "globalDefault: false" "Action API: the priority class is not the cluster default"
 
+# kognition-chat keeps the direct instance path only where the action API is not served (ADR-0035 OD-7f);
+# the CLI and Studio use the action API wherever it is. Every other human role renders the same either way.
+$rolesWithout = Invoke-HelmTemplate -SetValues @("mode=kubernetes", "rbac.humanRoles.enabled=true")
+$rolesWith = Invoke-HelmTemplate -SetValues ($actionBase + @("rbac.humanRoles.enabled=true"))
+$chatWithout = Get-RenderedObject $rolesWithout "ClusterRole" "kognition-chat"
+$chatWith = Get-RenderedObject $rolesWith "ClusterRole" "kognition-chat"
+Assert-Contains $chatWithout "- agentinvocations" "Human roles: chat holds the action resource without the action API"
+Assert-Contains $chatWithout "- agentinstances" "Human roles: without the action API, chat can still create and read an instance"
+Assert-Contains $chatWith "- agentinvocations" "Human roles: chat holds the action resource with the action API"
+Assert-NotContains $chatWith "agentinstances" "Human roles: with the action API, chat holds nothing on instances"
+Assert-Contains (Get-RenderedObject $rolesWith "ClusterRole" "kognition-invoker") "- agentinstances" "Human roles: the automation role keeps instances with the action API"
+foreach ($roleName in @("kognition-viewer", "kognition-consumer", "kognition-invoker", "kognition-approver", "kognition-operator")) {
+    if ((Get-RenderedObject $rolesWith "ClusterRole" $roleName) -eq (Get-RenderedObject $rolesWithout "ClusterRole" $roleName)) {
+        $script:Passed++
+    } else {
+        $script:Failed++
+        $script:Errors += "FAIL: Human roles: $roleName does not depend on the action API - it renders differently with it"
+    }
+}
+
 # The serving certificate is issued by a long-lived CA, so a leaf renewal does not change the trust anchor.
 Assert-Contains (Get-RenderedObject $action "Issuer" "$actionName-bootstrap" "default") "selfSigned: {}" "Action API: a self-signed issuer only bootstraps the CA"
 $actionCA = Get-RenderedObject $action "Certificate" "$actionName-ca" "default"

@@ -55,6 +55,34 @@ Install without cert-manager by setting `actionAPI.tls.certManager.enabled=false
 `<release>-kognition-action-server.<namespace>.svc`) and `actionAPI.tls.caBundle` (base64 PEM of the
 CA that signed it). You own the renewal, and an expired certificate is an outage.
 
+### Chat, the CLI and Studio
+
+`kognitionctl chat` and Studio choose their path from root discovery (`GET /apis`), which every
+authenticated person may read, so nobody needs a right on `apiservices`.
+
+| Discovery | Chat does |
+| --- | --- |
+| Lists `actions.kognition.dev` | Creates an `AgentInvocation` with a fresh `clientToken` and polls it. It reads nothing else, so a person needs `kognition-chat` and `invoke` on the Agent, and no `get` on `agents` or on instances. If the server does not answer, chat fails and says so. It never reads instances instead, because that path is not scoped to the person. |
+| Does not list it | Creates and reads an `AgentInstance`, as before. |
+| Cannot be read | Fails with the error. It does not guess. |
+
+The action API returns no runtime session id, so `kognitionctl chat -o json` and Studio report
+`sessionID` as empty on this path. Multi-turn memory is keyed by `conversationID` (`--session` in
+the CLI), which both paths honour.
+
+The `kognition-chat` role follows `actionAPI.enabled`. While it is false, chat holds `create` and
+`get` on `agentinstances` (every holder can read every chat result in the namespace, as
+[access control](../concepts/access-control.md#limitations) says). When it is true, chat holds
+only `create` and `get` on `agentinvocations`, and a person reads only their own results.
+`kognition-invoker` is unchanged and is the role for automation that creates instances directly.
+
+**Upgrade the CLI and Studio first.** Enabling the action API removes chat's direct rights in the
+same `helm upgrade`, and a `kognitionctl` from before this change still uses the direct path. Its
+chat then fails with `Forbidden`.
+
+To check a person's right, run `kubectl auth can-i create agentinvocations.actions.kognition.dev -n <namespace>`;
+`kognitionctl auth can-i` covers the Kognition resources and not this group.
+
 ### The server and the resource webhook
 
 Approvals are recorded by the resource webhook, never by the server. The server calls the webhook's
@@ -139,11 +167,14 @@ so the aggregator stops routing to it. It is not restarted, because a restart wo
 kubectl delete apiservice v1alpha1.actions.kognition.dev
 ```
 
-Terminating namespaces then finish. By design a client that chooses its path by discovery uses the
-CRD path again; the CLI and Studio move to the action API in a later slice, so today nothing
-depends on the group. The next `helm upgrade` recreates the `APIService`. To retire the server on
-its own, delete the `APIService` first and then remove the release; `helm uninstall` removes it
-with the server.
+Terminating namespaces then finish. A client that chooses its path from discovery then finds no
+group and uses the direct path, **which `kognition-chat` no longer holds while `actionAPI.enabled`
+is true**, so chat answers `Forbidden` until the chart is upgraded with `actionAPI.enabled=false`
+(which removes the server and gives chat its instance rights back), or people who must keep
+working are given `kognition-invoker`. While the group is listed but the server is down, chat fails
+with a message that says so, and does not read instances instead. The next `helm upgrade` recreates
+the `APIService`. To retire the server on its own, delete the `APIService` first and then remove the
+release; `helm uninstall` removes it with the server.
 
 ## Certificates
 
@@ -176,6 +207,14 @@ repository:
   answered by the webhook (`400 invalid identity`, the designed refusal of a `system:masters`
   caller), so the relay path works. A decision by a real person was not tried.
 - The controller stamped `actions.kognition.dev/completed-at` on the finished instance.
+- Chat through the CLI and Studio (slice 10, 2026-12-13, impersonating a person who holds
+  `kognition-chat` and `kognition-consumer` but not `kognition-viewer`): with the action API enabled
+  and the chat role holding only `agentinvocations`, `kognitionctl chat` and Studio's invoke
+  endpoint answered through the server, a `--session` conversation kept its history, and a
+  `kognitionctl` from before the change failed with `Forbidden`. With `actionAPI.enabled=false` the
+  `APIService` was gone, discovery no longer listed the group, chat held `agentinstances` again, and
+  and the new CLI used the direct path. Turning it back on restored the first state. A hosted Studio
+  was not run; a local Studio was, through its invoke endpoint.
 
 Not verified, and tracked in the ADR's acceptance list (slice 12): how EKS and GKE reach the server and
 answer the wildcard access review the approval relay makes; a decision recorded by a person; the

@@ -21,7 +21,22 @@ type interactiveAgentResult struct {
 	ToolCallsDetail []map[string]any
 }
 
+// invokeInteractiveAgentK8s starts one chat turn. When the cluster serves the action API it goes there,
+// and only there: a person then reads only their own result. It chooses from root discovery, so a
+// client needs no right on apiservices, and an unavailable action API is an error and never a reason to
+// fall back (ADR-0035, decisions 6 and 7). Without the action API it creates and reads an AgentInstance.
 func invokeInteractiveAgentK8s(ctx context.Context, namespace, agentName, message, conversationID, createdBy string) (interactiveAgentResult, error) {
+	listed, err := actionAPIListed(ctx)
+	if err != nil {
+		return interactiveAgentResult{}, fmt.Errorf("find out whether this cluster serves the Kognition action API: %w", err)
+	}
+	if listed {
+		return invokeThroughActionAPI(ctx, namespace, agentName, message, conversationID)
+	}
+	return invokeThroughInstances(ctx, namespace, agentName, message, conversationID, createdBy)
+}
+
+func invokeThroughInstances(ctx context.Context, namespace, agentName, message, conversationID, createdBy string) (interactiveAgentResult, error) {
 	revision, err := interactiveAgentRevision(ctx, namespace, agentName)
 	if err != nil {
 		return interactiveAgentResult{}, explainChatForbidden(err, namespace, "get", "agents", "read the Agent it will talk to")
@@ -51,7 +66,17 @@ func invokeInteractiveAgentK8s(ctx context.Context, namespace, agentName, messag
 	if _, err := k8sCreateCtx(ctx, namespace, obj); err != nil {
 		return interactiveAgentResult{}, explainChatForbidden(fmt.Errorf("create AgentInstance: %w", err), namespace, "create", "agentinstances", "start the conversation")
 	}
+	return awaitInvocation(ctx, "AgentInstance", func(ctx context.Context) ([]byte, error) {
+		return k8sGetCtx(ctx, namespace, "agentinstances", instanceName)
+	}, func(err error) error {
+		return explainChatForbidden(err, namespace, "get", "agentinstances", "read the answer")
+	})
+}
 
+// awaitInvocation polls read until the turn ends. An AgentInstance and an AgentInvocation share the
+// fields this reads, except that an invocation has no sessionID, so SessionID is empty for one, and
+// no condition message (see failureMessage).
+func awaitInvocation(ctx context.Context, what string, read func(context.Context) ([]byte, error), explainForbidden func(error) error) (interactiveAgentResult, error) {
 	deadline := time.Now().Add(5 * time.Minute)
 	for {
 		select {
@@ -60,17 +85,17 @@ func invokeInteractiveAgentK8s(ctx context.Context, namespace, agentName, messag
 		case <-time.After(400 * time.Millisecond):
 		}
 
-		raw, err := k8sGetCtx(ctx, namespace, "agentinstances", instanceName)
+		raw, err := read(ctx)
 		if err != nil {
 			// A rejected credential or an ended session does not recover by waiting.
 			if credentialEnded(err) {
 				return interactiveAgentResult{}, err
 			}
 			if apierrors.IsForbidden(err) {
-				return interactiveAgentResult{}, explainChatForbidden(fmt.Errorf("get AgentInstance status: %w", err), namespace, "get", "agentinstances", "read the answer")
+				return interactiveAgentResult{}, explainForbidden(fmt.Errorf("get %s status: %w", what, err))
 			}
 			if time.Now().After(deadline) {
-				return interactiveAgentResult{}, fmt.Errorf("get AgentInstance status: %w", err)
+				return interactiveAgentResult{}, fmt.Errorf("get %s status: %w", what, err)
 			}
 			continue
 		}
@@ -82,16 +107,11 @@ func invokeInteractiveAgentK8s(ctx context.Context, namespace, agentName, messag
 				TokenUsage      map[string]any   `json:"tokenUsage"`
 				ToolCalls       int64            `json:"toolCalls"`
 				ToolCallsDetail []map[string]any `json:"toolCallsDetail"`
-				Conditions      []struct {
-					Type    string `json:"type"`
-					Status  string `json:"status"`
-					Reason  string `json:"reason"`
-					Message string `json:"message"`
-				} `json:"conditions"`
+				Conditions      []chatCondition  `json:"conditions"`
 			} `json:"status"`
 		}
 		if err := json.Unmarshal(raw, &instance); err != nil {
-			return interactiveAgentResult{}, fmt.Errorf("decode AgentInstance status: %w", err)
+			return interactiveAgentResult{}, fmt.Errorf("decode %s status: %w", what, err)
 		}
 		switch strings.ToLower(instance.Status.Phase) {
 		case "pending":
@@ -113,19 +133,57 @@ func invokeInteractiveAgentK8s(ctx context.Context, namespace, agentName, messag
 				ToolCallsDetail: instance.Status.ToolCallsDetail,
 			}, nil
 		case "failed":
-			message := "agent run failed"
-			for index := len(instance.Status.Conditions) - 1; index >= 0; index-- {
-				if strings.TrimSpace(instance.Status.Conditions[index].Message) != "" {
-					message = instance.Status.Conditions[index].Message
-					break
-				}
-			}
-			return interactiveAgentResult{}, fmt.Errorf("%s", message)
+			return interactiveAgentResult{}, fmt.Errorf("%s", failureMessage(instance.Status.Conditions))
 		}
 		if time.Now().After(deadline) {
 			return interactiveAgentResult{}, fmt.Errorf("timed out waiting for agent response")
 		}
 	}
+}
+
+// chatCondition is the part of a status condition that chat reads.
+type chatCondition struct {
+	Type    string `json:"type"`
+	Status  string `json:"status"`
+	Reason  string `json:"reason"`
+	Message string `json:"message"`
+}
+
+// failureMessage says why a turn failed. The condition that says so is Ready=False, then any other
+// failing condition. SetCondition updates a condition where it already is, so the newest condition is
+// not the cause: a passing probe can follow the failure. Within a condition the message wins, but the
+// action API leaves every message out, because controllers fill them with internal names, so there the
+// reason is what a person gets. Only when no condition is failing is any message used, as before.
+func failureMessage(conditions []chatCondition) string {
+	describe := func(condition chatCondition) string {
+		if text := strings.TrimSpace(condition.Message); text != "" {
+			return text
+		}
+		if reason := strings.TrimSpace(condition.Reason); reason != "" {
+			return "agent run failed: " + reason
+		}
+		return ""
+	}
+	for _, condition := range conditions {
+		if condition.Type == "Ready" && condition.Status == "False" {
+			if text := describe(condition); text != "" {
+				return text
+			}
+		}
+	}
+	for index := len(conditions) - 1; index >= 0; index-- {
+		if conditions[index].Status == "False" {
+			if text := describe(conditions[index]); text != "" {
+				return text
+			}
+		}
+	}
+	for index := len(conditions) - 1; index >= 0; index-- {
+		if text := strings.TrimSpace(conditions[index].Message); text != "" {
+			return text
+		}
+	}
+	return "agent run failed"
 }
 
 // explainChatForbidden turns a Forbidden failure on the interactive chat path into

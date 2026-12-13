@@ -22,7 +22,11 @@ const chartTemplateHeader = `# Copyright (c) Microsoft Corporation.
 const (
 	chartTemplateGuard = `{{- if and (eq .Values.mode "kubernetes") .Values.rbac.humanRoles.enabled }}`
 	chartTemplateEnd   = `{{- end }}`
-	chartLabelsHelper  = `{{- include "kognition.labels" . | nindent 4 }}`
+	// chartWithoutActionAPI guards the rules a role holds only where the action API is not served.
+	// actionAPI.enabled cannot be set without everything the action API needs (the action-api
+	// template fails the release otherwise), so it is the whole condition.
+	chartWithoutActionAPI = `{{- if not .Values.actionAPI.enabled }}`
+	chartLabelsHelper     = `{{- include "kognition.labels" . | nindent 4 }}`
 
 	aggregateLabelPrefix = "rbac.authorization.k8s.io/"
 )
@@ -58,6 +62,21 @@ func (c Catalog) RenderChartTemplate() ([]byte, error) {
 		out.WriteString("rules:\n")
 		for _, line := range strings.Split(strings.TrimRight(string(rules), "\n"), "\n") {
 			out.WriteString("  " + line + "\n")
+		}
+		extra, err := c.WithoutActionAPIRules(role.Name)
+		if err != nil {
+			return nil, fmt.Errorf("render the rules held without the action API for %s: %w", role.Name, err)
+		}
+		if len(extra) > 0 {
+			extraYAML, err := yaml.Marshal(extra)
+			if err != nil {
+				return nil, fmt.Errorf("render the rules held without the action API for %s: %w", role.Name, err)
+			}
+			out.WriteString("  " + chartWithoutActionAPI + "\n")
+			for _, line := range strings.Split(strings.TrimRight(string(extraYAML), "\n"), "\n") {
+				out.WriteString("  " + line + "\n")
+			}
+			out.WriteString("  " + chartTemplateEnd + "\n")
 		}
 	}
 	out.WriteString(chartTemplateEnd + "\n")

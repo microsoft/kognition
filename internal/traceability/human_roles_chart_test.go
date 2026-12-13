@@ -173,25 +173,45 @@ func TestHumanRolesAreInert(test *testing.T) {
 	}
 }
 
+// The roles a cluster gets depend on one thing: whether it serves the action API. Without it, chat
+// keeps the direct instance path; with it, chat holds only its own invocations (ADR-0035 OD-7f).
 func TestRenderedHumanRolesMatchTheCatalog(test *testing.T) {
 	catalog := accesscatalog.Default()
-	chart := renderHumanRoleChart(test, "--set", "mode=kubernetes")
-	if len(chart.roles) == 0 {
-		test.Fatal("no human roles were rendered")
-	}
-	for _, role := range catalog.Roles {
-		want, err := catalog.PolicyRules(role.Name)
-		if err != nil {
-			test.Fatal(err)
-		}
-		got, ok := chart.roles[role.Name]
-		if !ok {
-			test.Errorf("role %s was not rendered", role.Name)
-			continue
-		}
-		if !reflect.DeepEqual(got.Rules, want) {
-			test.Errorf("%s rendered rules differ from the catalog:\n got %+v\nwant %+v", role.Name, got.Rules, want)
-		}
+	for _, scenario := range []struct {
+		name             string
+		arguments        []string
+		withoutActionAPI bool
+	}{
+		{name: "the action API is not enabled (the default)", arguments: []string{"--set", "mode=kubernetes"}, withoutActionAPI: true},
+		{name: "the action API is enabled", arguments: []string{"--set", "mode=kubernetes", "--set", "actionAPI.enabled=true"}},
+	} {
+		test.Run(scenario.name, func(test *testing.T) {
+			chart := renderHumanRoleChart(test, scenario.arguments...)
+			if len(chart.roles) == 0 {
+				test.Fatal("no human roles were rendered")
+			}
+			for _, role := range catalog.Roles {
+				want, err := catalog.PolicyRules(role.Name)
+				if err != nil {
+					test.Fatal(err)
+				}
+				if scenario.withoutActionAPI {
+					extra, err := catalog.WithoutActionAPIRules(role.Name)
+					if err != nil {
+						test.Fatal(err)
+					}
+					want = append(append([]rbacv1.PolicyRule{}, want...), extra...)
+				}
+				got, ok := chart.roles[role.Name]
+				if !ok {
+					test.Errorf("role %s was not rendered", role.Name)
+					continue
+				}
+				if !reflect.DeepEqual(got.Rules, want) {
+					test.Errorf("%s rendered rules differ from the catalog:\n got %+v\nwant %+v", role.Name, got.Rules, want)
+				}
+			}
+		})
 	}
 }
 

@@ -107,6 +107,9 @@ func (c Catalog) VerifyActions() error {
 // grantActions returns the actions a grant names. It refuses a verb the action does not
 // serve, so a role can never hold a right that has no behavior behind it.
 func (c Catalog) grantActions(role Role, grant Grant) ([]Action, error) {
+	if grant.OnlyWithoutActionAPI {
+		return nil, fmt.Errorf("role %s holds an action resource only without the action API, which would never exist", role.Name)
+	}
 	if len(grant.Classes) > 0 || len(grant.Kinds) > 0 || len(grant.Resources) > 0 || grant.Subresource != "" || len(grant.ResourceNames) > 0 || grant.APIGroup != "" {
 		return nil, fmt.Errorf("role %s mixes action resources with CRD kinds, classes, an API group, a subresource or resource names in one grant", role.Name)
 	}
@@ -195,10 +198,22 @@ func rejectUnsafe(role Role, grant Grant, group string, resources []string) erro
 	return nil
 }
 
-// PolicyRules returns the explicit RBAC rules for a role. Grants with the same
-// API group, verbs and resource names are merged, and every list is sorted, so
-// the output is stable.
+// PolicyRules returns the explicit RBAC rules for a role, as it is while the cluster serves the action
+// API: a grant marked OnlyWithoutActionAPI is not in it (see WithoutActionAPIRules). Grants with the
+// same API group, verbs and resource names are merged, and every list is sorted, so the output is
+// stable.
 func (c Catalog) PolicyRules(roleName string) ([]rbacv1.PolicyRule, error) {
+	return c.policyRulesFor(roleName, func(grant Grant) bool { return !grant.OnlyWithoutActionAPI })
+}
+
+// WithoutActionAPIRules returns the rules a role holds in addition to PolicyRules while the cluster
+// does not serve the action API. They are not merged into PolicyRules' rules, so the chart can put
+// exactly these behind a condition. A role with no such grant has none.
+func (c Catalog) WithoutActionAPIRules(roleName string) ([]rbacv1.PolicyRule, error) {
+	return c.policyRulesFor(roleName, func(grant Grant) bool { return grant.OnlyWithoutActionAPI })
+}
+
+func (c Catalog) policyRulesFor(roleName string, include func(Grant) bool) ([]rbacv1.PolicyRule, error) {
 	role, ok := c.role(roleName)
 	if !ok {
 		return nil, fmt.Errorf("unknown role %q", roleName)
@@ -206,6 +221,9 @@ func (c Catalog) PolicyRules(roleName string) ([]rbacv1.PolicyRule, error) {
 	type key struct{ group, verbs, names string }
 	merged := map[key]*rbacv1.PolicyRule{}
 	for _, grant := range role.Grants {
+		if !include(grant) {
+			continue
+		}
 		group := APIGroup
 		var resources []string
 		if len(grant.Actions) > 0 {
@@ -288,14 +306,27 @@ func (c Catalog) PolicyRules(roleName string) ([]rbacv1.PolicyRule, error) {
 }
 
 // Permits reports whether a role allows verb on a Kognition kind (and optional
-// subresource) according to the catalog's grants, without generating rules.
-// Unknown roles and kinds are denied.
+// subresource) according to the catalog's grants, without generating rules, as the
+// role is while the cluster serves the action API. Unknown roles and kinds are denied.
 func (c Catalog) Permits(roleName, kindName, subresource, verb string) bool {
+	return c.permits(roleName, kindName, subresource, verb, false)
+}
+
+// PermitsWithoutActionAPI is Permits for a cluster that does not serve the action API, where a role
+// also holds its OnlyWithoutActionAPI grants.
+func (c Catalog) PermitsWithoutActionAPI(roleName, kindName, subresource, verb string) bool {
+	return c.permits(roleName, kindName, subresource, verb, true)
+}
+
+func (c Catalog) permits(roleName, kindName, subresource, verb string, withoutActionAPI bool) bool {
 	role, ok := c.role(roleName)
 	if !ok {
 		return false
 	}
 	for _, grant := range role.Grants {
+		if grant.OnlyWithoutActionAPI && !withoutActionAPI {
+			continue
+		}
 		if len(grant.Actions) > 0 || len(grant.Resources) > 0 || grant.Subresource != subresource || !hasString(grant.Verbs, verb) {
 			continue
 		}
@@ -320,7 +351,7 @@ func (c Catalog) PermitsAction(roleName, actionName, verb string) bool {
 		return false
 	}
 	for _, grant := range role.Grants {
-		if len(grant.Actions) == 0 || !hasString(grant.Verbs, verb) || !hasString(grant.Actions, actionName) {
+		if grant.OnlyWithoutActionAPI || len(grant.Actions) == 0 || !hasString(grant.Verbs, verb) || !hasString(grant.Actions, actionName) {
 			continue
 		}
 		if _, err := c.grantActions(role, grant); err == nil {

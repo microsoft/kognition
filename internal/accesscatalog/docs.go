@@ -102,6 +102,9 @@ func describeGrant(grant Grant) string {
 	if len(grant.ResourceNames) > 0 {
 		text += fmt.Sprintf(" (limited to %d named resources)", len(grant.ResourceNames))
 	}
+	if grant.OnlyWithoutActionAPI {
+		text += " (only where the action API is not enabled)"
+	}
 	return text
 }
 

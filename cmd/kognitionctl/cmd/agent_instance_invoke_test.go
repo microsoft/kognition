@@ -202,3 +202,81 @@ func TestInvokeInteractiveAgentK8sReturnsControllerFailure(t *testing.T) {
 		})
 	}
 }
+
+// The condition that says why a run failed is Ready=False, and SetCondition updates a condition where
+// it already is, so a successful condition (a passing probe) can come after it. The newest condition
+// is therefore not the cause, and neither is the newest message.
+func TestFailureMessageNamesTheFailedReadyConditionAndNotTheNewestOne(t *testing.T) {
+	failed := chatCondition{Type: "Ready", Status: "False", Reason: "RuntimeStatusError"}
+	probe := chatCondition{Type: "ProbeHealthy", Status: "True", Reason: "ProbeHealthy"}
+	for name, test := range map[string]struct {
+		conditions []chatCondition
+		want       string
+	}{
+		"the action API, a passing probe after the failure": {
+			conditions: []chatCondition{failed, probe},
+			want:       "agent run failed: RuntimeStatusError",
+		},
+		"the direct path, a passing probe's message after the failure's": {
+			conditions: []chatCondition{
+				{Type: "Ready", Status: "False", Reason: "RuntimeStatusError", Message: "runtime status polling failed: refused"},
+				{Type: "ProbeHealthy", Status: "True", Reason: "ProbeHealthy", Message: "health probe passing"},
+			},
+			want: "runtime status polling failed: refused",
+		},
+		"another failed condition when Ready is not the one": {
+			conditions: []chatCondition{probe, {Type: "Reconciled", Status: "False", Reason: "ReconcileError"}},
+			want:       "agent run failed: ReconcileError",
+		},
+		"Ready outranks another failed condition": {
+			conditions: []chatCondition{failed, {Type: "Reconciled", Status: "False", Reason: "ReconcileError"}},
+			want:       "agent run failed: RuntimeStatusError",
+		},
+		"a message on a condition that is not failing, as before": {
+			conditions: []chatCondition{{Type: "Reconciled", Status: "True", Message: "reconciled"}},
+			want:       "reconciled",
+		},
+		"nothing says why": {
+			conditions: []chatCondition{probe},
+			want:       "agent run failed",
+		},
+		"no conditions": {want: "agent run failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := failureMessage(test.conditions); got != test.want {
+				t.Fatalf("failureMessage() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+// A later condition that has a reason and no message must not hide the message of an earlier one. The
+// reason is only for an invocation served by the action API, which leaves every message out.
+func TestInvokeInteractiveAgentK8sKeepsAnEarlierMessageBehindALaterReasonOnlyCondition(t *testing.T) {
+	client := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+	previousClient := k8sDynClient
+	k8sDynClient = client
+	t.Cleanup(func() { k8sDynClient = previousClient })
+	client.PrependReactor("get", "agents", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "kognition.dev/v1alpha1", "kind": "Agent",
+			"metadata": map[string]any{"name": "researcher", "namespace": "team-a"},
+		}}, nil
+	})
+	client.PrependReactor("get", "agentinstances", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		return true, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "kognition.dev/v1alpha1", "kind": "AgentInstance",
+			"metadata": map[string]any{"name": action.(k8stesting.GetAction).GetName(), "namespace": "team-a"},
+			"status": map[string]any{"phase": "Failed", "conditions": []any{
+				map[string]any{"type": "Ready", "status": "False", "reason": "InvocationFailed", "message": "the model timed out"},
+				map[string]any{"type": "Reconciled", "status": "True", "reason": "Reconciled"},
+			}},
+		}}, nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err := invokeInteractiveAgentK8s(ctx, "team-a", "researcher", "analyze data", "", "cli")
+	if err == nil || !strings.Contains(err.Error(), "the model timed out") {
+		t.Fatalf("error = %v, want the earlier condition's message", err)
+	}
+}

@@ -397,7 +397,7 @@ func (st *suite) probe(role accesscatalog.Role) (authorizationv1.ResourceAttribu
 			continue
 		}
 		for _, verb := range standardVerbs {
-			if !st.catalog.Permits(role.Name, kind.Name, "", verb) {
+			if !st.catalog.PermitsWithoutActionAPI(role.Name, kind.Name, "", verb) {
 				continue
 			}
 			namespace := ""

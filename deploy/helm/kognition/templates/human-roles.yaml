@@ -218,6 +218,7 @@ rules:
     verbs:
     - create
     - get
+  {{- if not .Values.actionAPI.enabled }}
   - apiGroups:
     - kognition.dev
     resources:
@@ -225,6 +226,7 @@ rules:
     verbs:
     - create
     - get
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

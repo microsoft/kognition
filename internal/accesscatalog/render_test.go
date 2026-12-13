@@ -180,9 +180,51 @@ func TestRenderedRolesMatchTheCatalog(t *testing.T) {
 		if got.Labels[RoleLabel] != want[i].Labels[RoleLabel] {
 			t.Errorf("%s label = %q, want %q", got.Name, got.Labels[RoleLabel], want[i].Labels[RoleLabel])
 		}
-		if !reflect.DeepEqual(got.Rules, want[i].Rules) {
-			t.Errorf("%s rendered rules differ from the catalog:\n got %+v\nwant %+v", got.Name, got.Rules, want[i].Rules)
+		// plainYAML drops the template directives, so the rules held only without the action API
+		// follow the others.
+		extra, err := catalog.WithoutActionAPIRules(got.Name)
+		if err != nil {
+			t.Fatal(err)
 		}
+		if wantRules := append(append([]rbacv1.PolicyRule{}, want[i].Rules...), extra...); !reflect.DeepEqual(got.Rules, wantRules) {
+			t.Errorf("%s rendered rules differ from the catalog:\n got %+v\nwant %+v", got.Name, got.Rules, wantRules)
+		}
+	}
+}
+
+// The rules a role holds only without the action API sit behind actionAPI.enabled, and nothing else
+// does: a stray guard would hide a right, and a missing one would grant it where it must not exist.
+func TestRenderGuardsExactlyTheRulesHeldOnlyWithoutTheActionAPI(t *testing.T) {
+	out := string(renderOrFail(t))
+	const guard = "{{- if not .Values.actionAPI.enabled }}"
+	extras := 0
+	for _, role := range Default().Roles {
+		rules, err := Default().WithoutActionAPIRules(role.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		block := roleBlock(out, role.Name)
+		if hasGuard := strings.Contains(block, guard); hasGuard != (len(rules) > 0) {
+			t.Errorf("%s: guarded=%v, but the catalog holds %d rules without the action API", role.Name, hasGuard, len(rules))
+		}
+		if len(rules) == 0 {
+			continue
+		}
+		extras++
+		before, after, _ := strings.Cut(block, guard)
+		if strings.Contains(before, "agentinstances") {
+			t.Errorf("%s: a right held only without the action API is rendered outside its guard:\n%s", role.Name, before)
+		}
+		guarded, _, closed := strings.Cut(after, "{{- end }}")
+		if !closed || !strings.Contains(guarded, "agentinstances") {
+			t.Errorf("%s: the guard does not close around the extra rules:\n%s", role.Name, after)
+		}
+	}
+	if extras == 0 {
+		t.Fatal("no role holds anything without the action API; the check would pass vacuously")
+	}
+	if got := strings.Count(out, guard); got != extras {
+		t.Errorf("the template has %d action API guards, want one per role that needs one (%d)", got, extras)
 	}
 }
 
