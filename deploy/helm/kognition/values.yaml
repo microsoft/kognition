@@ -23,6 +23,12 @@ canaryOperationRetention: "720h"
 # Uses Go duration syntax and must be at least 2160h (90 days).
 runtimeApprovalTombstoneRetention: "2160h"
 
+# -- How long a finished invocation made through the action API
+# (actions.kognition.dev) is kept before the controller deletes it. It holds the
+# person's prompt and the answer. Uses Go duration syntax; at least 5m. Instances
+# created through the CRD path are never deleted by this setting.
+agentInvocationRetention: "24h"
+
 # Audit evidence in Kubernetes mode (ADR-0033). The ConfigMap ledger stays the
 # system of record. A leader-elected projector copies it into sealed, hash-chained
 # AuditBatch segments in each namespace, which is what kognition-auditor reads, so

@@ -753,6 +753,27 @@ for a server that stores nothing.
    annotation once the window has passed. Instances created through the CRD path are
    not affected.
 
+   **Implemented (T-0462, retention).** `AgentInstanceRetentionReconciler`
+   (`internal/k8s/controller/agent_instance_retention_reconciler.go`) deletes an instance that carries
+   the owner annotation and is `Ready` or `Failed` once `agentInvocationRetention` has passed (chart
+   value, `KOGNITION_AGENT_INVOCATION_RETENTION`; default `24h`, at least `5m`, and a value that would
+   switch retention off is refused). Only the owner annotation selects, and admission lets nobody but
+   the action server set it, so a replica, an AgentJob's instance and one created directly through the
+   CRD path are never removed. An instance has no completion time, so the window starts when the
+   controller first sees it finished and records that in `actions.kognition.dev/completed-at`. That
+   annotation is under the reserved prefix: admission refuses it from every account but the
+   controller's, so nobody can move or clear the window, and a value in the future or one that does
+   not parse is replaced by the current time. The stamp survives a controller restart. The write is
+   optimistic and the delete carries the instance's UID, so a stale decision cannot remove an
+   instance that was replaced under the same name. Deleting a finished instance finishes its terminal
+   accounting first (quota settlement and the trust outcome, which the lifecycle reconciler records
+   after it persists the phase and may still be retrying when retention expires): the finalizer waits
+   for it, for up to ten minutes after the deletion began, and is then released with a warning so a
+   ledger that is gone cannot hold a namespace's removal. This covers a person's delete as well. A client that reads after the window gets the `404`
+   of a name that does not exist. The `RuntimeApproval` an invocation raised outlives the instance; its
+   owner can then no longer be named, which only matters to the independence rule for a decision that
+   would still be new (OD-7u), and a decided or expired approval needs no owner.
+
 10. **Shares nothing it does not need.** The server may later host ADR-0033's evidence
     API as a second group in the same binary if that fallback is ever taken; this ADR
     does not require it and adds no code for it.
@@ -986,9 +1007,9 @@ for a server that stores nothing.
     - **Metrics and logs.** `kognition_action_api_actions_total{resource,verb,result}`. A refusal
       that is a failure is logged with the resource, verb, namespace, kind and cause, and never
       the prompt, the result, the caller or the conversation id (a test asserts it).
-    - **Not yet done:** retention of completed instances (the controller change, decision 9), OpenAPI
+    - **Not yet done:** OpenAPI
       v3 and `kubectl create -f` against a real server, and the chart, which keeps the server off
-      every real deployment.
+      every real deployment. (Retention of finished instances is implemented: decision 9.)
 
 13. **Deployment.**
     - **Serving certificate and `caBundle` are automated, under a stable CA.** The chart

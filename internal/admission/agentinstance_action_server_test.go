@@ -198,6 +198,32 @@ func TestNoOtherAccountSetsTheOwnerOrADerivedConversationID(t *testing.T) {
 	}
 }
 
+// The controller starts the retention window of a finished invocation by writing completed-at on it
+// (ADR-0035, decision 9), and only the controller may: any other account, the action server included,
+// would otherwise be able to move or clear the window.
+func TestOnlyTheControllerWritesTheRetentionStamp(t *testing.T) {
+	hook := newActionServerHook(allowOnly(), controllerAccount)
+	before := instanceWith(t, "payroll", invocation(nil))
+	after := instanceWith(t, "payroll", invocation(func(i *v1alpha1.AgentInstance) {
+		i.ObjectMeta.Annotations[actionrules.CompletedAtAnnotation] = "2026-12-12T12:00:00Z"
+	}))
+	if response := hook.Validate(context.Background(), instanceChange(controllerAccount, OperationUpdate, after, before)); !response.Allowed {
+		t.Errorf("the controller could not record when an invocation finished: %s", response.Reason)
+	}
+	for _, account := range []string{"mallory", actionServerAccount} {
+		if response := hook.Validate(context.Background(), instanceChange(account, OperationUpdate, after, before)); response.Allowed {
+			t.Errorf("%s set the retention stamp", account)
+		}
+		if response := hook.Validate(context.Background(), instanceChange(account, OperationUpdate, before, after)); response.Allowed {
+			t.Errorf("%s cleared the retention stamp", account)
+		}
+	}
+	// Nor can it be there from the start.
+	if response := hook.Validate(context.Background(), instanceChange(actionServerAccount, OperationCreate, after, nil)); response.Allowed {
+		t.Error("the action server created an instance that already carries a retention stamp")
+	}
+}
+
 // The controller keeps its exemption, which skips every rule by design; this pins that the new
 // rules are not a second way to break it.
 func TestControllerExemptionIsUnchangedByTheActionServerRules(t *testing.T) {

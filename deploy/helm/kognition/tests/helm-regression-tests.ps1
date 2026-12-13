@@ -838,6 +838,7 @@ Assert-Contains $output "name: KOGNITION_GRPC_ADDR" "Kubernetes configures Inten
 Assert-Contains $output "name: KOGNITION_CONTROLLER_NAMESPACE" "Kubernetes controller receives its control namespace"
 Assert-RegexMatch $output '(?s)name: test-release-kognition-k8s-controller(?:(?!\r?\n---)[\s\S])*?name: KOGNITION_CANARY_OPERATION_RETENTION\s+value: "720h"' "Kubernetes controller uses the default canary retention"
 Assert-RegexMatch $output '(?s)name: test-release-kognition-k8s-controller(?:(?!\r?\n---)[\s\S])*?name: KOGNITION_RUNTIME_APPROVAL_TOMBSTONE_RETENTION\s+value: "2160h"' "Kubernetes controller uses the minimum RuntimeApproval tombstone retention"
+Assert-RegexMatch $output '(?s)name: test-release-kognition-k8s-controller(?:(?!\r?\n---)[\s\S])*?name: KOGNITION_AGENT_INVOCATION_RETENTION\s+value: "24h"' "Kubernetes controller keeps finished action API invocations for a day by default"
 Assert-Contains $output "name: KOGNITION_MEMORY_SERVICE_URL" "Kubernetes controller configures memory backend provisioning"
 Assert-Contains $output "kind: ClusterRole" "Kubernetes has ClusterRole"
 Assert-Contains $output "kind: ClusterRoleBinding" "Kubernetes has ClusterRoleBinding"
@@ -861,6 +862,8 @@ $kubernetesRetentionOutput = Invoke-HelmTemplate -SetValues @("mode=kubernetes",
 Assert-RegexMatch $kubernetesRetentionOutput '(?s)name: test-release-kognition-k8s-controller(?:(?!\r?\n---)[\s\S])*?name: KOGNITION_CANARY_OPERATION_RETENTION\s+value: "0"' "Kubernetes controller can disable canary retention"
 $runtimeApprovalRetentionOutput = Invoke-HelmTemplate -SetValues @("mode=kubernetes", "runtimeApprovalTombstoneRetention=4320h")
 Assert-RegexMatch $runtimeApprovalRetentionOutput '(?s)name: test-release-kognition-k8s-controller(?:(?!\r?\n---)[\s\S])*?name: KOGNITION_RUNTIME_APPROVAL_TOMBSTONE_RETENTION\s+value: "4320h"' "Kubernetes controller accepts a longer RuntimeApproval tombstone retention"
+$invocationRetentionOutput = Invoke-HelmTemplate -SetValues @("mode=kubernetes", "agentInvocationRetention=72h")
+Assert-RegexMatch $invocationRetentionOutput '(?s)name: test-release-kognition-k8s-controller(?:(?!\r?\n---)[\s\S])*?name: KOGNITION_AGENT_INVOCATION_RETENTION\s+value: "72h"' "Kubernetes controller accepts an invocation retention override"
 $autonomyReviewCRD = Get-Content (Join-Path $ChartPath "crds/kognition.dev_autonomyreviews.yaml") -Raw
 Assert-Contains $autonomyReviewCRD "AutonomyReview spec is immutable after creation" "AutonomyReview CRD protects immutable review evidence"
 
