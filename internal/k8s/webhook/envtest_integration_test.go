@@ -1658,6 +1658,35 @@ func TestEnvtest_RuntimeApprovalStatusSubresourceCASAndImmutability(t *testing.T
 	}
 }
 
+// An approval nobody decided expires without an actor. Both actor fields are omitted when empty, so
+// the CRD rule that ties the evidence to the status must not read a key that is absent.
+func TestEnvtest_AnApprovalNobodyDecidedExpiresWithoutAnActor(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	waitForWebhookReady(t, ctx)
+	installHooks(nil, nil)
+
+	approval := envtestRuntimeApproval("runtime-approval-expired-undecided")
+	if err := envState.ctrlClient.Create(ctx, approval); err != nil {
+		t.Fatalf("create RuntimeApproval: %v", err)
+	}
+	t.Cleanup(func() { _ = envState.ctrlClient.Delete(context.Background(), approval) })
+	approval.Status = k8sapi.RuntimeApprovalStatus{DecisionState: "Pending", ExecutionState: "NotStarted"}
+	if err := envState.ctrlClient.Status().Update(ctx, approval); err != nil {
+		t.Fatalf("initialize RuntimeApproval status: %v", err)
+	}
+
+	decidedAt := metav1.NewTime(time.Now().UTC())
+	approval.Status.DecisionState = "Expired"
+	approval.Status.DecidedAt = &decidedAt
+	approval.Status.DecisionAudit = &k8sapi.RuntimeApprovalDecisionAudit{ID: "rad-expired", Payload: k8sapi.RuntimeApprovalDecisionAuditPayload{
+		Workspace: "default", InvocationID: approval.Spec.InvocationID, ApprovalUID: string(approval.UID), Decision: "Expired", DecidedAt: decidedAt,
+	}}
+	if err := envState.ctrlClient.Status().Update(ctx, approval); err != nil {
+		t.Fatalf("expire an undecided RuntimeApproval: %v", err)
+	}
+}
+
 // A real API server must keep requireIndependentApprover: a field the CRD schema does not declare is
 // pruned silently, which would turn the rule off without anyone noticing.
 func TestEnvtest_AutonomyClassKeepsTheIndependentApproverPolicy(t *testing.T) {

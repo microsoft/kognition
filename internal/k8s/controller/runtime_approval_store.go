@@ -387,9 +387,10 @@ func (s *StoreAdapter) AcknowledgeRuntimeApprovalDecisionAudit(ctx context.Conte
 	if approval.ResourceVersion != expectedResourceVersion {
 		return api.RuntimeApproval{}, store.ErrConflict
 	}
-	base := object.DeepCopy()
+	// An update guarded by the resource version, not a patch: the controller holds get and update on
+	// runtimeapprovals/status and deliberately no patch, and the gateways hold all three.
 	object.Status.DecisionEvidenceDelivered = true
-	if err := s.client.Status().Patch(ctx, object, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+	if err := s.client.Status().Update(ctx, object); err != nil {
 		if apierrors.IsConflict(err) {
 			current := &k8s.RuntimeApproval{}
 			if readErr := s.client.Get(ctx, key, current); readErr != nil {

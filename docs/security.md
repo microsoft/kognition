@@ -494,7 +494,11 @@ explicitly configured, it may perform only the dedicated evidence-bound human
 reconciliation transition; it cannot finalize an ordinary gateway execution.
 
 Gateways retain automatic NotRequired initialization, expiry, evidence
-acknowledgement and execution-state responsibilities. Declared controller
+acknowledgement and execution-state responsibilities. The controller also
+expires an approval that nobody decided once its window has passed, and
+acknowledges the evidence of an expiry that a late decision recorded, so those
+approvals reach compaction. It writes no human actor, and the decision evidence
+for such an expiry carries no issuer or subject. Declared controller
 namespaces also bound gateway Lease writes. The binding-key lock and rate/usage
 locks belong in the control namespace; the approval-record lock remains in each
 declared workspace. Gateway writes cannot adopt an unowned or Helm-owned Lease,
