@@ -193,6 +193,12 @@ A label never carries who the caller was, so the metric says that someone used a
 who; the audit log names the person for every decision and reconciliation that could change an
 approval.
 
+The webhook's pods serve metrics only when `observability.metrics.serviceMonitor.enabled` is true,
+as the controller's do: then they listen on `8080`, the chart renders a `Service` and a
+`ServiceMonitor` named `<release>-kognition-webhook`, and the webhook's `NetworkPolicy` admits the
+scrape. Without it the counter exists and nothing can read it, so enable it before you start the
+period you are measuring.
+
 Calls that sent no credential or a rejected one, such as a scanner, are in the counter too, so a
 count of the bearer-token channel is not zero on an exposed endpoint. Use the credentials that were
 accepted:
@@ -244,6 +250,11 @@ repository:
   `APIService` was gone, discovery no longer listed the group, chat held `agentinstances` again, and
   and the new CLI used the direct path. Turning it back on restored the first state. A hosted Studio
   was not run; a local Studio was, through its invoke endpoint.
+- The approval endpoint counter (slice 11): with the webhook's metrics port enabled by hand (the
+  cluster has no Prometheus-operator CRDs, so a `ServiceMonitor` could not be applied), a call with
+  no token, one with a token the cluster refuses and one with a service account's token were
+  counted as `none` (401), `rejected` (401) and `service-account` (403) on the bearer-token
+  endpoint. The `ServiceMonitor` path itself is covered by the chart's tests and not by a scrape.
 
 Not verified, and tracked in the ADR's acceptance list (slice 12): how EKS and GKE reach the server and
 answer the wildcard access review the approval relay makes; a decision recorded by a person; the
