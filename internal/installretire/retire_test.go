@@ -433,6 +433,166 @@ func TestRefusesASecretThatAnExternalSourceManages(t *testing.T) {
 	}
 }
 
+// A ticket that was already being deleted when an older controller wrote it carries the legacy finalizer, which
+// the controller still honours. Leaving it would keep the namespace and the CRD Terminating after a run that
+// reported success.
+func TestReleasesTheLegacyQuotaTicketFinalizerToo(t *testing.T) {
+	f := newFixture(t)
+	legacy := custom("RuntimeApprovalQuotaTicket", "team-b", "qt-legacy", k8s.RuntimeApprovalQuotaTicketLegacyRetirementFinalizer)
+	if _, err := f.dyn.Resource(quotaTicketsResource).Namespace("team-b").Create(context.Background(), legacy, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	f.forgetChanges()
+
+	plan, err := f.retirer.Run(context.Background(), planOnly())
+	if err != nil || plan.QuotaTickets.Found != 2 || plan.QuotaTickets.AlreadyReleased != 0 {
+		t.Fatalf("plan = %+v, error = %v; a ticket with the legacy finalizer is still held", plan.QuotaTickets, err)
+	}
+	report, err := f.retirer.Run(context.Background(), execute())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.finalizers(quotaTicketsResource, "team-b", "qt-legacy"); len(got) != 0 {
+		t.Fatalf("legacy ticket finalizers = %v, want none", got)
+	}
+	if len(report.QuotaTickets.Released) != 2 {
+		t.Fatalf("released tickets = %v, want both", report.QuotaTickets.Released)
+	}
+}
+
+func TestRefusesAKeySecretInAnotherNamespaceEvenWhenTheLeaseIsGone(t *testing.T) {
+	chartNamed := keySecret()
+	chartNamed.Name, chartNamed.Namespace, chartNamed.UID = "prod-kognition-runtime-auth", "prod-system", "chart-uid"
+	chartNamed.Labels = map[string]string{"app.kubernetes.io/component": "runtime-auth"}
+	sameName := keySecret()
+	sameName.Namespace, sameName.UID = "prod-system", "same-name-uid"
+	for name, elsewhere := range map[string]*corev1.Secret{"the chart's name and label": chartNamed, "the same name": sameName} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, elsewhere)
+			// The installation was cleaned up here: the Secret and the Lease are gone from the namespace named.
+			if err := f.core.CoreV1().Secrets(controlNamespace).Delete(context.Background(), keySecretName, metav1.DeleteOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.core.CoordinationV1().Leases(controlNamespace).Delete(context.Background(), runtimeapproval.BindingKeysLeaseName, metav1.DeleteOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			f.forgetChanges()
+
+			report, err := f.retirer.Run(context.Background(), execute())
+			if !errors.Is(err, ErrBlocked) || !strings.Contains(strings.Join(report.Blockers, "\n"), "prod-system") {
+				t.Fatalf("error = %v, blockers = %v; want the other namespace named", err, report.Blockers)
+			}
+			f.assertNothingChanged()
+		})
+	}
+}
+
+func TestRefusesAnUnfinishedControllerOfPodsThatCouldStartAWriter(t *testing.T) {
+	zero, one := int32(0), int32(1)
+	spec := corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Env: []corev1.EnvVar{{Name: runtimeapproval.BindingKeysEnvironmentVariable, Value: "[]"}}}}}
+	template := corev1.PodTemplateSpec{Spec: spec}
+	job := func(status batchv1.JobStatus, suspended *bool) *batchv1.Job {
+		return &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "writer", Namespace: "team-a"}, Spec: batchv1.JobSpec{Template: template, Suspend: suspended}, Status: status}
+	}
+	yes := true
+	blocking := map[string]runtime.Object{
+		"an unfinished Job with no active Pod": job(batchv1.JobStatus{}, nil),
+		"a standalone ReplicaSet":              &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "writer", Namespace: "team-a"}, Spec: appsv1.ReplicaSetSpec{Replicas: &one, Template: template}},
+		"a ReplicationController":              &corev1.ReplicationController{ObjectMeta: metav1.ObjectMeta{Name: "writer", Namespace: "team-a"}, Spec: corev1.ReplicationControllerSpec{Replicas: &one, Template: &template}},
+	}
+	for name, workload := range blocking {
+		t.Run("blocks "+name, func(t *testing.T) {
+			f := newFixture(t, workload)
+
+			report, err := f.retirer.Run(context.Background(), execute())
+			if !errors.Is(err, ErrBlocked) || len(report.Blockers) != 1 || !strings.Contains(report.Blockers[0], "team-a/writer") {
+				t.Fatalf("error = %v, blockers = %v; want the workload named", err, report.Blockers)
+			}
+			f.assertNothingChanged()
+		})
+	}
+	finished := map[string]runtime.Object{
+		"a completed Job":             job(batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}, nil),
+		"a failed Job":                job(batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}}, nil),
+		"a suspended Job":             job(batchv1.JobStatus{}, &yes),
+		"a ReplicaSet scaled to zero": &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "writer", Namespace: "team-a"}, Spec: appsv1.ReplicaSetSpec{Replicas: &zero, Template: template}},
+		"a ReplicaSet owned by a Deployment (the Deployment is what blocks)": &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "writer", Namespace: "team-a",
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "writer", UID: "d", Controller: &yes}}}, Spec: appsv1.ReplicaSetSpec{Replicas: &one, Template: template}},
+	}
+	for name, workload := range finished {
+		t.Run("does not block "+name, func(t *testing.T) {
+			f := newFixture(t, workload)
+			if _, err := f.retirer.Run(context.Background(), execute()); err != nil {
+				t.Fatalf("%s blocked the retirement: %v", name, err)
+			}
+		})
+	}
+}
+
+func TestRefusesAWorkloadThatGetsTheKeyRingThroughEnvFrom(t *testing.T) {
+	keyRing := runtimeapproval.BindingKeysEnvironmentVariable
+	fromConfigMap := func(prefix string, optional bool) corev1.PodSpec {
+		return corev1.PodSpec{Containers: []corev1.Container{{Name: "c", EnvFrom: []corev1.EnvFromSource{{Prefix: prefix, ConfigMapRef: &corev1.ConfigMapEnvSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "gateway-env"}, Optional: &optional}}}}}}
+	}
+	fromSecret := corev1.PodSpec{Containers: []corev1.Container{{Name: "c", EnvFrom: []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{
+		LocalObjectReference: corev1.LocalObjectReference{Name: "gateway-secrets"}}}}}}}
+	gateway := func(spec corev1.PodSpec) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "gateway-0", Namespace: controlNamespace}, Spec: spec, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+	}
+	configMap := func(data map[string]string) *corev1.ConfigMap {
+		return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "gateway-env", Namespace: controlNamespace}, Data: data}
+	}
+	otherSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "gateway-secrets", Namespace: controlNamespace}, Data: map[string][]byte{keyRing: []byte("[]")}}
+
+	// envFrom adds the prefix to each key: key "RUNTIME_APPROVAL_BINDING_KEYS_JSON" under prefix "KOGNITION_"
+	// becomes the variable every Kognition component reads its key ring from.
+	prefix, rest := "KOGNITION_", "RUNTIME_APPROVAL_BINDING_KEYS_JSON"
+	if prefix+rest != keyRing {
+		t.Fatalf("test setup: %q + %q is not %q", prefix, rest, keyRing)
+	}
+	for name, objects := range map[string][]runtime.Object{
+		"a ConfigMap":                     {gateway(fromConfigMap("", false)), configMap(map[string]string{keyRing: "[]"})},
+		"a Secret with another name":      {gateway(fromSecret), otherSecret},
+		"a ConfigMap, through its prefix": {gateway(fromConfigMap(prefix, false)), configMap(map[string]string{rest: "[]"})},
+	} {
+		t.Run("blocks "+name, func(t *testing.T) {
+			f := newFixture(t, objects...)
+
+			report, err := f.retirer.Run(context.Background(), execute())
+			if !errors.Is(err, ErrBlocked) || !strings.Contains(strings.Join(report.Blockers, "\n"), "gateway-0") {
+				t.Fatalf("error = %v, blockers = %v; want the gateway named", err, report.Blockers)
+			}
+			f.assertNothingChanged()
+		})
+	}
+	for name, objects := range map[string][]runtime.Object{
+		"a ConfigMap without the key ring":            {gateway(fromConfigMap("", false)), configMap(map[string]string{"LOG_LEVEL": "debug"})},
+		"an optional ConfigMap that does not exist":   {gateway(fromConfigMap("", true))},
+		"a prefix that makes the name something else": {gateway(fromConfigMap("X_", false)), configMap(map[string]string{keyRing: "[]"})},
+	} {
+		t.Run("does not block "+name, func(t *testing.T) {
+			f := newFixture(t, objects...)
+			if _, err := f.retirer.Run(context.Background(), execute()); err != nil {
+				t.Fatalf("%s blocked the retirement: %v", name, err)
+			}
+		})
+	}
+	t.Run("blocks when a source cannot be inspected", func(t *testing.T) {
+		f := newFixture(t, gateway(fromConfigMap("", false)))
+		f.core.PrependReactor("get", "configmaps", func(clienttesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, "gateway-env", errors.New("denied"))
+		})
+		f.forgetChanges()
+
+		report, err := f.retirer.Run(context.Background(), execute())
+		if !errors.Is(err, ErrBlocked) || !strings.Contains(strings.Join(report.Blockers, "\n"), "gateway-env") {
+			t.Fatalf("error = %v, blockers = %v; want the source that could not be read", err, report.Blockers)
+		}
+		f.assertNothingChanged()
+	})
+}
+
 func TestRefusesASecretThatIsNotTheKeySecret(t *testing.T) {
 	helmOwned := keySecret()
 	helmOwned.Annotations = map[string]string{"meta.helm.sh/release-name": "kognition"}
@@ -476,6 +636,7 @@ func TestRefusesWhenThePermissionsAreMissing(t *testing.T) {
 	for _, denied := range []string{
 		"delete secrets", "delete leases", "update runtimeapprovaltombstones", "update runtimeapprovalquotatickets",
 		"list deployments", "list pods", "list runtimeapprovaltombstones", "get secrets", "list secrets", "list leases",
+		"list jobs", "list replicasets", "list replicationcontrollers", "get configmaps",
 	} {
 		t.Run(denied, func(t *testing.T) {
 			f := newFixture(t)

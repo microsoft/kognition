@@ -13,6 +13,10 @@ import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 // away.
 const RuntimeApprovalQuotaTicketRetirementFinalizer = "kognition.dev/runtimeapprovalquotaticket-retirement"
 
+// RuntimeApprovalQuotaTicketLegacyRetirementFinalizer is the name an older controller used. The controller still
+// honours it on a ticket that was already being deleted, so anything that releases a ticket must release both.
+const RuntimeApprovalQuotaTicketLegacyRetirementFinalizer = "runtimeapprovalquotaticket.retirement.kognition.dev"
+
 // RuntimeApprovalQuotaTicketPhase names whether the underlying record is still
 // a live RuntimeApproval or has already been compacted into a
 // RuntimeApprovalTombstone. The same ticket covers both phases: quota is

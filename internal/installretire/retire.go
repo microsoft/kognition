@@ -19,11 +19,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -44,6 +46,7 @@ const (
 	DefaultKeySecret = "kognition-runtime-auth"
 
 	helmReleaseAnnotation = "meta.helm.sh/release-name"
+	runtimeAuthLabel      = "app.kubernetes.io/component=runtime-auth"
 	managedByLabel        = "app.kubernetes.io/managed-by"
 	conflictRetries       = 5
 	pageSize              = 500
@@ -251,10 +254,12 @@ func permissions(namespace string) []permission {
 	}
 	// Workloads are looked for in every namespace, and so are Leases: a wrong --control-namespace must not
 	// look like an installation with nothing to protect.
-	needed = append(needed, permission{"list", "", "secrets", namespace}, permission{"list", "coordination.k8s.io", "leases", ""},
-		permission{"list", "", "pods", ""},
+	needed = append(needed, permission{"list", "", "secrets", ""}, permission{"get", "", "configmaps", namespace},
+		permission{"list", "coordination.k8s.io", "leases", ""},
+		permission{"list", "", "pods", ""}, permission{"list", "", "replicationcontrollers", ""},
 		permission{"list", "apps", "deployments", ""}, permission{"list", "apps", "statefulsets", ""},
-		permission{"list", "apps", "daemonsets", ""}, permission{"list", "batch", "cronjobs", ""})
+		permission{"list", "apps", "daemonsets", ""}, permission{"list", "apps", "replicasets", ""},
+		permission{"list", "batch", "cronjobs", ""}, permission{"list", "batch", "jobs", ""})
 	for _, resource := range []string{"runtimeapprovaltombstones", "runtimeapprovalquotatickets"} {
 		for _, verb := range []string{"list", "get", "update"} {
 			needed = append(needed, permission{verb, "kognition.dev", resource, ""})
@@ -313,10 +318,10 @@ func (r *Retirer) inspect(ctx context.Context, options Options, report *Report) 
 	report.Blockers = append(report.Blockers, more...)
 
 	found := &inventory{}
-	if found.tombstones, report.Tombstones, err = r.survey(ctx, tombstonesResource, k8s.RuntimeApprovalRetentionFinalizer); err != nil {
+	if found.tombstones, report.Tombstones, err = r.survey(ctx, tombstonesResource, tombstoneFinalizers); err != nil {
 		return nil, err
 	}
-	if found.tickets, report.QuotaTickets, err = r.survey(ctx, quotaTicketsResource, k8s.RuntimeApprovalQuotaTicketRetirementFinalizer); err != nil {
+	if found.tickets, report.QuotaTickets, err = r.survey(ctx, quotaTicketsResource, quotaTicketFinalizers); err != nil {
 		return nil, err
 	}
 	live, err := r.list(ctx, approvalsResource)
@@ -382,6 +387,30 @@ func (r *Retirer) misplaced(ctx context.Context, options Options) ([]string, err
 			blockers = append(blockers, fmt.Sprintf("Secret %s also holds %s: it is the key Secret if %s is not (check --key-secret); only the named Secret is destroyed", secret.Name, runtimeapproval.BindingKeysSecretKey, options.KeySecret))
 		}
 	}
+	// The Lease may already be gone, so a wrong --control-namespace is also looked for in the Secret itself:
+	// anywhere in the cluster, a Secret with the chart's label or the name given that holds a key ring. Only
+	// those candidates are read, never every Secret.
+	seen := map[string]bool{}
+	for _, selector := range []metav1.ListOptions{
+		{LabelSelector: runtimeAuthLabel},
+		{FieldSelector: "metadata.name=" + options.KeySecret},
+	} {
+		candidates, err := r.Core.CoreV1().Secrets(metav1.NamespaceAll).List(ctx, selector)
+		if err != nil {
+			return nil, fmt.Errorf("look for the key Secret in other namespaces: %w", err)
+		}
+		for _, secret := range candidates.Items {
+			key := secret.Namespace + "/" + secret.Name
+			labeled := secret.Labels["app.kubernetes.io/component"] == "runtime-auth"
+			if seen[key] || secret.Namespace == options.ControlNamespace || (!labeled && secret.Name != options.KeySecret) {
+				continue
+			}
+			seen[key] = true
+			if _, holds := secret.Data[runtimeapproval.BindingKeysSecretKey]; holds {
+				blockers = append(blockers, fmt.Sprintf("Secret %s holds %s but is not in namespace %s (check --control-namespace): only the named namespace is retired", key, runtimeapproval.BindingKeysSecretKey, options.ControlNamespace))
+			}
+		}
+	}
 	leases, err := r.Core.CoordinationV1().Leases(metav1.NamespaceAll).List(ctx, metav1.ListOptions{FieldSelector: "metadata.name=" + runtimeapproval.BindingKeysLeaseName})
 	if err != nil {
 		return nil, fmt.Errorf("list Leases: %w", err)
@@ -401,8 +430,20 @@ func (r *Retirer) misplaced(ctx context.Context, options Options) ([]string, err
 // --control-namespace a refusal and not a silent success.
 func (r *Retirer) consumers(ctx context.Context, options Options) ([]string, error) {
 	var blockers []string
+	sources := map[string]*envSource{}
 	reads := func(spec corev1.PodSpec, namespace string) bool {
-		return readsKeyRing(spec) || (namespace == options.ControlNamespace && usesSecret(spec, options.KeySecret))
+		if readsKeyRing(spec) || (namespace == options.ControlNamespace && usesSecret(spec, options.KeySecret)) {
+			return true
+		}
+		if namespace != options.ControlNamespace {
+			return false
+		}
+		// A key ring can also arrive through envFrom, from a ConfigMap or a Secret with any name. Only the
+		// control namespace is resolved, where the chart's components run; a source that cannot be read is a
+		// refusal, because it might hold the keys.
+		provides, problems := r.envFromProvidesKeyRing(ctx, namespace, spec, sources)
+		blockers = append(blockers, problems...)
+		return provides
 	}
 	use := func(kind, namespace, name string) {
 		blockers = append(blockers, fmt.Sprintf("%s %s/%s still reads the runtime binding keys (Secret %s): stop it first, for example with helm uninstall", kind, namespace, name, options.KeySecret))
@@ -453,7 +494,113 @@ func (r *Retirer) consumers(ctx context.Context, options Options) ([]string, err
 			use("cronjob", workload.Namespace, workload.Name)
 		}
 	}
+	// A Job that has not finished can start a Pod at any time, even when none is running now (it may be in
+	// retry backoff), and so can a standalone ReplicaSet or ReplicationController.
+	jobs, err := r.Core.BatchV1().Jobs(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("list jobs: %w", err)
+	}
+	for _, workload := range jobs.Items {
+		if !jobFinished(&workload) && (workload.Spec.Suspend == nil || !*workload.Spec.Suspend) && reads(workload.Spec.Template.Spec, workload.Namespace) {
+			use("job", workload.Namespace, workload.Name)
+		}
+	}
+	replicaSets, err := r.Core.AppsV1().ReplicaSets(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("list replicasets: %w", err)
+	}
+	for _, workload := range replicaSets.Items {
+		if owner := metav1.GetControllerOf(&workload); owner != nil && owner.Kind == "Deployment" {
+			continue // the Deployment is what is checked
+		}
+		if (workload.Spec.Replicas == nil || *workload.Spec.Replicas > 0) && reads(workload.Spec.Template.Spec, workload.Namespace) {
+			use("replicaset", workload.Namespace, workload.Name)
+		}
+	}
+	controllers, err := r.Core.CoreV1().ReplicationControllers(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("list replicationcontrollers: %w", err)
+	}
+	for _, workload := range controllers.Items {
+		if workload.Spec.Template != nil && (workload.Spec.Replicas == nil || *workload.Spec.Replicas > 0) && reads(workload.Spec.Template.Spec, workload.Namespace) {
+			use("replicationcontroller", workload.Namespace, workload.Name)
+		}
+	}
 	return blockers, nil
+}
+
+func jobFinished(job *batchv1.Job) bool {
+	for _, condition := range job.Status.Conditions {
+		if (condition.Type == batchv1.JobComplete || condition.Type == batchv1.JobFailed) && condition.Status == corev1.ConditionTrue {
+			return true
+		}
+	}
+	return job.Status.CompletionTime != nil
+}
+
+// envSource is what a ConfigMap or Secret referenced by envFrom could put into a container's environment.
+type envSource struct {
+	keys    []string
+	problem string
+}
+
+// envFromProvidesKeyRing is whether any envFrom source of the spec supplies the key-ring variable, counting
+// the source's prefix. A source that exists but cannot be read is reported, once, as a problem.
+func (r *Retirer) envFromProvidesKeyRing(ctx context.Context, namespace string, spec corev1.PodSpec, cache map[string]*envSource) (bool, []string) {
+	var problems []string
+	provides := false
+	load := func(kind, name string) *envSource {
+		id := kind + "/" + name
+		if source, ok := cache[id]; ok {
+			return source
+		}
+		source := &envSource{}
+		cache[id] = source
+		var err error
+		switch kind {
+		case "ConfigMap":
+			var configMap *corev1.ConfigMap
+			if configMap, err = r.Core.CoreV1().ConfigMaps(namespace).Get(ctx, name, metav1.GetOptions{}); err == nil {
+				for key := range configMap.Data {
+					source.keys = append(source.keys, key)
+				}
+				for key := range configMap.BinaryData {
+					source.keys = append(source.keys, key)
+				}
+			}
+		default:
+			var secret *corev1.Secret
+			if secret, err = r.Core.CoreV1().Secrets(namespace).Get(ctx, name, metav1.GetOptions{}); err == nil {
+				for key := range secret.Data {
+					source.keys = append(source.keys, key)
+				}
+			}
+		}
+		if err != nil && !apierrors.IsNotFound(err) { // a source that does not exist supplies nothing
+			source.problem = fmt.Sprintf("%s %s/%s is used through envFrom and cannot be read, so it might hold the key ring: %v", kind, namespace, name, err)
+			problems = append(problems, source.problem)
+		}
+		return source
+	}
+	for _, container := range containersOf(spec) {
+		for _, from := range container.EnvFrom {
+			var source *envSource
+			switch {
+			case from.ConfigMapRef != nil:
+				source = load("ConfigMap", from.ConfigMapRef.Name)
+			case from.SecretRef != nil:
+				source = load("Secret", from.SecretRef.Name)
+			default:
+				continue
+			}
+			for _, key := range source.keys {
+				if from.Prefix+key == runtimeapproval.BindingKeysEnvironmentVariable {
+					provides = true
+				}
+			}
+		}
+	}
+	return provides, problems
 }
 
 func containersOf(spec corev1.PodSpec) []corev1.Container {
@@ -504,6 +651,22 @@ func usesSecret(spec corev1.PodSpec, name string) bool {
 	return false
 }
 
+var (
+	// What this command may release. A ticket that was already being deleted when an older controller wrote
+	// it carries the legacy name, which the controller still honours.
+	tombstoneFinalizers   = []string{k8s.RuntimeApprovalRetentionFinalizer}
+	quotaTicketFinalizers = []string{k8s.RuntimeApprovalQuotaTicketRetirementFinalizer, k8s.RuntimeApprovalQuotaTicketLegacyRetirementFinalizer}
+)
+
+func hasAnyFinalizer(object *unstructured.Unstructured, finalizers []string) bool {
+	for _, finalizer := range finalizers {
+		if hasFinalizer(object, finalizer) {
+			return true
+		}
+	}
+	return false
+}
+
 func hasFinalizer(object *unstructured.Unstructured, finalizer string) bool {
 	for _, existing := range object.GetFinalizers() {
 		if existing == finalizer {
@@ -532,7 +695,7 @@ func (r *Retirer) list(ctx context.Context, resource schema.GroupVersionResource
 	}
 }
 
-func (r *Retirer) survey(ctx context.Context, resource schema.GroupVersionResource, finalizer string) ([]reference, Released, error) {
+func (r *Retirer) survey(ctx context.Context, resource schema.GroupVersionResource, finalizers []string) ([]reference, Released, error) {
 	items, err := r.list(ctx, resource)
 	if err != nil {
 		return nil, Released{}, err
@@ -541,7 +704,7 @@ func (r *Retirer) survey(ctx context.Context, resource schema.GroupVersionResour
 	references := make([]reference, 0, len(items))
 	for i := range items {
 		references = append(references, reference{items[i].GetNamespace(), items[i].GetName()})
-		if !hasFinalizer(&items[i], finalizer) {
+		if !hasAnyFinalizer(&items[i], finalizers) {
 			summary.AlreadyReleased++
 		}
 	}
@@ -595,15 +758,15 @@ func (r *Retirer) destroyKeys(ctx context.Context, options Options, report *Repo
 func (r *Retirer) releaseAll(ctx context.Context, report *Report, found *inventory) []string {
 	var failures []string
 	report.Tombstones.AlreadyReleased, report.QuotaTickets.AlreadyReleased = 0, 0
-	failures = append(failures, r.release(ctx, tombstonesResource, found.tombstones, k8s.RuntimeApprovalRetentionFinalizer, &report.Tombstones)...)
-	failures = append(failures, r.release(ctx, quotaTicketsResource, found.tickets, k8s.RuntimeApprovalQuotaTicketRetirementFinalizer, &report.QuotaTickets)...)
+	failures = append(failures, r.release(ctx, tombstonesResource, found.tombstones, tombstoneFinalizers, &report.Tombstones)...)
+	failures = append(failures, r.release(ctx, quotaTicketsResource, found.tickets, quotaTicketFinalizers, &report.QuotaTickets)...)
 	return failures
 }
 
-func (r *Retirer) release(ctx context.Context, resource schema.GroupVersionResource, items []reference, finalizer string, summary *Released) []string {
+func (r *Retirer) release(ctx context.Context, resource schema.GroupVersionResource, items []reference, finalizers []string, summary *Released) []string {
 	var failures []string
 	for _, item := range items {
-		changed, err := r.removeFinalizer(ctx, resource, item, finalizer)
+		changed, err := r.removeFinalizers(ctx, resource, item, finalizers)
 		switch {
 		case err != nil:
 			summary.Failed = append(summary.Failed, item.String())
@@ -617,8 +780,8 @@ func (r *Retirer) release(ctx context.Context, resource schema.GroupVersionResou
 	return failures
 }
 
-// removeFinalizer removes one finalizer and no other, retrying when the object changed underneath.
-func (r *Retirer) removeFinalizer(ctx context.Context, resource schema.GroupVersionResource, item reference, finalizer string) (bool, error) {
+// removeFinalizers removes the given finalizers and no other, retrying when the object changed underneath.
+func (r *Retirer) removeFinalizers(ctx context.Context, resource schema.GroupVersionResource, item reference, finalizers []string) (bool, error) {
 	client := r.Dynamic.Resource(resource).Namespace(item.namespace)
 	var lastErr error
 	for attempt := 0; attempt < conflictRetries; attempt++ {
@@ -631,7 +794,7 @@ func (r *Retirer) removeFinalizer(ctx context.Context, resource schema.GroupVers
 		}
 		kept := make([]string, 0, len(object.GetFinalizers()))
 		for _, existing := range object.GetFinalizers() {
-			if existing != finalizer {
+			if !slices.Contains(finalizers, existing) {
 				kept = append(kept, existing)
 			}
 		}
