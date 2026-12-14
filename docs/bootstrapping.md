@@ -285,19 +285,31 @@ patch their finalizers as part of a normal removal.
   the namespace in place. Releasing these finalizers by hand discards a replay
   fence, so it is an owner decision, reasonable only on a disposable cluster whose
   binding keys the uninstall destroys anyway.
-- **Provider-backed KnowledgeBases that never bound a backend.** The controller releases
-  a KnowledgeBase whose class uses a `backendRef` only when `status.backendBinding`
-  records a deletion-safe reclaim policy, and it can only record or clean up a binding
-  when it was installed with a knowledge provider (`knowledgeGateway.enabled` with a
-  provider configured). A KnowledgeBase created before that provider exists never
-  indexes or binds, so it stays with
-  `ProviderCleanupRequired: knowledge backend binding has no deletion-safe reclaim policy`.
-  - **Avoid it.** Configure the knowledge provider before you create provider-backed
-    KnowledgeBases, so they index and bind. If you will not run a provider, do not create
-    them.
-  - **Once one is stuck deleting, installing the provider does not help.** A KnowledgeBase
-    with a deletion timestamp goes straight to cleanup, which refuses a missing binding
-    before any ingestion can run. Check
-    `kubectl get knowledgebase <name> -o jsonpath='{.status.backendBinding}'`. When it is
-    empty and nothing was ever indexed into the external store, there is no data to
-    protect, and the only way out is the store owner's decision to release the finalizer.
+- **Provider-backed KnowledgeBases with no binding.** The controller releases a
+  KnowledgeBase whose class uses a `backendRef` in one of two ways. When
+  `status.backendBinding` records a deletion-safe reclaim policy, it cleans up through the
+  knowledge provider first, which needs the controller to be installed with one
+  (`knowledgeGateway.enabled` with a provider configured). When there is no binding, it
+  releases the KnowledgeBase only if it can show that provider work never started: before
+  the first call that could reach the provider, the controller records a
+  `ProviderWorkStarted` condition on the KnowledgeBase, so a KnowledgeBase with no
+  binding, no completed index (`status.generation` is 0) and no such condition never
+  reached the provider. A KnowledgeBase created before the provider exists is this
+  case, including when the ingester is enabled without a provider: the launcher cannot
+  create a provider Job, so the condition is not recorded. It fails with `IngestFailed`,
+  and deleting it succeeds and raises a `ProviderCleanupNotNeeded` event that says why.
+  - **A KnowledgeBase that did start provider work but has no binding is still held**, with
+    `ProviderCleanupRequired: knowledge backend binding has no deletion-safe reclaim policy`.
+    The binding is recorded after the ingestion Job has written, so a controller that
+    stopped in between leaves data in the store and no binding, and releasing the
+    KnowledgeBase would orphan that data. Check
+    `kubectl get knowledgebase <name> -o jsonpath='{.status.conditions}'` for
+    `ProviderWorkStarted`, and the external store for data scoped to the KnowledgeBase. When
+    the store holds nothing, releasing the finalizer is the store owner's decision.
+  - **Installing the provider does not release a KnowledgeBase that is already deleting.**
+    It goes straight to cleanup, which refuses a missing binding before any ingestion can run.
+  - **Upgrades.** A KnowledgeBase whose provider ingestion began before the controller
+    recorded `ProviderWorkStarted`, and that never got a binding, has no such condition until
+    its next ingest attempt records it. Deleting one before that releases it without cleanup,
+    so on an installation that predates this behaviour check the store for such
+    KnowledgeBases first.

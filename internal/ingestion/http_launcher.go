@@ -95,6 +95,17 @@ func (l *HTTPLauncher) Ensure(ctx context.Context, kb *api.KnowledgeBase, kbc *a
 	return stateFromTask(status)
 }
 
+// IngestMayReachProvider implements intctrl.ProviderReachChecker. This launcher builds payloads without
+// a provider and rejects a class that references a backend, so it never reaches one.
+func (l *HTTPLauncher) IngestMayReachProvider(context.Context, *api.KnowledgeBase, *api.KnowledgeBaseClass) (bool, error) {
+	return false, nil
+}
+
+// IndexRunMayReachProvider implements intctrl.IndexRunProviderReachChecker; see IngestMayReachProvider.
+func (l *HTTPLauncher) IndexRunMayReachProvider(context.Context, *api.KnowledgeBase, *api.KnowledgeBaseClass, *api.KnowledgeBaseIndexRun) (bool, error) {
+	return false, nil
+}
+
 func (l *HTTPLauncher) Reset(ctx context.Context, kb *api.KnowledgeBase) error {
 	return l.deleteTask(ctx, knowledgeBaseTaskID(kb))
 }

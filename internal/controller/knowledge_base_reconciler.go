@@ -114,6 +114,7 @@ type KnowledgeBaseReconciler struct {
 	launcher        IngesterLauncher
 	cleaner         KnowledgeBackendCleaner
 	bindingRecorder RetainedKnowledgeBindingRecorder
+	events          KnowledgeBaseEventRecorder
 }
 
 // NewKnowledgeBaseReconciler creates a new KnowledgeBaseReconciler.
@@ -141,6 +142,13 @@ func (r *KnowledgeBaseReconciler) WithBackendCleaner(cleaner KnowledgeBackendCle
 
 func (r *KnowledgeBaseReconciler) WithRetainedBindingRecorder(recorder RetainedKnowledgeBindingRecorder) *KnowledgeBaseReconciler {
 	r.bindingRecorder = recorder
+	return r
+}
+
+// WithEventRecorder publishes the Events the reconciler raises about a KnowledgeBase that would
+// otherwise be visible only in the log.
+func (r *KnowledgeBaseReconciler) WithEventRecorder(recorder KnowledgeBaseEventRecorder) *KnowledgeBaseReconciler {
+	r.events = recorder
 	return r
 }
 
@@ -259,6 +267,15 @@ func (r *KnowledgeBaseReconciler) runIngester(ctx context.Context, kb *v1alpha1.
 	}
 	if r.launcher == nil {
 		return IngestFailed, IngestStats{Error: "configured knowledge backend requires an ingester; install and enable its provider"}, nil
+	}
+	// The launch below can write to the provider before any binding exists, so that fact is made durable
+	// first: deleting this KnowledgeBase must not treat a missing binding as "nothing was written".
+	var mayReach func(context.Context) (bool, error)
+	if checker, ok := r.launcher.(ProviderReachChecker); ok {
+		mayReach = func(ctx context.Context) (bool, error) { return checker.IngestMayReachProvider(ctx, kb, kbc) }
+	}
+	if err := recordProviderWorkIfReachable(ctx, r.store, kb, kbc, mayReach); err != nil {
+		return IngestFailed, IngestStats{}, err
 	}
 	state, stats, err := r.launcher.Ensure(ctx, kb, kbc)
 	if err != nil {
@@ -546,10 +563,22 @@ func (r *KnowledgeBaseReconciler) handleDeletion(ctx context.Context, kb *v1alph
 	if err == nil && kbc.Spec.ReclaimPolicy != "" {
 		reclaimPolicy = kbc.Spec.ReclaimPolicy
 	}
-	providerBacked := kb.Status.BackendBinding != nil || (kbc != nil && kbc.Spec.BackendRef != nil)
+	// The marker counts as provider-backed even when the class is gone or no longer has a backendRef: it
+	// is the record that provider work may have happened, and the class is cluster-scoped, so it is
+	// routinely deleted before the KnowledgeBases that used it.
+	providerBacked := kb.Status.BackendBinding != nil || providerWorkStarted(kb) || (kbc != nil && kbc.Spec.BackendRef != nil)
 	if lifecycle.HasFinalizer(kb.ObjectMeta.Finalizers, KnowledgeBaseFinalizer) && providerBacked {
+		// With no binding, no completed index and no record that provider work started, nothing was
+		// ever written to the provider, and there is nothing to clean up or to retain.
+		if kb.Status.BackendBinding == nil && kb.Status.Generation == 0 && !providerWorkStarted(kb) {
+			return r.releaseWithoutProviderCleanup(ctx, kb, log)
+		}
 		if kb.Status.BackendBinding == nil || !validKnowledgeReclaimPolicy(kb.Status.BackendBinding.ReclaimPolicy) {
-			return r.markFailed(ctx, kb, "ProviderCleanupRequired", "knowledge backend binding has no deletion-safe reclaim policy", log)
+			message := "knowledge backend binding has no deletion-safe reclaim policy"
+			if kb.Status.BackendBinding == nil {
+				message += "; provider ingestion was requested for this knowledge base, so its backend may hold data that was never bound: confirm the store holds nothing for it, then have its owner remove the finalizer"
+			}
+			return r.markFailed(ctx, kb, "ProviderCleanupRequired", message, log)
 		}
 		reclaimPolicy = kb.Status.BackendBinding.ReclaimPolicy
 		if r.cleaner == nil {
@@ -589,6 +618,26 @@ func (r *KnowledgeBaseReconciler) handleDeletion(ctx context.Context, kb *v1alph
 	kb.ObjectMeta.Finalizers = finalizers
 	if err := r.updateKB(ctx, kb); err != nil {
 		return Result{}, fmt.Errorf("remove finalizer: %w", err)
+	}
+	return Result{}, nil
+}
+
+// releaseWithoutProviderCleanup removes the finalizer of a provider-backed KnowledgeBase for which no
+// provider work was ever started, and says why in an Event, because the provider cleanup the operator
+// may expect did not run.
+func (r *KnowledgeBaseReconciler) releaseWithoutProviderCleanup(ctx context.Context, kb *v1alpha1.KnowledgeBase, log *zap.Logger) (Result, error) {
+	finalizers, removed := lifecycle.RemoveFinalizer(kb.ObjectMeta.Finalizers, KnowledgeBaseFinalizer)
+	if !removed {
+		return Result{}, nil
+	}
+	kb.ObjectMeta.Finalizers = finalizers
+	if err := r.updateKB(ctx, kb); err != nil {
+		return Result{}, fmt.Errorf("remove finalizer: %w", err)
+	}
+	const message = "released without provider cleanup: provider ingestion never started for this knowledge base, so its backend holds nothing for it"
+	log.Info(message, zap.String("class", kb.Spec.KnowledgeBaseClassName))
+	if r.events != nil {
+		r.events.Event(kb, knowledgeBaseEventNormal, reasonProviderCleanupNotNeeded, message)
 	}
 	return Result{}, nil
 }

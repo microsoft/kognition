@@ -18,7 +18,30 @@ import (
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	api "github.com/kognition-ai/kognition/api/v1alpha1"
 )
+
+// The KnowledgeBase reconciler raises an Event about an object it has just released, which the emitter
+// above cannot do because it reads the object back after the reconcile.
+func TestKnowledgeBaseEventRecorder_PublishesAnEventAboutAReleasedObject(t *testing.T) {
+	recorder := events.NewFakeRecorder(1)
+	kb := &api.KnowledgeBase{ObjectMeta: api.ObjectMeta{Namespace: "default", Name: "docs", UID: "kb-uid"}}
+
+	knowledgeBaseEventRecorder{emitter: &eventEmitter{recorder: recorder}}.Event(kb, corev1.EventTypeNormal, "ProviderCleanupNotNeeded", "released without provider cleanup")
+
+	select {
+	case event := <-recorder.Events:
+		if !strings.Contains(event, "Normal ProviderCleanupNotNeeded released without provider cleanup") {
+			t.Fatalf("event = %q, want the reason and message", event)
+		}
+	default:
+		t.Fatal("no event was recorded")
+	}
+	// Before the manager is set up there is no recorder: the call must not panic.
+	knowledgeBaseEventRecorder{emitter: &eventEmitter{}}.Event(kb, corev1.EventTypeNormal, "ProviderCleanupNotNeeded", "ignored")
+	knowledgeBaseEventRecorder{}.Event(kb, corev1.EventTypeNormal, "ProviderCleanupNotNeeded", "ignored")
+}
 
 // ---------------------------------------------------------------------------
 // TC-0274: Event emission with fingerprint dedupe — verify that the emitter
