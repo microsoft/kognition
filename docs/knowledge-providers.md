@@ -125,6 +125,15 @@ or later class policy change cannot replace that policy. Provider-backed binding
 without a valid policy or opaque backend operation ID fail closed and retain the
 finalizer. This protects legacy objects from silently defaulting to Delete.
 
+A provider-backed KnowledgeBase that has no binding is released without cleanup only when
+the controller can show that provider work never started. Before the first call that
+could reach the provider, the controller records a `ProviderWorkStarted` condition. With
+no binding, no completed index and no such condition, nothing was written to the
+provider, so the finalizer is released and a `ProviderCleanupNotNeeded` event says why.
+With the condition and no binding (the binding is recorded after the ingestion Job has
+written, so a controller that stopped in between leaves data and no binding), the
+KnowledgeBase is held with `ProviderCleanupRequired`.
+
 The opaque backend operation ID reconstructs provider routing after the class or
 configuration has been deleted. For Azure AI Search, the versioned locator binds
 the service, index, operation ID, and configuration digest. The provider validates
