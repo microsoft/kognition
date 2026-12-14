@@ -136,6 +136,40 @@ func (l *KBIngesterLauncher) WithProvider(provider KBIngesterProviderOptions, re
 	return l
 }
 
+// providerConfigured is whether this launcher can build a provider Job.
+func (l *KBIngesterLauncher) providerConfigured() bool {
+	return l.provider != nil && l.bindingResolver != nil && l.trustedReader != nil
+}
+
+// IngestMayReachProvider implements intctrl.ProviderReachChecker.
+func (l *KBIngesterLauncher) IngestMayReachProvider(ctx context.Context, kb *api.KnowledgeBase, kbc *api.KnowledgeBaseClass) (bool, error) {
+	return l.mayReachProvider(ctx, kb, kbc, ingestJobName(kb.ObjectMeta.Name, kb.Status.Generation+1))
+}
+
+// IndexRunMayReachProvider implements intctrl.IndexRunProviderReachChecker.
+func (l *KBIngesterLauncher) IndexRunMayReachProvider(ctx context.Context, kb *api.KnowledgeBase, kbc *api.KnowledgeBaseClass, run *api.KnowledgeBaseIndexRun) (bool, error) {
+	return l.mayReachProvider(ctx, kb, kbc, indexRunJobName(run.ObjectMeta.Name))
+}
+
+// mayReachProvider is whether Ensure or LaunchRun for jobName could write to a provider. An existing Job
+// decides it by its provider annotation, even when the class is gone or the provider is no longer
+// configured here. With no Job, only a class that references a backend, with provider ingestion
+// configured, gets one that can; every other path returns before creating a Job.
+func (l *KBIngesterLauncher) mayReachProvider(ctx context.Context, kb *api.KnowledgeBase, kbc *api.KnowledgeBaseClass, jobName string) (bool, error) {
+	if l.image == "" || (kb.ObjectMeta.Namespace != "" && kb.ObjectMeta.Namespace == l.namespace) {
+		return false, nil
+	}
+	existing := &batchv1.Job{}
+	err := l.client.Get(ctx, types.NamespacedName{Namespace: kb.ObjectMeta.Namespace, Name: jobName}, existing)
+	switch {
+	case err == nil:
+		return existing.Annotations[providerAnnotation] != "", nil
+	case !apierrors.IsNotFound(err):
+		return false, fmt.Errorf("get job %s/%s: %w", kb.ObjectMeta.Namespace, jobName, err)
+	}
+	return kbc != nil && kbc.Spec.BackendRef != nil && l.providerConfigured(), nil
+}
+
 // Ensure implements intctrl.IngesterLauncher.
 func (l *KBIngesterLauncher) Ensure(ctx context.Context, kb *api.KnowledgeBase, kbc *api.KnowledgeBaseClass) (intctrl.IngestState, intctrl.IngestStats, error) {
 	if l.image == "" {
@@ -629,7 +663,7 @@ func (l *KBIngesterLauncher) buildArtifacts(ctx context.Context, kb *api.Knowled
 		encoded, err := json.Marshal(payload)
 		return &ingestArtifacts{payload: encoded, extraEnv: environment}, err
 	}
-	if l.provider == nil || l.bindingResolver == nil || l.trustedReader == nil {
+	if !l.providerConfigured() {
 		return nil, fmt.Errorf("knowledge provider ingestion is not configured")
 	}
 	pending, err := l.bindingResolver.ResolvePending(ctx, types.NamespacedName{Namespace: kb.ObjectMeta.Namespace, Name: kb.ObjectMeta.Name})

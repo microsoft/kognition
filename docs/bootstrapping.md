@@ -295,8 +295,9 @@ patch their finalizers as part of a normal removal.
   `ProviderWorkStarted` condition on the KnowledgeBase, so a KnowledgeBase with no
   binding, no completed index (`status.generation` is 0) and no such condition never
   reached the provider. A KnowledgeBase created before the provider exists is this
-  case: it fails with `IngestFailed`, and deleting it succeeds and raises a
-  `ProviderCleanupNotNeeded` event that says why.
+  case, including when the ingester is enabled without a provider: the launcher cannot
+  create a provider Job, so the condition is not recorded. It fails with `IngestFailed`,
+  and deleting it succeeds and raises a `ProviderCleanupNotNeeded` event that says why.
   - **A KnowledgeBase that did start provider work but has no binding is still held**, with
     `ProviderCleanupRequired: knowledge backend binding has no deletion-safe reclaim policy`.
     The binding is recorded after the ingestion Job has written, so a controller that

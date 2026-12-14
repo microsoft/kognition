@@ -43,10 +43,40 @@ func providerWorkStarted(kb *v1alpha1.KnowledgeBase) bool {
 	return condition != nil && condition.Status == string(lifecycle.ConditionTrue)
 }
 
-// mayReachProvider is whether launching ingestion for this class can write to a provider. A class that
-// cannot be read is treated as one that can.
-func mayReachProvider(kbc *v1alpha1.KnowledgeBaseClass) bool {
-	return kbc == nil || kbc.Spec.BackendRef != nil
+// ProviderReachChecker is optionally implemented by an IngesterLauncher. It reports, before Ensure runs,
+// whether Ensure could write to a provider: false when it cannot create a provider Job (the provider is
+// not configured here) and none exists. A launcher that does not implement it is assumed able to.
+type ProviderReachChecker interface {
+	IngestMayReachProvider(ctx context.Context, kb *v1alpha1.KnowledgeBase, kbc *v1alpha1.KnowledgeBaseClass) (bool, error)
+}
+
+// IndexRunProviderReachChecker is ProviderReachChecker for an IndexRunLauncher's LaunchRun. kbc is nil
+// when the class has been deleted; the launcher then answers from the run's existing Job.
+type IndexRunProviderReachChecker interface {
+	IndexRunMayReachProvider(ctx context.Context, kb *v1alpha1.KnowledgeBase, kbc *v1alpha1.KnowledgeBaseClass, run *v1alpha1.KnowledgeBaseIndexRun) (bool, error)
+}
+
+// recordProviderWorkIfReachable records the marker before a launch that may reach a provider. A class
+// without a backendRef cannot. mayReach is the launcher's answer; nil means it gives none, and a launch
+// that cannot be ruled out is treated as one that may reach the provider, including when the class is
+// gone.
+//
+// Recording for a launch that cannot reach the provider would hold the KnowledgeBase on delete for
+// nothing: no Job exists to write, so no binding would ever arrive.
+func recordProviderWorkIfReachable(ctx context.Context, s store.Store, kb *v1alpha1.KnowledgeBase, kbc *v1alpha1.KnowledgeBaseClass, mayReach func(context.Context) (bool, error)) error {
+	if providerWorkStarted(kb) || (kbc != nil && kbc.Spec.BackendRef == nil) {
+		return nil
+	}
+	if mayReach != nil {
+		reachable, err := mayReach(ctx)
+		if err != nil {
+			return fmt.Errorf("check whether provider work could start: %w", err)
+		}
+		if !reachable {
+			return nil
+		}
+	}
+	return recordProviderWorkStarted(ctx, s, kb)
 }
 
 // recordProviderWorkStarted makes the marker durable and refreshes kb from the store, so the caller's

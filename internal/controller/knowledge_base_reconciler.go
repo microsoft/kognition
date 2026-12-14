@@ -270,10 +270,12 @@ func (r *KnowledgeBaseReconciler) runIngester(ctx context.Context, kb *v1alpha1.
 	}
 	// The launch below can write to the provider before any binding exists, so that fact is made durable
 	// first: deleting this KnowledgeBase must not treat a missing binding as "nothing was written".
-	if mayReachProvider(kbc) {
-		if err := recordProviderWorkStarted(ctx, r.store, kb); err != nil {
-			return IngestFailed, IngestStats{}, err
-		}
+	var mayReach func(context.Context) (bool, error)
+	if checker, ok := r.launcher.(ProviderReachChecker); ok {
+		mayReach = func(ctx context.Context) (bool, error) { return checker.IngestMayReachProvider(ctx, kb, kbc) }
+	}
+	if err := recordProviderWorkIfReachable(ctx, r.store, kb, kbc, mayReach); err != nil {
+		return IngestFailed, IngestStats{}, err
 	}
 	state, stats, err := r.launcher.Ensure(ctx, kb, kbc)
 	if err != nil {

@@ -156,10 +156,8 @@ func (r *KnowledgeBaseIndexRunReconciler) startRun(ctx context.Context, run *v1a
 		return r.markTerminal(ctx, run, originalStatus, v1alpha1.PhaseFailed, "IngesterUnavailable",
 			"configured knowledge backend requires an ingester", IngestStats{}, log)
 	}
-	if mayReachProvider(kbc) {
-		if err := recordProviderWorkStarted(ctx, r.store, kb); err != nil {
-			return Result{}, err
-		}
+	if err := r.recordProviderWork(ctx, kb, kbc, run); err != nil {
+		return Result{}, err
 	}
 
 	state, stats, jobName, err := r.launcher.LaunchRun(ctx, kb, kbc, run)
@@ -230,10 +228,8 @@ func (r *KnowledgeBaseIndexRunReconciler) pollRun(ctx context.Context, run *v1al
 		return r.markTerminal(ctx, run, originalStatus, v1alpha1.PhaseFailed, "IngesterUnavailable",
 			"configured knowledge backend requires an ingester", IngestStats{}, log)
 	}
-	if mayReachProvider(kbc) {
-		if err := recordProviderWorkStarted(ctx, r.store, kb); err != nil {
-			return Result{}, err
-		}
+	if err := r.recordProviderWork(ctx, kb, kbc, run); err != nil {
+		return Result{}, err
 	}
 
 	state, stats, jobName, err := r.launcher.LaunchRun(ctx, kb, kbc, run)
@@ -269,6 +265,16 @@ func (r *KnowledgeBaseIndexRunReconciler) pollRun(ctx context.Context, run *v1al
 		log.Warn("launcher returned unexpected ingest state; requeueing", zap.Int("state", int(state)))
 		return Result{RequeueAfter: 15 * time.Second}, nil
 	}
+}
+
+// recordProviderWork makes the ProviderWorkStarted marker durable before LaunchRun, unless the launcher
+// says the launch cannot reach a provider.
+func (r *KnowledgeBaseIndexRunReconciler) recordProviderWork(ctx context.Context, kb *v1alpha1.KnowledgeBase, kbc *v1alpha1.KnowledgeBaseClass, run *v1alpha1.KnowledgeBaseIndexRun) error {
+	var mayReach func(context.Context) (bool, error)
+	if checker, ok := r.launcher.(IndexRunProviderReachChecker); ok {
+		mayReach = func(ctx context.Context) (bool, error) { return checker.IndexRunMayReachProvider(ctx, kb, kbc, run) }
+	}
+	return recordProviderWorkIfReachable(ctx, r.store, kb, kbc, mayReach)
 }
 
 // markTerminal writes the terminal phase, stats, and conditions.

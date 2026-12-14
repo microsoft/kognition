@@ -1654,6 +1654,17 @@ type markerCheckingLauncher struct {
 	startedAtCall []bool
 }
 
+// reachAnsweringLauncher adds the launcher's own answer to whether a launch could reach a provider.
+type reachAnsweringLauncher struct {
+	*markerCheckingLauncher
+	reachable bool
+	err       error
+}
+
+func (l *reachAnsweringLauncher) IngestMayReachProvider(context.Context, *v1alpha1.KnowledgeBase, *v1alpha1.KnowledgeBaseClass) (bool, error) {
+	return l.reachable, l.err
+}
+
 func (l *markerCheckingLauncher) Ensure(ctx context.Context, kb *v1alpha1.KnowledgeBase, _ *v1alpha1.KnowledgeBaseClass) (IngestState, IngestStats, error) {
 	raw, err := l.store.Get(ctx, knowledgeBaseKind, kb.ObjectMeta.Namespace, kb.ObjectMeta.Name)
 	if err != nil {
@@ -1898,6 +1909,70 @@ func TestKnowledgeBaseReconciler_ProviderWorkMarkerSurvivesAFailedIngest(t *test
 	requestDeletion(t, storage, "default", "provider-kb")
 	reconcileKB(t, reconciler, "default", "provider-kb")
 	assertHeldForProviderCleanup(t, storage, "default", "provider-kb")
+}
+
+// #97 with the ingester enabled and the provider not: the launcher exists but cannot create a provider
+// Job, so recording the marker would hold the KnowledgeBase on delete for work that never started.
+func TestKnowledgeBaseReconciler_DoesNotRecordProviderWorkWhenTheLauncherCannotReachTheProvider(t *testing.T) {
+	storage := newMemStore()
+	storeKBClass(t, storage, providerBackedClass(v1alpha1.ReclaimDelete))
+	storeKB(t, storage, makeKB("default", "provider-kb", "provider-class", inlineSource("data")))
+	launcher := &reachAnsweringLauncher{
+		markerCheckingLauncher: &markerCheckingLauncher{store: storage, state: IngestFailed, stats: IngestStats{Error: "knowledge provider ingestion is not configured"}},
+	}
+	reconciler := NewKnowledgeBaseReconciler(storage, zaptest.NewLogger(t)).WithIngesterLauncher(launcher)
+	for i := 0; i < 5; i++ {
+		reconcileKB(t, reconciler, "default", "provider-kb")
+	}
+	failed := getKB(t, storage, "default", "provider-kb")
+	if len(launcher.startedAtCall) == 0 || failed.Status.Phase != v1alpha1.PhaseFailed || providerWorkStarted(&failed) {
+		t.Fatalf("launcher calls %d, phase %s, marker %t; want the launcher asked, Failed, and no marker", len(launcher.startedAtCall), failed.Status.Phase, providerWorkStarted(&failed))
+	}
+
+	requestDeletion(t, storage, "default", "provider-kb")
+	reconcileKB(t, reconciler, "default", "provider-kb")
+	if contains(getKB(t, storage, "default", "provider-kb").ObjectMeta.Finalizers, KnowledgeBaseFinalizer) {
+		t.Fatal("deleting a KnowledgeBase whose launcher never could reach a provider is still blocked")
+	}
+}
+
+func TestKnowledgeBaseReconciler_LauncherReachAnswerDecidesWhetherProviderWorkIsRecorded(t *testing.T) {
+	tests := []struct {
+		name         string
+		reachable    bool
+		err          error
+		wantMarker   bool
+		wantLaunches bool
+	}{
+		{name: "can reach the provider", reachable: true, wantMarker: true, wantLaunches: true},
+		{name: "answer unavailable", err: errors.New("jobs unreadable"), wantMarker: false, wantLaunches: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			storage := newMemStore()
+			storeKBClass(t, storage, providerBackedClass(v1alpha1.ReclaimDelete))
+			storeKB(t, storage, makeKB("default", "provider-kb", "provider-class", inlineSource("data")))
+			launcher := &reachAnsweringLauncher{
+				markerCheckingLauncher: &markerCheckingLauncher{store: storage, state: IngestRunning},
+				reachable:              tt.reachable, err: tt.err,
+			}
+			reconciler := NewKnowledgeBaseReconciler(storage, zaptest.NewLogger(t)).WithIngesterLauncher(launcher)
+			for i := 0; i < 4; i++ {
+				_, _ = reconciler.Reconcile(context.Background(), Request{Namespace: "default", Name: "provider-kb"})
+			}
+			if got := len(launcher.startedAtCall) > 0; got != tt.wantLaunches {
+				t.Fatalf("launched = %t, want %t", got, tt.wantLaunches)
+			}
+			for i, started := range launcher.startedAtCall {
+				if !started {
+					t.Fatalf("launch %d reached the provider before the marker was durable", i+1)
+				}
+			}
+			if kb := getKB(t, storage, "default", "provider-kb"); providerWorkStarted(&kb) != tt.wantMarker {
+				t.Fatalf("marker = %t, want %t", providerWorkStarted(&kb), tt.wantMarker)
+			}
+		})
+	}
 }
 
 // contains is a helper checking if a string is in a slice.
