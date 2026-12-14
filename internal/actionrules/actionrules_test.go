@@ -379,11 +379,16 @@ func TestDecideApprovalDoesNotReportSomeoneElsesDecisionAsTheCallers(t *testing.
 		request  func(*ApprovalRequest)
 		wantKind Kind // empty means success
 	}{
-		"applied by this call":                                       {&recordingStore{result: decided(api.RuntimeApprovalDecisionApproved, TokenReviewIssuer, "carol")}, nil, ""},
-		"applied, found already expired":                             {&recordingStore{result: decided(api.RuntimeApprovalDecisionExpired, TokenReviewIssuer, "carol")}, nil, ""},
-		"decided by another person, same outcome":                    {&recordingStore{notApplied: true, result: decided(api.RuntimeApprovalDecisionApproved, TokenReviewIssuer, "dave")}, nil, KindConflict},
-		"decided by another person, other outcome":                   {&recordingStore{notApplied: true, result: decided(api.RuntimeApprovalDecisionRejected, TokenReviewIssuer, "dave")}, nil, KindConflict},
-		"a stale version after someone decided":                      {&recordingStore{notApplied: true, result: decided(api.RuntimeApprovalDecisionApproved, TokenReviewIssuer, "dave")}, func(r *ApprovalRequest) { r.ExpectedResourceVersion = 1 }, KindConflict},
+		"applied by this call":                     {&recordingStore{result: decided(api.RuntimeApprovalDecisionApproved, TokenReviewIssuer, "carol")}, nil, ""},
+		"applied, found already expired":           {&recordingStore{result: decided(api.RuntimeApprovalDecisionExpired, TokenReviewIssuer, "carol")}, nil, ""},
+		"decided by another person, same outcome":  {&recordingStore{notApplied: true, result: decided(api.RuntimeApprovalDecisionApproved, TokenReviewIssuer, "dave")}, nil, KindConflict},
+		"decided by another person, other outcome": {&recordingStore{notApplied: true, result: decided(api.RuntimeApprovalDecisionRejected, TokenReviewIssuer, "dave")}, nil, KindConflict},
+		"a stale version after someone decided":    {&recordingStore{notApplied: true, result: decided(api.RuntimeApprovalDecisionApproved, TokenReviewIssuer, "dave")}, func(r *ApprovalRequest) { r.ExpectedResourceVersion = 1 }, KindConflict},
+		"another person's decision, at the version the approval is at": {&recordingStore{notApplied: true, result: func() api.RuntimeApproval {
+			approval := decided(api.RuntimeApprovalDecisionApproved, TokenReviewIssuer, "dave")
+			approval.ResourceVersion = validRequest().ExpectedResourceVersion
+			return approval
+		}()}, nil, KindConflict},
 		"the same person repeating the outcome":                      {&recordingStore{notApplied: true, result: decided(api.RuntimeApprovalDecisionApproved, TokenReviewIssuer, "carol")}, nil, ""},
 		"the same person changing their mind":                        {&recordingStore{notApplied: true, result: decided(api.RuntimeApprovalDecisionRejected, TokenReviewIssuer, "carol")}, nil, KindConflict},
 		"the same name from another issuer":                          {&recordingStore{notApplied: true, result: decided(api.RuntimeApprovalDecisionApproved, "https://other.example", "carol")}, nil, KindConflict},
