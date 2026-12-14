@@ -108,7 +108,7 @@ spec:
 
 ```sh
 kubectl create -n team-a -f invocation.yaml   # prints agentinvocation.actions.kognition.dev/inv-...
-kubectl get --raw /apis/actions.kognition.dev/v1alpha1/namespaces/team-a/agentinvocations/<name>
+kubectl get --raw "/apis/actions.kognition.dev/v1alpha1/namespaces/team-a/agentinvocations/$INVOCATION"
 ```
 
 Only `create` and `get` exist on invocations, so `kubectl get agentinvocations` (a list) is refused
