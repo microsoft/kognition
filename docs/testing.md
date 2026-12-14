@@ -187,6 +187,21 @@ go test .\internal\traceability -run HostedStudio
 # admission code, the webhook, the chart and the suite.
 .\make.ps1 e2e-kubernetes-access-chart
 
+# The aggregated action API (ADR-0035) on a disposable kind cluster with the full
+# chart and actionAPI.enabled, without cert-manager (the script makes the serving CA
+# and the webhook certificate). It builds the controller and action-server images
+# from the checkout, then runs three phases with a certificate and a token principal:
+# the authorization matrix against the catalog, isolation, ownership and idempotency,
+# admission on the server's account, direct calls, log hygiene, a serving certificate
+# renewal, and an outage of the server with both recoveries. It refuses any cluster
+# whose context does not start with kind-kog-access-, deletes its own cluster, and
+# takes about fifteen minutes. -KeepCluster keeps it, -SkipImageBuild reuses images,
+# and -InstallOnly stops after the install. It does not cover EKS or GKE, an enforced
+# NetworkPolicy, or a decision recorded by a person. The evidence (one log per phase,
+# the measurements and summary.json) goes to -EvidenceDirectory, and
+# .github/workflows/action-api-e2e.yml runs it nightly and on changes to the action API.
+.\e2e\kubernetes-action-api-e2e.ps1
+
 # The standalone CLI's credential plugin (ADR-0034) with a real OpenID Connect
 # provider: a disposable Dex container, the real int128/kubelogin plugin (pinned) and
 # the OIDC verifier the standalone API server uses. It checks that a token from the

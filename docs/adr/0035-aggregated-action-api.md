@@ -1034,8 +1034,9 @@ for a server that stores nothing.
       that is a failure is logged with the resource, verb, namespace, kind and cause, and never
       the prompt, the result, the caller or the conversation id (a test asserts it).
     - **Not yet done:** OpenAPI
-      v3 and `kubectl create -f` against a real server. (The chart is decision 13; retention of
-      finished instances is implemented: decision 9.)
+      v3 (checked on kind in slice 12: `/openapi/v3/apis/actions.kognition.dev/v1alpha1` is `404` and the
+      group is absent from `/openapi/v3`; `kubectl create -f` works without it). (The chart is decision 13;
+      retention of finished instances is implemented: decision 9.)
 
 13. **Deployment.**
     - **Serving certificate and `caBundle` are automated, under a stable CA.** The chart
@@ -1167,8 +1168,27 @@ for a server that stores nothing.
     - **Tests.** 154 chart assertions (rendering, every refusal, every forbidden verb, the absence
       of the webhook's key, the CA chain, the priority and the policy), mutation-checked, and
       `internal/actionapi/webhook_tls_test.go` for the renewal.
-    - **Not yet done** (slice 12): the measured outage with this chart,
-      the CA key rotation procedure, EKS and GKE, and a decision recorded by a person.
+    - **Slice 12 (kind), delivered:** `e2e/kubernetes-action-api-e2e.ps1` and the
+      `Action API end-to-end (kind)` workflow install the full chart on kind v1.31.1 and run three
+      phases with a certificate and a token principal: the authorization matrix against the catalog
+      (8 allowed and 604 refused requests agreed), isolation, ownership and idempotency, the
+      server's account and the owner annotation in admission, what the account holds, direct calls
+      (`401`, with forged headers too), logs free of prompts and credentials, a certificate renewal
+      (every replica served the new certificate, the `APIService` `Available` throughout, the
+      `caBundle` unchanged), and the outage with both recoveries. The outage on kind matches AKS:
+      an action `503`, group discovery `503`, root discovery still listing the group, the CRD path
+      unaffected, and a deleted namespace left `Terminating` with `NamespaceDeletionDiscoveryFailure`.
+      The namespace must be deleted after aggregated discovery reports the failure, which follows the
+      `APIService` turning unavailable by a moment: before that it finishes. Two mutations of the
+      server were run against it: removing the ownership check failed the isolation test; making
+      the server's authorizer allow everything did **not** fail the matrix, because the
+      kube-apiserver authorizes before it proxies, so that check is held by the server's unit
+      tests and is not visible at this tier.
+    - **Not yet done** (open in the backlog): EKS and GKE (no cluster was available); the CA key
+      rotation procedure; a decision recorded by a person, and delegated-decision parity with the
+      wildcard access review; the `uidHeader` path (kind forwards no UID); the kube-apiserver
+      audit records for the group; the aggregator's reach through an enforced `NetworkPolicy`
+      (kindnet does not enforce one); retention of finished invocations on a cluster; and OpenAPI v3.
 
     **Verified on AKS 1.35.9 (2026-12-13), Azure CNI with Cilium, cert-manager 1.21.3.** The
     `APIService` reached `Available` with the chart's certificate chain, but **only after the
