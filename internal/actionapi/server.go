@@ -17,6 +17,7 @@ import (
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	genericrequest "k8s.io/apiserver/pkg/endpoints/request"
+	"k8s.io/kube-openapi/pkg/handler3"
 
 	"github.com/kognition-ai/kognition/internal/accesscatalog"
 )
@@ -60,6 +61,7 @@ type handler struct {
 	resources  http.Handler
 	actions    map[string]accesscatalog.Action
 	catalog    accesscatalog.Catalog
+	openAPI    *handler3.OpenAPIService
 }
 
 // NewHandler returns the handler for the main, TLS listener. It refuses a request while the
@@ -73,6 +75,7 @@ func NewHandler(options ServerOptions) http.Handler {
 	h := &handler{
 		guard: options.Guard, authorizer: options.Authorizer, logger: options.Logger, metrics: options.Metrics,
 		resources: options.Resources, catalog: accesscatalog.Default(), actions: map[string]accesscatalog.Action{},
+		openAPI: newOpenAPIService(),
 	}
 	if h.logger == nil {
 		h.logger = zap.NewNop()
@@ -106,6 +109,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(ctx)
 
 	var discovery any
+	var serveOpenAPI http.HandlerFunc
 	var action accesscatalog.Action
 	switch {
 	case !info.IsResourceRequest:
@@ -117,8 +121,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case groupVersionPath:
 			discovery = h.resourceList()
 		default:
-			writeStatus(w, http.StatusNotFound, metav1.StatusReasonNotFound, "the requested resource was not found")
-			return
+			if serveOpenAPI = h.openAPIHandler(info.Path); serveOpenAPI == nil {
+				writeStatus(w, http.StatusNotFound, metav1.StatusReasonNotFound, "the requested resource was not found")
+				return
+			}
 		}
 	default:
 		action, ok = h.actions[info.Resource]
@@ -140,6 +146,16 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if discovery != nil {
 		h.discoveryResponse(w, r, discovery)
+		return
+	}
+	if serveOpenAPI != nil {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			writeStatus(w, http.StatusMethodNotAllowed, metav1.StatusReasonMethodNotAllowed, "OpenAPI supports only GET")
+			return
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		serveOpenAPI(w, r)
 		return
 	}
 	if !serves(action, info, r.Method) {

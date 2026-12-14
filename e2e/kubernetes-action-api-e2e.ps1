@@ -284,7 +284,7 @@ try {
         return
     }
 
-    Invoke-Phase 'main' '^TestActionAPI(Available|Authorization|Isolation|Admission|Holds|Direct|Logs)'
+    Invoke-Phase 'main' '^TestActionAPI(Available|Authorization|Isolation|Admission|Holds|OpenAPI|Direct|Logs)'
     Invoke-Phase 'renewal' '^TestActionAPIRenewal' @('renewal')
     Invoke-Phase 'outage' '^TestActionAPIOutage' @('outage')
 }

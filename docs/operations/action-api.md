@@ -83,6 +83,52 @@ chat then fails with `Forbidden`.
 To check a person's right, run `kubectl auth can-i create agentinvocations.actions.kognition.dev -n <namespace>`;
 `kognitionctl auth can-i` covers the Kognition resources and not this group.
 
+### Exploring the API with kubectl
+
+The server publishes an OpenAPI v3 document for the group, which the cluster's aggregator serves
+under `/openapi/v3/apis/actions.kognition.dev/v1alpha1`. Any authenticated person can read it (the
+platform's `system:discovery` role covers `/openapi/*`), and `kubectl` uses it:
+
+```sh
+kubectl explain agentinvocations.spec --api-version=actions.kognition.dev/v1alpha1
+kubectl explain runtimeapprovaldecisions.spec.decision --api-version=actions.kognition.dev/v1alpha1
+```
+
+An `AgentInvocation` can also be created from a file, with `kubectl create`. The server names what it
+creates, so the file may not carry a `metadata.name`:
+
+```yaml
+apiVersion: actions.kognition.dev/v1alpha1
+kind: AgentInvocation
+spec:
+  agentRef: {name: support-bot}
+  message: Summarise yesterday's incidents.
+  clientToken: nightly-summary-2026-12-13
+```
+
+```sh
+kubectl create -n team-a -f invocation.yaml   # prints agentinvocation.actions.kognition.dev/inv-...
+kubectl get --raw "/apis/actions.kognition.dev/v1alpha1/namespaces/team-a/agentinvocations/$INVOCATION"
+```
+
+Only `create` and `get` exist on invocations, so `kubectl get agentinvocations` (a list) is refused
+with `MethodNotAllowed`: the server serves no list, and a person reads only their own. `kubectl apply`
+and `kubectl edit` do not work, because the API has no update. The server refuses
+`--dry-run=server` (`dryRun is not supported`) and any field it does not know. Repeating a create with
+the same `clientToken` prints `created` again and names the same invocation.
+
+**When a command fails with `500` or `503`, it may still have been carried out.** The server can fail
+after it wrote: it may be unable to read the webhook's answer to a decision that was recorded, or a
+create may time out after it persisted. Do not assume nothing happened, and retry as the command allows:
+
+| Command | Retrying safely |
+| --- | --- |
+| `AgentInvocation` | Repeat the same request with the same `clientToken`: it answers the invocation if it was made and starts it if not. Without a `clientToken` a repeat can start a second invocation, so send one. |
+| `RuntimeApprovalDecision` | Read the approval (`kubectl get runtimeapprovals`), or repeat the same decision as the same person, which answers what was recorded. If the approval changed meanwhile, the answer is `409`. |
+| `RuntimeApprovalReconciliation` | Read the approval first: once a reconciliation is recorded, a repeat is a `409`, because only an `Uncertain` execution can be reconciled. |
+
+A read (`GET` of an invocation) changes nothing and can always be repeated.
+
 ### The server and the resource webhook
 
 Approvals are recorded by the resource webhook, never by the server. The server calls the webhook's
@@ -139,7 +185,9 @@ Audit `actions.kognition.dev` at the `Metadata` level in the kube-apiserver's au
 `NamespaceDeletionDiscoveryFailure=True` and reason `DiscoveryFailed`. `kubectl get apiservice`
 shows `v1alpha1.actions.kognition.dev` with `Available` `False`. Requests to the group answer `503`.
 Everything outside the group, including `kubectl get pods` and the CRD path to Agents and
-AgentInstances, keeps working. Measured on kind: the `APIService` reports unavailable
+AgentInstances, keeps working. `kubectl explain` for the group's kinds fails too (kubectl reports that
+the server has no resource type `agentinvocations`), because it works from the group's discovery and
+its OpenAPI document. Measured on kind: the `APIService` reports unavailable
 within seconds of the last replica stopping, and a namespace deleted after that sticks within about
 six seconds; one deleted in the gap before aggregated discovery notices can still finish.
 
@@ -272,6 +320,14 @@ the isolation checks ran with a client-certificate and a ServiceAccount-token pr
 used one credential or the administrator's, as each item says:
 
 - The `APIService` reaches `Available`; discovery lists the three resources.
+- The OpenAPI v3 document (slice 13) is fetched by the aggregator from the server and published under
+  `/openapi/v3`; a person with only `kognition-viewer`, with either credential type, can read it
+  through the API server; it lists the three kinds with the group-version-kind extension. Real
+  `kubectl` (v1.37, against kind v1.31) explains `agentinvocations.spec`,
+  `agentinvocations.status`, `runtimeapprovaldecisions.spec` and the dispositions of a
+  reconciliation, creates an invocation with `kubectl create -f`, and a request with a field the API
+  does not have is refused. The document's properties, required fields, enums, lengths and patterns
+  are checked against the Go types and validators in the server's unit tests.
 - The authorization matrix agrees with the access catalog for every shipped role and both credential
   types (8 requests allowed and 604 refused, none disagreeing).
 - A person who holds `invoke` on one Agent can invoke that Agent and not another, and reads only their
@@ -310,11 +366,8 @@ Limits of the kind run, which the ADR's acceptance list repeats: the kube-apiser
 request before it proxies it, so a fault in the server's own authorization is not visible here (a test
 that made the server allow everything still passed the matrix) and is covered by the server's unit
 tests; kindnet does not enforce the NetworkPolicy; kind publishes no UID header, so ownership is by
-username; the server does not serve OpenAPI v3 (checked by hand, not by the suite: `/openapi/v3/apis/actions.kognition.dev/v1alpha1`
-is `404` and the group is absent from `/openapi/v3`, while `kubectl create -f` of an `AgentInvocation`
-works without it); and the
-delegated decision relay, a decision by a person, the CA key rotation and the kube-apiserver's audit
-entries for the group were not exercised.
+username; and the delegated decision relay, a decision by a person, the CA key rotation and the
+kube-apiserver's audit entries for the group were not exercised.
 
 Not verified, and tracked in the ADR's acceptance list: how EKS and GKE reach the server and
 answer the wildcard access review the approval relay makes (no such cluster was available; they stay open

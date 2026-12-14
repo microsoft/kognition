@@ -4,6 +4,7 @@
 package kindaccess
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -20,6 +21,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -650,6 +652,132 @@ func TestActionAPIDirectCallsAreRefused(t *testing.T) {
 		}
 		t.Logf("%s: %d", name, code)
 	}
+}
+
+// kubectl runs the cluster's own client against the test cluster with the administrator's kubeconfig.
+// A machine without kubectl skips the checks that need it: the script that runs the suite requires it.
+func kubectl(t *testing.T, stdin string, args ...string) string {
+	t.Helper()
+	path, err := exec.LookPath("kubectl")
+	if err != nil {
+		t.Skip("kubectl is not on PATH")
+	}
+	command := exec.CommandContext(testContext(t), path, append([]string{"--kubeconfig", os.Getenv(kubeconfigEnv)}, args...)...)
+	command.Stdin = strings.NewReader(stdin)
+	var out, errOut bytes.Buffer
+	command.Stdout, command.Stderr = &out, &errOut
+	if err := command.Run(); err != nil {
+		t.Fatalf("kubectl %s: %v\n%s%s", strings.Join(args, " "), err, out.String(), errOut.String())
+	}
+	return out.String()
+}
+
+// The server's OpenAPI v3 document reaches clients through the aggregator, which fetches it from the
+// server as its own user and then proxies each read with the reader's identity. So a person with no
+// role of ours must be able to read it with either credential type, and kubectl, which works from it,
+// must be able to explain the kinds and create an invocation from a file.
+func TestActionAPIOpenAPIIsPublishedAndKubectlUsesIt(t *testing.T) {
+	withActionAPI(t)
+	waitForAvailable(t, 3*time.Minute)
+	const key = "apis/" + accesscatalog.ActionAPIGroup + "/v1alpha1"
+	catalog := accesscatalog.Default()
+
+	for _, cred := range credentials {
+		// Any authenticated person, with a role that says nothing about this group.
+		reader := s.byRole["kognition-viewer"][cred]
+		var document []byte
+		published := waitUntil(t, 3*time.Minute, string(cred)+" to find the group in /openapi/v3", func() bool {
+			paths, err := reader.kube.Discovery().OpenAPIV3().Paths()
+			if err != nil {
+				return false
+			}
+			version, ok := paths[key]
+			if !ok {
+				return false
+			}
+			document, err = version.Schema("application/json")
+			return err == nil && len(document) > 0
+		})
+		t.Logf("%s: the group was in /openapi/v3 %s after the check began", cred, published)
+
+		var doc struct {
+			Paths      map[string]map[string]any `json:"paths"`
+			Components struct {
+				Schemas map[string]map[string]any `json:"schemas"`
+			} `json:"components"`
+		}
+		if err := json.Unmarshal(document, &doc); err != nil {
+			t.Fatalf("%s: the document is not JSON: %v", cred, err)
+		}
+		for _, action := range catalog.Actions {
+			schema, ok := doc.Components.Schemas["dev.kognition.actions.v1alpha1."+action.Name]
+			if !ok {
+				t.Errorf("%s: the document has no schema for %s", cred, action.Name)
+				continue
+			}
+			if _, ok := schema["x-kubernetes-group-version-kind"]; !ok {
+				t.Errorf("%s: %s's schema does not say which kind it is, so kubectl explain cannot find it", cred, action.Name)
+			}
+			if _, ok := doc.Paths[groupVersionPath+"/namespaces/{namespace}/"+action.Resource]; !ok && containsVerb(action.Verbs, "create") {
+				t.Errorf("%s: the document has no path to create %s", cred, action.Resource)
+			}
+		}
+	}
+
+	t.Run("kubectl explain", func(t *testing.T) {
+		for _, tc := range []struct {
+			target string
+			want   []string
+		}{
+			{"agentinvocations.spec", []string{"agentRef", "message", "clientToken", "conversationID"}},
+			{"agentinvocations.status", []string{"phase", "output", "tokenUsage"}},
+			{"runtimeapprovaldecisions.spec", []string{"approvalName", "decision", "expectedResourceVersion"}},
+			{"runtimeapprovalreconciliations.spec.disposition", []string{"ReconciledCompleted", "ReconciledNotExecuted"}},
+		} {
+			out := kubectl(t, "", "explain", tc.target, "--api-version="+accesscatalog.ActionAPIGroup+"/v1alpha1")
+			for _, want := range tc.want {
+				if !strings.Contains(out, want) {
+					t.Errorf("kubectl explain %s does not mention %s:\n%s", tc.target, want, out)
+				}
+			}
+		}
+	})
+
+	t.Run("kubectl create -f", func(t *testing.T) {
+		clearInvocations(t, nsA)
+		manifest, err := json.Marshal(invocationBody("approved", promptMarker+" from kubectl", "kubectl-0001"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := kubectl(t, string(manifest), "create", "-n", nsA, "-f", "-")
+		if !strings.Contains(out, "agentinvocation.actions.kognition.dev/inv-") || !strings.Contains(out, "created") {
+			t.Errorf("kubectl create answered %q", out)
+		}
+		// A field the API does not have is refused by the server, whatever kubectl validated.
+		var withTypo map[string]any
+		if err := json.Unmarshal(manifest, &withTypo); err != nil {
+			t.Fatal(err)
+		}
+		withTypo["spec"].(map[string]any)["mesage"] = "a misspelt field"
+		typo, err := json.Marshal(withTypo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		command := exec.CommandContext(testContext(t), "kubectl", "--kubeconfig", os.Getenv(kubeconfigEnv), "create", "-n", nsA, "-f", "-")
+		command.Stdin = bytes.NewReader(typo)
+		if output, err := command.CombinedOutput(); err == nil {
+			t.Errorf("a request with a misspelt field was accepted: %s", output)
+		}
+	})
+}
+
+func containsVerb(verbs []string, want string) bool {
+	for _, verb := range verbs {
+		if verb == want {
+			return true
+		}
+	}
+	return false
 }
 
 // Nothing a person sent reaches a log: not a prompt, not a credential, and (on the server) not who the
