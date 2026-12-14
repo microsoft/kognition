@@ -266,7 +266,7 @@ try {
         return
     }
 
-    Invoke-Phase 'main' '^TestActionAPI(Available|Authorization|Isolation|Admission|Holds|Direct|OpenAPI|Logs)'
+    Invoke-Phase 'main' '^TestActionAPI(Available|Authorization|Isolation|Admission|Holds|Direct|Logs)'
     Invoke-Phase 'renewal' '^TestActionAPIRenewal'
     Invoke-Phase 'outage' '^TestActionAPIOutage'
 }
@@ -292,7 +292,7 @@ finally {
         actionServerImage = "$ActionServerImage ($actionServerImageId)"
         nodeImage         = $NodeImage
         kubernetes        = $kubernetesVersion
-        credentialTypes   = @('client certificate (CSR API)', 'ServiceAccount token (TokenRequest)')
+        credentialTypesAvailable = @('client certificate (CSR API)', 'ServiceAccount token (TokenRequest)')
         phases            = $results
         succeeded         = ($null -eq $failure)
         error             = if ($failure) { $failure.ToString() } else { $null }

@@ -267,23 +267,25 @@ repository:
   endpoint. The `ServiceMonitor` path itself is covered by the chart's tests and not by a scrape.
 
 Verified on kind (v1.31.1, no cert-manager, kindnet), by `e2e/kubernetes-action-api-e2e.ps1` and the
-`Action API end-to-end (kind)` workflow, with the full chart and `actionAPI.enabled`. Every
-check ran with a client-certificate and a ServiceAccount-token principal:
+`Action API end-to-end (kind)` workflow, with the full chart and `actionAPI.enabled`. The matrix and
+the isolation checks ran with a client-certificate and a ServiceAccount-token principal; the others
+used one credential or the administrator's, as each item says:
 
-- The `APIService` reaches `Available`; discovery lists the three resources; `kubectl create -f` of an
-  `AgentInvocation` works without OpenAPI.
+- The `APIService` reaches `Available`; discovery lists the three resources.
 - The authorization matrix agrees with the access catalog for every shipped role and both credential
-  types (8 requests allowed and 604 refused, none disagreeing), including `resourceNames` scoping.
-- A person reads only their own invocation, and another holder of `kognition-chat` gets the same `404` as
-  for a name that does not exist; the same `clientToken` returns the same invocation, and a different spec
-  under it is `409`.
+  types (8 requests allowed and 604 refused, none disagreeing).
+- A person who holds `invoke` on one Agent can invoke that Agent and not another, and reads only their
+  own invocation; another holder of `kognition-chat` gets the same `404` as for a name that does not
+  exist; the same `clientToken` returns the same invocation, and a different spec under it is `409`.
 - Admission refuses everything but the server's own create (other session keys, a pinned revision, the
-  routing annotation, an anonymous owner), and refuses the owner annotation from every other account.
+  routing annotation, an anonymous owner), and refuses the owner annotation from the
+  `kognition-invoker` role.
 - The server's account holds only what the chart lists: no `impersonate`, `bind`, `escalate`, Secrets or
   `RuntimeApproval` write.
 - A call straight to the server, with an administrator's credential or with forged `X-Remote-*` headers,
   is `401`.
-- No prompt, result or credential appears in a server log, including on refusals.
+- No prompt or bearer token appears in the server's or the webhook's logs, and no username in the
+  server's, including after refusals. Results were not searched for.
 - Renewing the serving certificate under the same CA reached every replica in about 80 seconds, with
   the `APIService` `Available` at every check and the `caBundle` unchanged.
 - With the server stopped, the `APIService` reported `Available=False` within a second, aggregated
@@ -302,7 +304,9 @@ Limits of the kind run, which the ADR's acceptance list repeats: the kube-apiser
 request before it proxies it, so a fault in the server's own authorization is not visible here (a test
 that made the server allow everything still passed the matrix) and is covered by the server's unit
 tests; kindnet does not enforce the NetworkPolicy; kind publishes no UID header, so ownership is by
-username; the server does not serve OpenAPI v3 (the group is absent from `/openapi/v3`); and the
+username; the server does not serve OpenAPI v3 (checked by hand, not by the suite: `/openapi/v3/apis/actions.kognition.dev/v1alpha1`
+is `404` and the group is absent from `/openapi/v3`, while `kubectl create -f` of an `AgentInvocation`
+works without it); and the
 delegated decision relay, a decision by a person, the CA key rotation and the kube-apiserver's audit
 entries for the group were not exercised.
 

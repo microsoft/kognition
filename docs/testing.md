@@ -190,7 +190,8 @@ go test .\internal\traceability -run HostedStudio
 # The aggregated action API (ADR-0035) on a disposable kind cluster with the full
 # chart and actionAPI.enabled, without cert-manager (the script makes the serving CA
 # and the webhook certificate). It builds the controller and action-server images
-# from the checkout, then runs three phases with a certificate and a token principal:
+# from the checkout, then runs three phases (the matrix and the isolation checks use
+# a certificate and a token principal, the rest one credential):
 # the authorization matrix against the catalog, isolation, ownership and idempotency,
 # admission on the server's account, direct calls, log hygiene, a serving certificate
 # renewal, and an outage of the server with both recoveries. It refuses any cluster

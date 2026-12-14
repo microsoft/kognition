@@ -316,8 +316,9 @@ func TestActionAPIAuthorizationMatchesTheCatalogForBothCredentialTypes(t *testin
 							for {
 								got = p.call(t, a.method, a.path(action.Resource), a.body)
 								// RBAC reads bindings through an informer, so an allowed request may be refused
-								// for a moment after the binding is created; a refused one is never allowed early.
-								if want == (got.code != http.StatusForbidden) || time.Now().After(deadline) {
+								// for a moment after the binding is created. A request that should be refused is
+								// asked once: retrying it would hide a request that was let through early.
+								if !want || got.code != http.StatusForbidden || time.Now().After(deadline) {
 									break
 								}
 								time.Sleep(500 * time.Millisecond)
@@ -330,7 +331,7 @@ func TestActionAPIAuthorizationMatchesTheCatalogForBothCredentialTypes(t *testin
 							if refused := got.code == http.StatusForbidden; refused == want {
 								t.Errorf("%s %s %s: %s, the catalog says allowed=%v", role.Name, a.verb, action.Resource, got, want)
 							}
-							if got.code >= 500 {
+							if got.code == http.StatusUnauthorized || got.code >= 500 {
 								t.Errorf("%s %s %s: the server failed instead of answering: %s", role.Name, a.verb, action.Resource, got)
 							}
 						}
@@ -611,9 +612,12 @@ func TestActionAPIDirectCallsAreRefused(t *testing.T) {
 		result := request.Do(ctx)
 		var code int
 		result.StatusCode(&code)
-		raw, _ := result.Raw()
-		if code >= 200 && code < 300 {
-			t.Errorf("%s reached the server directly and was served: %d %s", name, code, raw)
+		raw, rawErr := result.Raw()
+		// 401 is the server's own authentication refusing a caller that is not the aggregation layer. Any
+		// other answer (a 404 from a wrong path, a 503 from a server that is down, no answer at all) would
+		// show a different reason for the refusal.
+		if code != http.StatusUnauthorized {
+			t.Errorf("%s: %d %s (%v), want 401 from the server", name, code, raw, rawErr)
 		}
 		t.Logf("%s: %d", name, code)
 	}
@@ -837,11 +841,12 @@ func TestActionAPIRenewalKeepsTheGroupAvailableAndTheCABundleUnchanged(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if now, _, _ := unstructured.NestedString(after.Object, "spec", "caBundle"); now != before {
+	now, _, _ := unstructured.NestedString(after.Object, "spec", "caBundle")
+	if now != before {
 		t.Error("the renewal changed the APIService's caBundle")
 	}
 	t.Logf("renewed under the same CA: every replica served the new certificate after %s, with %d checks and the APIService Available throughout", time.Since(renewedAt).Round(time.Second), checks)
-	record(t, "renewal", map[string]any{"secondsUntilEveryReplicaServedTheNewCertificate": int(time.Since(renewedAt).Seconds()), "availabilityChecks": checks, "caBundleChanged": false})
+	record(t, "renewal", map[string]any{"secondsUntilEveryReplicaServedTheNewCertificate": int(time.Since(renewedAt).Seconds()), "availabilityChecks": checks, "caBundleChanged": now != before})
 }
 
 // ---- outage ----------------------------------------------------------------------

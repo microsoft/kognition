@@ -1170,10 +1170,12 @@ for a server that stores nothing.
       `internal/actionapi/webhook_tls_test.go` for the renewal.
     - **Slice 12 (kind), delivered:** `e2e/kubernetes-action-api-e2e.ps1` and the
       `Action API end-to-end (kind)` workflow install the full chart on kind v1.31.1 and run three
-      phases with a certificate and a token principal: the authorization matrix against the catalog
+      phases. The matrix and the isolation checks use a certificate and a token principal and the
+      rest one credential. They check the authorization matrix against the catalog
       (8 allowed and 604 refused requests agreed), isolation, ownership and idempotency, the
       server's account and the owner annotation in admission, what the account holds, direct calls
-      (`401`, with forged headers too), logs free of prompts and credentials, a certificate renewal
+      (`401`, with forged headers too), logs free of prompts, bearer tokens and (on the server)
+      usernames, a certificate renewal
       (every replica served the new certificate, the `APIService` `Available` throughout, the
       `caBundle` unchanged), and the outage with both recoveries. The outage on kind matches AKS:
       an action `503`, group discovery `503`, root discovery still listing the group, the CRD path
