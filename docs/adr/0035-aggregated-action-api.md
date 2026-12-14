@@ -964,7 +964,24 @@ for a server that stores nothing.
       refused at the connection (decision 2).
     - **Discovery and OpenAPI.** The server serves discovery and OpenAPI v3 for the group,
       so `kubectl` can find, validate and explain the resources. T-0462 tests
-      `kubectl create -f` of an invocation.
+      `kubectl create -f` of an invocation. **Implemented (slice 13):** the server publishes one
+      OpenAPI v3 document through the library's OpenAPI service (`k8s.io/kube-openapi` `handler3`), so
+      the root, the hash and its redirect, the cache headers and the protobuf form are the ones every
+      API server has. The aggregator fetches `GET /openapi/v3` from an APIService as
+      `system:aggregator` and, when that is a `404`, falls back to the lossy v2 route, so the root
+      must exist. Only `/openapi/v3` and `/openapi/v3/apis/actions.kognition.dev/v1alpha1` are
+      served, behind the same authentication and the same `SubjectAccessReview` as discovery (a
+      non-resource `get`, which the platform's `system:discovery` role allows every authenticated
+      person); any other path under `/openapi` is a `404` that does not ask the cluster, because the
+      library answers an unknown document with an empty `200` and keeps every distinct review. The
+      document is a pure function of the catalog and constants, so every replica publishes the same
+      hash. Its schemas are written by hand and checked against the Go types the handlers decode and
+      answer with (properties, required fields) and against the validators (enums, lengths,
+      patterns, minimums); an action the catalog gains without a schema stops the server at start.
+      `kubectl explain` reads the kind from an operation as one object and finds the schema whose
+      list holds it, so the two `x-kubernetes-group-version-kind` extensions differ in shape; a
+      first version that emitted a list on both passed every unit test and failed `kubectl explain`
+      on kind, which is why the suite runs the real client.
 
     **Implemented (T-0462 slices 7 and 8): the three actions** (`internal/actionapi`,
     wired in `cmd/kognition-action-server`). They run after the request has been authenticated
@@ -1033,9 +1050,7 @@ for a server that stores nothing.
     - **Metrics and logs.** `kognition_action_api_actions_total{resource,verb,result}`. A refusal
       that is a failure is logged with the resource, verb, namespace, kind and cause, and never
       the prompt, the result, the caller or the conversation id (a test asserts it).
-    - **Not yet done:** OpenAPI
-      v3 (checked on kind in slice 12: `/openapi/v3/apis/actions.kognition.dev/v1alpha1` is `404` and the
-      group is absent from `/openapi/v3`; `kubectl create -f` works without it). (The chart is decision 13;
+    - **OpenAPI v3: done in slice 13** (decision 12). (The chart is decision 13;
       retention of finished instances is implemented: decision 9.)
 
 13. **Deployment.**
@@ -1194,7 +1209,11 @@ for a server that stores nothing.
       rotation procedure; a decision recorded by a person, and delegated-decision parity with the
       wildcard access review; the `uidHeader` path (kind forwards no UID); the kube-apiserver
       audit records for the group; the aggregator's reach through an enforced `NetworkPolicy`
-      (kindnet does not enforce one); retention of finished invocations on a cluster; and OpenAPI v3.
+      (kindnet does not enforce one); and retention of finished invocations on a cluster.
+      **Slice 13 closed the OpenAPI v3 gap:** the suite's `OpenAPI` test shows the aggregator
+      publishing the document, a person with only `kognition-viewer` reading it with either
+      credential type, and real `kubectl` explaining the kinds and creating an invocation from a
+      file.
 
     **Verified on AKS 1.35.9 (2026-12-13), Azure CNI with Cilium, cert-manager 1.21.3.** The
     `APIService` reached `Available` with the chart's certificate chain, but **only after the
@@ -1322,6 +1341,10 @@ principal and a ServiceAccount-token principal alike:
   restores both;
 - a certificate renewal leaves the `APIService` `Available` and does not change the
   `caBundle`; a CA rotation follows the documented overlap without an outage;
+- the group's OpenAPI v3 document is published by the aggregator and readable by any authenticated
+  person with either credential type; `kubectl explain` describes each kind and `kubectl create -f`
+  creates an invocation; and the document's fields, required lists, enums and limits agree with the
+  types and validators the handlers use;
 - a client with the `APIService` installed and unavailable fails and does not fall back to
   the CRD path, and a client with no `APIService` uses the CRD path;
 - with `networkPolicy.enabled`, the chart refuses to render the server's policy without a

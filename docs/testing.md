@@ -193,7 +193,9 @@ go test .\internal\traceability -run HostedStudio
 # from the checkout, then runs three phases (the matrix and the isolation checks use
 # a certificate and a token principal, the rest one credential):
 # the authorization matrix against the catalog, isolation, ownership and idempotency,
-# admission on the server's account, direct calls, log hygiene, a serving certificate
+# admission on the server's account, direct calls, the OpenAPI document (read through
+# the API server with both credential types, then used by kubectl explain and
+# kubectl create -f, so kubectl must be on PATH), log hygiene, a serving certificate
 # renewal, and an outage of the server with both recoveries. It refuses any cluster
 # whose context does not start with kind-kog-access-, deletes its own cluster, and
 # takes about fifteen minutes. -KeepCluster keeps it, -SkipImageBuild reuses images,

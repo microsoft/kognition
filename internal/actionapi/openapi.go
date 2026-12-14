@@ -57,6 +57,7 @@ func (h *handler) openAPIHandler(path string) http.HandlerFunc {
 // the catalog gains without an entry here stops the server at start, and the tests with it: a document
 // that left a resource out would hide it from kubectl explain.
 type kindSchemas struct {
+	description  string
 	spec, status *spec.Schema
 	// repeatIsOK is set where a repeated create answers 200 with the first result, as an invocation does.
 	repeatIsOK bool
@@ -66,12 +67,17 @@ type kindSchemas struct {
 
 func commandSchemas() map[string]kindSchemas {
 	return map[string]kindSchemas{
-		"AgentInvocation": {spec: invocationSpecSchema(), status: invocationStatusSchema(), repeatIsOK: true},
+		"AgentInvocation": {
+			description: "One turn with an Agent, made as the person who sends it. Create one to ask the Agent something, and read it to get the answer. Only its owner can read it.",
+			spec:        invocationSpecSchema(), status: invocationStatusSchema(), repeatIsOK: true,
+		},
 		"RuntimeApprovalDecision": {
-			spec: decisionSpecSchema(), status: commandStatusSchema(), notFound: true,
+			description: "A decision, made as the person who sends it, on a runtime approval an Agent is waiting for. It is a command: it is answered and not stored, and the approval is what is read back.",
+			spec:        decisionSpecSchema(), status: commandStatusSchema(), notFound: true,
 		},
 		"RuntimeApprovalReconciliation": {
-			spec: reconciliationSpecSchema(), status: commandStatusSchema(), notFound: true,
+			description: "An operator's conclusion about a runtime approval whose execution is Uncertain. It is a command: it is answered and not stored, and the approval is what is read back.",
+			spec:        reconciliationSpecSchema(), status: commandStatusSchema(), notFound: true,
 		},
 	}
 }
@@ -190,13 +196,16 @@ func statusSchema() *spec.Schema {
 	})
 }
 
+// withKind marks a schema with its kind the way the platform's API servers do: a list, because a
+// schema can serve several kinds. kubectl explain reads the kind from an operation, where it is one
+// object, and then looks for the schema whose list holds it.
 func withKind(schema *spec.Schema, kind string) *spec.Schema {
 	schema.AddExtension("x-kubernetes-group-version-kind", []any{map[string]any{"group": accesscatalog.ActionAPIGroup, "version": Version, "kind": kind}})
 	return schema
 }
 
-func kindSchema(action accesscatalog.Action) *spec.Schema {
-	schema := object("A "+action.Name+".", []string{"spec"}, map[string]*spec.Schema{
+func kindSchema(action accesscatalog.Action, description string) *spec.Schema {
+	schema := object(description, []string{"spec"}, map[string]*spec.Schema{
 		"apiVersion": text("actions.kognition.dev/v1alpha1."),
 		"kind":       text(action.Name + "."),
 		"metadata":   schemaRef("ObjectMeta"),
@@ -254,7 +263,7 @@ func buildOpenAPI(catalog accesscatalog.Catalog) *spec3.OpenAPI {
 		if !ok {
 			panic("the action API has no OpenAPI schema for " + action.Name + "; add it to commandSchemas")
 		}
-		schemas[schemaName(action.Name)] = kindSchema(action)
+		schemas[schemaName(action.Name)] = kindSchema(action, kinds.description)
 		schemas[schemaName(action.Name+"Spec")] = kinds.spec
 		schemas[schemaName(action.Name+"Status")] = kinds.status
 
@@ -277,7 +286,7 @@ func buildOpenAPI(catalog accesscatalog.Catalog) *spec3.OpenAPI {
 					Responses:   &spec3.Responses{ResponsesProps: spec3.ResponsesProps{StatusCodeResponses: responses}},
 				}}
 				operation.AddExtension("x-kubernetes-action", "post")
-				operation.AddExtension("x-kubernetes-group-version-kind", []any{map[string]any{"group": accesscatalog.ActionAPIGroup, "version": Version, "kind": action.Name}})
+				operation.AddExtension("x-kubernetes-group-version-kind", map[string]any{"group": accesscatalog.ActionAPIGroup, "version": Version, "kind": action.Name})
 				paths[collection] = &spec3.Path{PathProps: spec3.PathProps{Post: operation}}
 			case "get":
 				responses := refusals(401, 403, 404, 503)
@@ -288,7 +297,7 @@ func buildOpenAPI(catalog accesscatalog.Catalog) *spec3.OpenAPI {
 					Responses:  &spec3.Responses{ResponsesProps: spec3.ResponsesProps{StatusCodeResponses: responses}},
 				}}
 				operation.AddExtension("x-kubernetes-action", "get")
-				operation.AddExtension("x-kubernetes-group-version-kind", []any{map[string]any{"group": accesscatalog.ActionAPIGroup, "version": Version, "kind": action.Name}})
+				operation.AddExtension("x-kubernetes-group-version-kind", map[string]any{"group": accesscatalog.ActionAPIGroup, "version": Version, "kind": action.Name})
 				paths[collection+"/{name}"] = &spec3.Path{PathProps: spec3.PathProps{Get: operation}}
 			}
 		}
