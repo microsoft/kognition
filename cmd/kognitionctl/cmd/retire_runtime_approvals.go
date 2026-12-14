@@ -116,18 +116,22 @@ func runRetireRuntimeApprovals(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	retirer := &installretire.Retirer{Core: k8sCoreClient, Dynamic: k8sDynClient, Cluster: cluster}
+	auditPath := ""
 	if retireExecute {
-		path := retireAuditFile
-		if path == "" {
-			path = "kognition-runtime-approvals-retirement-" + time.Now().UTC().Format("20060102T150405Z") + ".json"
+		auditPath = retireAuditFile
+		if auditPath == "" {
+			auditPath = "kognition-runtime-approvals-retirement-" + time.Now().UTC().Format("20060102T150405Z") + ".json"
 		}
-		retirer.Audit = installretire.FileAudit{Path: path}
-		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Recording the retirement in %s\n", path)
+		retirer.Audit = installretire.FileAudit{Path: auditPath}
 	}
 	report, runErr := retirer.Run(ctx, installretire.Options{
 		ControlNamespace: retireControlNamespace, KeySecret: retireKeySecret,
 		Execute: retireExecute, Confirm: retireConfirm, Settle: retireSettle,
 	})
+	if errors.Is(runErr, installretire.ErrNotConfirmed) {
+		// Nothing was inspected, so there is no report to print.
+		return runErr
+	}
 	if report != nil {
 		if outputFormat == "json" {
 			encoded, err := json.MarshalIndent(report, "", "  ")
@@ -137,6 +141,9 @@ func runRetireRuntimeApprovals(cmd *cobra.Command, _ []string) error {
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), string(encoded))
 		} else {
 			printRetireReport(cmd.OutOrStdout(), report, runErr)
+		}
+		if (report.Phase == installretire.PhaseCompleted || report.Phase == installretire.PhaseFailed) && auditPath != "" {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Record of this retirement: %s\n", auditPath)
 		}
 	}
 	return runErr

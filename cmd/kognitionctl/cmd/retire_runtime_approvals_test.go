@@ -144,13 +144,19 @@ func TestRetireRuntimeApprovalsHintRepeatsNonDefaultFlags(t *testing.T) {
 }
 
 func TestRetireRuntimeApprovalsExecuteNeedsTheConfirmation(t *testing.T) {
-	core, _ := retireFixture(t)
+	core, output := retireFixture(t)
 	retireExecute, retireConfirm = true, "something-else"
 	retireAuditFile = filepath.Join(t.TempDir(), "audit.json")
 
 	err := runRetireRuntimeApprovals(retireRuntimeApprovalsCmd, nil)
 	if !errors.Is(err, installretire.ErrNotConfirmed) {
 		t.Fatalf("error = %v, want ErrNotConfirmed", err)
+	}
+	if strings.Contains(output.String(), "found") {
+		t.Fatalf("a refused confirmation printed a report of what was never inspected:\n%s", output)
+	}
+	if _, statErr := os.Stat(retireAuditFile); statErr == nil {
+		t.Fatal("a refused confirmation wrote an audit record")
 	}
 	if !secretStillThere(t, core) {
 		t.Fatal("the key Secret was deleted without the confirmation")
