@@ -324,14 +324,18 @@ patch their finalizers as part of a normal removal.
     fence to refuse a replayed invocation after the reinstall. Wait for the deadline, or
     leave the CRDs and the namespace in place.
   - **The keys must really be gone.** The command can vouch only for what it deleted. It
-    looks for workloads that read the keys in every namespace (by the key-ring environment
-    variable as well as by Secret name), refuses a key ring in a Secret other than the one
-    named, a key-state Lease in another namespace, and a Secret that Helm, an owner, Flux,
-    Argo CD, External Secrets or Sealed Secrets manages. It checks again after deleting
-    that no workload started using the keys and that the Secret did not come back within
-    `--settle` (default 5 seconds). It cannot see a source that carries no such marker, or
-    one that refreshes more slowly than `--settle`: remove those yourself first, and raise
-    `--settle` if you cannot.
+    looks, in every namespace, for Pods and for Deployments, StatefulSets, DaemonSets,
+    ReplicaSets, ReplicationControllers, CronJobs and unfinished Jobs that read the keys (by
+    the key-ring environment variable as well as by Secret name), and in the control
+    namespace it also resolves `envFrom` sources, ConfigMaps and Secrets with any name; a source it
+    cannot read is a refusal. It refuses a key ring in a Secret other than the one named, a
+    Secret with the chart's label or the name given in another namespace, a key-state Lease
+    in another namespace, and a Secret that Helm, an owner, Flux, Argo CD, External Secrets
+    or Sealed Secrets manages. It checks again after deleting that no workload started using
+    the keys and that the Secret did not come back within `--settle` (default 5 seconds). It
+    cannot see a source that carries no such marker, or one that refreshes more slowly than
+    `--settle`, or a key ring supplied to a workload in another namespace through `envFrom`:
+    remove those yourself first, and raise `--settle` if you cannot.
   - **Live `RuntimeApprovals` are left in place**, because their decision evidence may not
     be delivered yet. The controller that would compact them is gone, so each one keeps its
     namespace and the `runtimeapprovals` CRD in `Terminating`. The command reports how many
