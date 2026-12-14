@@ -978,6 +978,14 @@ for a server that stores nothing.
       hash. Its schemas are written by hand and checked against the Go types the handlers decode and
       answer with (properties, required fields) and against the validators (enums, lengths,
       patterns, minimums); an action the catalog gains without a schema stops the server at start.
+      One schema serves for a request and for the answer, as in the platform's own APIs, so what only
+      the answer has (`status`, `creationTimestamp`) is `readOnly`, and the prompt, which is never
+      answered back, is not marked required: the document has no way to say "required in a request
+      only" (OpenAPI 3.0's `writeOnly` is not in the library's schema type), so its description says
+      it is required on a create. A review found both gaps; the tests now check the schema against
+      the request types, against the answer the real projection produces, and against the status
+      codes the rules' error kinds map to (every create documents 404, which an invocation returns
+      for a namespace that does not exist).
       `kubectl explain` reads the kind from an operation as one object and finds the schema whose
       list holds it, so the two `x-kubernetes-group-version-kind` extensions differ in shape; a
       first version that emitted a list on both passed every unit test and failed `kubectl explain`

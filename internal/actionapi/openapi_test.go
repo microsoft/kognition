@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"k8s.io/apiserver/pkg/authorization/authorizer"
 	"k8s.io/kube-openapi/pkg/handler3"
 
+	k8s "github.com/kognition-ai/kognition/api/k8s/v1alpha1"
 	"github.com/kognition-ai/kognition/internal/accesscatalog"
 	"github.com/kognition-ai/kognition/internal/actionrules"
 	"github.com/kognition-ai/kognition/internal/runtimeapproval"
@@ -210,10 +212,19 @@ func TestOpenAPIDocumentDescribesExactlyTheCatalogsActions(t *testing.T) {
 				if operation["x-kubernetes-action"] != wantMethod {
 					t.Errorf("%s %s: x-kubernetes-action = %v", wantMethod, path, operation["x-kubernetes-action"])
 				}
+				// Every kind of refusal a handler can make is a status the operation documents. A create can
+				// meet all of them (a namespace that does not exist is a 404 even for an invocation); a read
+				// can be refused, not found, or fail, and has nothing to conflict with or limit.
+				kinds := []actionrules.Kind{actionrules.KindInvalid, actionrules.KindUnauthenticated, actionrules.KindForbidden,
+					actionrules.KindNotFound, actionrules.KindConflict, actionrules.KindRateLimited, actionrules.KindUnavailable}
+				if verb == "get" {
+					kinds = []actionrules.Kind{actionrules.KindUnauthenticated, actionrules.KindForbidden, actionrules.KindNotFound, actionrules.KindUnavailable}
+				}
 				responses := asMap(t, "responses", operation["responses"])
-				for _, code := range []string{"401", "403", "503"} {
+				for _, kind := range kinds {
+					code := strconv.Itoa((&actionrules.Error{Kind: kind}).HTTPStatus())
 					if _, ok := responses[code]; !ok {
-						t.Errorf("%s %s does not describe a %s", wantMethod, path, code)
+						t.Errorf("%s %s does not document %s, which a %s refusal answers with", wantMethod, path, code, kind)
 					}
 				}
 			} else if len(operations) != 0 {
@@ -424,14 +435,25 @@ func TestOpenAPISchemasMatchTheTypesTheServerUses(t *testing.T) {
 		metaFields[key] = true
 	}
 	for _, tc := range []struct {
-		kind   string
-		object reflect.Type
-		spec   reflect.Type
-		status reflect.Type
+		kind    string
+		object  reflect.Type
+		request reflect.Type
+		spec    reflect.Type
+		status  reflect.Type
+		// answer is the spec the server answers with, as it marshals it.
+		answer func() any
 	}{
-		{kindInvocation, reflect.TypeOf(invocation{}), reflect.TypeOf(invocationSpec{}), reflect.TypeOf(invocationStatus{})},
-		{kindDecision, reflect.TypeOf(commandResult{}), reflect.TypeOf(decisionSpec{}), reflect.TypeOf(commandStatus{})},
-		{kindReconciliation, reflect.TypeOf(commandResult{}), reflect.TypeOf(reconciliationSpec{}), reflect.TypeOf(commandStatus{})},
+		{kindInvocation, reflect.TypeOf(invocation{}), reflect.TypeOf(invocationRequest{}), reflect.TypeOf(invocationSpec{}), reflect.TypeOf(invocationStatus{}),
+			func() any {
+				instance := &k8s.AgentInstance{}
+				instance.Spec.AgentRef.Name = "approved"
+				instance.Spec.SessionContext = map[string]string{"input": "the prompt, which is never answered back"}
+				return project(instance)
+			}},
+		{kindDecision, reflect.TypeOf(commandResult{}), reflect.TypeOf(decisionRequest{}), reflect.TypeOf(decisionSpec{}), reflect.TypeOf(commandStatus{}),
+			func() any { return commandResult{Spec: decisionSpec{}} }},
+		{kindReconciliation, reflect.TypeOf(commandResult{}), reflect.TypeOf(reconciliationRequest{}), reflect.TypeOf(reconciliationSpec{}), reflect.TypeOf(commandStatus{}),
+			func() any { return commandResult{Spec: reconciliationSpec{}} }},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			object := asMap(t, tc.kind, known[schemaPrefix+tc.kind])
@@ -445,28 +467,60 @@ func TestOpenAPISchemasMatchTheTypesTheServerUses(t *testing.T) {
 				t.Errorf("properties = %v, the Go type has %v", keys(have), keys(wantTop))
 			}
 			meta := resolveSchema(t, known, asMap(t, "metadata", properties["metadata"]))
+			metaProperties := asMap(t, "metadata.properties", meta["properties"])
 			haveMeta := map[string]bool{}
-			for name := range asMap(t, "metadata.properties", meta["properties"]) {
+			for name := range metaProperties {
 				haveMeta[name] = true
 			}
 			if !reflect.DeepEqual(keys(haveMeta), keys(metaFields)) {
 				t.Errorf("metadata properties = %v, the Go types have %v", keys(haveMeta), keys(metaFields))
 			}
-			matchesType(t, known, tc.kind+".spec", asMap(t, "spec", properties["spec"]), tc.spec, specRequired(tc.kind)...)
+			matchesType(t, known, tc.kind+".spec", asMap(t, "spec", properties["spec"]), tc.spec)
 			matchesType(t, known, tc.kind+".status", asMap(t, "status", properties["status"]), tc.status)
 			if !reflect.DeepEqual(object["required"], []any{"spec"}) {
 				t.Errorf("required = %v, want [spec]: a request without a spec is refused", object["required"])
 			}
+
+			// One schema serves for the request and the answer, so what only the answer has is readOnly
+			// and a client does not send it: the strict decoder would refuse it.
+			requestTop, _ := jsonFieldNames(tc.request)
+			for name, property := range properties {
+				readOnly := resolveSchema(t, known, asMap(t, name, property))["readOnly"] == true
+				if inRequest := requestTop[name]; inRequest == readOnly {
+					t.Errorf("%s: the request type accepts it = %v, and the schema says readOnly = %v", name, inRequest, readOnly)
+				}
+			}
+			requestMeta, _ := jsonFieldNames(reflect.TypeOf(createMeta{}))
+			answerMeta, _ := jsonFieldNames(reflect.TypeOf(objectMeta{}))
+			for name, property := range metaProperties {
+				readOnly := asMap(t, name, property)["readOnly"] == true
+				if wantReadOnly := answerMeta[name] && !requestMeta[name]; readOnly != wantReadOnly {
+					t.Errorf("metadata.%s: readOnly = %v, but the request type accepts it = %v", name, readOnly, requestMeta[name])
+				}
+			}
+
+			// What the schema requires of the spec is what the server answers with. A field it never
+			// returns, such as the prompt, cannot be required of a response.
+			raw, err := json.Marshal(tc.answer())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var answered struct {
+				Spec map[string]any `json:"spec"`
+			}
+			if err := json.Unmarshal(raw, &answered); err != nil {
+				t.Fatal(err)
+			}
+			specSchema := resolveSchema(t, known, asMap(t, "spec", properties["spec"]))
+			if list, ok := specSchema["required"].([]any); ok {
+				for _, name := range list {
+					if _, ok := answered.Spec[name.(string)]; !ok {
+						t.Errorf("spec.%s is required by the schema and the server's answer has no such field: %s", name, raw)
+					}
+				}
+			}
 		})
 	}
-}
-
-// specRequired is what the handlers insist on although the Go field is tagged omitempty.
-func specRequired(kind string) []string {
-	if kind == kindInvocation {
-		return []string{"message"}
-	}
-	return nil
 }
 
 // ---- the limits the schemas state are the ones the validators enforce -----------------------------

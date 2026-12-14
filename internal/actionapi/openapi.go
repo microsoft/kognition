@@ -61,23 +61,21 @@ type kindSchemas struct {
 	spec, status *spec.Schema
 	// repeatIsOK is set where a repeated create answers 200 with the first result, as an invocation does.
 	repeatIsOK bool
-	// notFound is set where a create can answer 404 because the approval it names does not exist.
-	notFound bool
 }
 
 func commandSchemas() map[string]kindSchemas {
 	return map[string]kindSchemas{
 		"AgentInvocation": {
 			description: "One turn with an Agent, made as the person who sends it. Create one to ask the Agent something, and read it to get the answer. Only its owner can read it.",
-			spec:        invocationSpecSchema(), status: invocationStatusSchema(), repeatIsOK: true,
+			spec:        invocationSpecSchema(), status: invocationStatusSchema().AsReadOnly(), repeatIsOK: true,
 		},
 		"RuntimeApprovalDecision": {
 			description: "A decision, made as the person who sends it, on a runtime approval an Agent is waiting for. It is a command: it is answered and not stored, and the approval is what is read back.",
-			spec:        decisionSpecSchema(), status: commandStatusSchema(), notFound: true,
+			spec:        decisionSpecSchema(), status: commandStatusSchema().AsReadOnly(),
 		},
 		"RuntimeApprovalReconciliation": {
 			description: "An operator's conclusion about a runtime approval whose execution is Uncertain. It is a command: it is answered and not stored, and the approval is what is read back.",
-			spec:        reconciliationSpecSchema(), status: commandStatusSchema(), notFound: true,
+			spec:        reconciliationSpecSchema(), status: commandStatusSchema().AsReadOnly(),
 		},
 	}
 }
@@ -101,11 +99,13 @@ func object(description string, required []string, properties map[string]*spec.S
 }
 
 func invocationSpecSchema() *spec.Schema {
-	return object("What to ask the Agent.", []string{"agentRef", "message"}, map[string]*spec.Schema{
+	return object("What to ask the Agent.", []string{"agentRef"}, map[string]*spec.Schema{
 		"agentRef": object("The Agent to talk to, in the namespace of the request. The caller must hold `invoke` on it.", []string{"name"}, map[string]*spec.Schema{
 			"name": text("The Agent's name."),
 		}),
-		"message": text("The prompt. It is required and must be text. The server refuses one larger than its limit (128 KiB unless the operator changed it)."),
+		// Required on a create, and never answered back, so a schema that said required would be wrong
+		// for every response: the document has no way to say "required in a request only".
+		"message": text("The prompt. Required when you create an invocation, and never returned: only the Agent sees it. It must be text. The server refuses one larger than its limit (128 KiB unless the operator changed it)."),
 		"conversationID": clientText("Names a conversation of the caller's own, so a later request continues it. Another person who sends the same value gets a conversation of their own. Without it the Agent keeps no history.",
 			actionrules.MaxConversationID),
 		"clientToken": clientText("Makes the request repeatable: the same token with the same request answers the invocation made the first time, and with a different request answers 409. Two people with one token do not collide.",
@@ -114,7 +114,7 @@ func invocationSpecSchema() *spec.Schema {
 }
 
 func invocationStatusSchema() *spec.Schema {
-	return object("Where the invocation stands. Only the caller reads it.", nil, map[string]*spec.Schema{
+	return object("Where the invocation stands. Set by the server, and only its owner reads it.", nil, map[string]*spec.Schema{
 		"phase": text("The Agent instance's phase."),
 		"conditions": spec.ArrayProperty(object("One condition of the invocation.", []string{"type", "status"}, map[string]*spec.Schema{
 			"type":   text("The condition's type."),
@@ -174,10 +174,10 @@ func commandStatusSchema() *spec.Schema {
 
 func objectMetaSchema() *spec.Schema {
 	return object("The part of an object's metadata this API uses. On a create only namespace may be set, and it must match the URL: the server names what it creates, and labels, annotations and owners are the platform's.", nil, map[string]*spec.Schema{
-		"name":              text("Set by the server."),
+		"name":              text("Set by the server; must be empty on a create."),
 		"generateName":      text("Must be empty on a create."),
 		"namespace":         text("Must match the namespace in the URL when it is set."),
-		"creationTimestamp": spec.DateTimeProperty(),
+		"creationTimestamp": spec.DateTimeProperty().AsReadOnly(),
 	})
 }
 
@@ -237,7 +237,7 @@ func refusals(codes ...int) map[int]*spec3.Response {
 		400: "The request is not valid: a field is missing or out of bounds, the body names an object, or dryRun was sent.",
 		401: "The request did not come through the cluster's API server, or has no identity the platform could record.",
 		403: "The caller may not do this. The cluster's authorization, not the server, decided it.",
-		404: "There is no such object, or it is not the caller's.",
+		404: "There is no such object (the namespace, or the approval a command names), or it is not the caller's.",
 		409: "The request conflicts with what was recorded: the same clientToken with a different request, or a decision on an approval that has moved on or was decided.",
 		429: "Too many requests; Retry-After says when to come back.",
 		503: "The server, or something it depends on, cannot answer now. Nothing was done, and nothing falls back to another path.",
@@ -271,10 +271,7 @@ func buildOpenAPI(catalog accesscatalog.Catalog) *spec3.OpenAPI {
 		for _, verb := range action.Verbs {
 			switch verb {
 			case "create":
-				responses := refusals(400, 401, 403, 409, 429, 503)
-				if kinds.notFound {
-					responses[404] = refusals(404)[404]
-				}
+				responses := refusals(400, 401, 403, 404, 409, 429, 503)
 				responses[201] = response("Created: "+action.Name+" was accepted.", schemaRef(action.Name))
 				if kinds.repeatIsOK {
 					responses[200] = response("The same request was made before with this clientToken: the invocation made then.", schemaRef(action.Name))
