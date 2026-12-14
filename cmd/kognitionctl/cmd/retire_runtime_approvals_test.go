@@ -132,14 +132,15 @@ func TestRetireRuntimeApprovalsPrintsThePlanAndChangesNothing(t *testing.T) {
 }
 
 func TestRetireRuntimeApprovalsHintRepeatsNonDefaultFlags(t *testing.T) {
-	_, output := retireFixture(t)
+	retireFixture(t)
 	retireControlNamespace, retireKeySecret = "elsewhere", "my-keys"
 
-	if err := runRetireRuntimeApprovals(retireRuntimeApprovalsCmd, nil); err != nil {
-		t.Fatal(err)
+	if got := retireFlagsHint(); got != " --control-namespace elsewhere --key-secret my-keys" {
+		t.Fatalf("the printed command would not run the same plan: %q", got)
 	}
-	if !strings.Contains(output.String(), "--confirm kind-test --control-namespace elsewhere --key-secret my-keys") {
-		t.Fatalf("the printed command would not run the same plan:\n%s", output)
+	retireControlNamespace, retireKeySecret = "kognition-system", "kognition-runtime-auth"
+	if got := retireFlagsHint(); got != "" {
+		t.Fatalf("defaults are repeated in the hint: %q", got)
 	}
 }
 
@@ -210,6 +211,19 @@ func TestRetireRuntimeApprovalsPrintsWhatBlocksItAndFails(t *testing.T) {
 	}
 	if !secretStillThere(t, core) {
 		t.Fatal("the key Secret was deleted although a pod still uses it")
+	}
+}
+
+func TestRetireReportSaysWhatLiveApprovalsWillBlock(t *testing.T) {
+	var out bytes.Buffer
+	printRetireReport(&out, &installretire.Report{ApprovalsHeld: 2, Executed: true, Phase: installretire.PhaseCompleted}, nil)
+	if !strings.Contains(out.String(), "keep their namespace") || !strings.Contains(out.String(), "owner decision") {
+		t.Fatalf("the report does not say that live approvals still block the removal:\n%s", out.String())
+	}
+	out.Reset()
+	printRetireReport(&out, &installretire.Report{Executed: true, Phase: installretire.PhaseCompleted}, nil)
+	if strings.Contains(out.String(), "keep their namespace") {
+		t.Fatalf("the warning was printed with no live approvals:\n%s", out.String())
 	}
 }
 

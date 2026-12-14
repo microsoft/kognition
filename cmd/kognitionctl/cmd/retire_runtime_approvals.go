@@ -40,12 +40,14 @@ the CRDs stay Terminating until the deadline.
 This command is for an installation whose keys are being destroyed. It never releases a record while the
 keys exist. In order, it:
 
-  1. refuses while any workload in the control namespace still uses the key Secret (the keys are read at
-     start, so a running workload keeps them in memory), or while the Secret is owned by Helm or another
-     object that would recreate it, or when you lack a permission it needs;
+  1. refuses while any workload, in any namespace, still reads the keys (the keys are read at start,
+     so a running workload keeps them in memory), while a key ring sits in a Secret other than the one
+     named or the key-state Lease in another namespace (a wrong --key-secret or --control-namespace),
+     while the Secret is owned by Helm, another object, or a GitOps or secret-operator source that
+     would recreate it, or when you lack a permission it needs;
   2. writes a record of its intent, and stops if it cannot (see --audit-file);
   3. deletes the key Secret and the key-state Lease, each only if it is still the object it inspected;
-  4. checks that neither comes back, and stops if one does;
+  4. checks that neither comes back and that no workload started using the keys, and stops if so;
   5. releases only the retention finalizers of tombstones and quota tickets.
 
 It leaves live RuntimeApprovals alone: their decision evidence may not be delivered yet. It does not
@@ -176,6 +178,9 @@ func printRetireReport(w io.Writer, report *installretire.Report, runErr error) 
 	p("  RuntimeApprovalTombstones:   %d found, %d released, %d already released", report.Tombstones.Found, len(report.Tombstones.Released), report.Tombstones.AlreadyReleased)
 	p("  RuntimeApprovalQuotaTickets: %d found, %d released, %d already released", report.QuotaTickets.Found, len(report.QuotaTickets.Released), report.QuotaTickets.AlreadyReleased)
 	p("  Live RuntimeApprovals left in place: %d (their decision evidence may not be delivered)", report.ApprovalsHeld)
+	if report.ApprovalsHeld > 0 {
+		p("  They keep their namespace and the runtimeapprovals CRD Terminating: releasing them is an owner decision.")
+	}
 	for _, failure := range append(append([]string{}, report.Tombstones.Failed...), report.QuotaTickets.Failed...) {
 		p("  FAILED: %s", failure)
 	}

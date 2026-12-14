@@ -236,9 +236,11 @@ finalizer, and a CRD cannot be removed while such an object remains.
    `AgentIdentity` deletes are refused ("automatic AgentIdentity deletion is reserved
    for the controller"). That is expected: the controller removes them with their
    Agents, so ignore those errors and check that none remain afterwards. The
-   runtime-approval records (`runtimeapprovals`, `runtimeapprovaltombstones`,
-   `runtimeapprovalquotatickets`) are deleted without waiting, because the controller
-   keeps them for up to 90 days; step 3 releases them.
+   runtime-approval kinds are deleted without waiting. The controller keeps
+   `runtimeapprovaltombstones` and `runtimeapprovalquotatickets` for up to 90 days, and
+   step 3 releases them. Step 3 does **not** release a live `runtimeapprovals` object (one
+   still waiting for its decision or its evidence); see
+   ["What can block the removal"](#what-can-block-the-removal).
 
 2. Uninstall the Helm releases, sample and provider releases before the platform
    (list them with `helm list -A`):
@@ -321,11 +323,20 @@ patch their finalizers as part of a normal removal.
     installation that preprovisions its keys (for example through GitOps) relies on this
     fence to refuse a replayed invocation after the reinstall. Wait for the deadline, or
     leave the CRDs and the namespace in place.
-  - **The keys must really be gone.** The command can vouch only for what it deleted. A
-    Secret that a backup, an external secret source or another controller restores
-    brings the keys back: it stops if the Secret reappears, but it cannot know about a
-    copy elsewhere. Remove such a source first (it refuses a Secret that Helm or another
-    object owns).
+  - **The keys must really be gone.** The command can vouch only for what it deleted. It
+    looks for workloads that read the keys in every namespace (by the key-ring environment
+    variable as well as by Secret name), refuses a key ring in a Secret other than the one
+    named, a key-state Lease in another namespace, and a Secret that Helm, an owner, Flux,
+    Argo CD, External Secrets or Sealed Secrets manages. It checks again after deleting
+    that no workload started using the keys and that the Secret did not come back within
+    `--settle` (default 5 seconds). It cannot see a source that carries no such marker, or
+    one that refreshes more slowly than `--settle`: remove those yourself first, and raise
+    `--settle` if you cannot.
+  - **Live `RuntimeApprovals` are left in place**, because their decision evidence may not
+    be delivered yet. The controller that would compact them is gone, so each one keeps its
+    namespace and the `runtimeapprovals` CRD in `Terminating`. The command reports how many
+    there are. Releasing their finalizers is an owner decision to make after confirming
+    that their decisions and evidence are delivered or no longer needed.
   - **Releasing the finalizers by hand** discards the replay fence without any of these
     checks and is an owner decision.
 - **Provider-backed KnowledgeBases that never bound a backend.** The controller releases
