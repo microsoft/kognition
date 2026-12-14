@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	runtimeApprovalBindingLeaseName       = "kognition-runtime-approval-binding-keys"
+	runtimeApprovalBindingLeaseName       = runtimeapproval.BindingKeysLeaseName
 	runtimeApprovalBindingStateAnnotation = "kognition.dev/runtime-approval-binding-key-state"
 	runtimeApprovalBindingLockSeconds     = int32(30)
 	runtimeApprovalBindingReleaseTimeout  = 5 * time.Second
