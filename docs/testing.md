@@ -193,14 +193,16 @@ go test .\internal\traceability -run HostedStudio
 # from the checkout, then runs three phases (the matrix and the isolation checks use
 # a certificate and a token principal, the rest one credential):
 # the authorization matrix against the catalog, isolation, ownership and idempotency,
-# admission on the server's account, direct calls, the OpenAPI document (read through
+# admission on the server's account, direct calls, decisions by a person (recorded as
+# that person, the owner rule, conflicts, a race and parity with the bearer-token endpoint,
+# on approvals the script makes as the controller's identity), the OpenAPI document (read through
 # the API server with both credential types, then used by kubectl explain and
 # kubectl create -f, so kubectl must be on PATH), log hygiene, a serving certificate
 # renewal, and an outage of the server with both recoveries. It refuses any cluster
 # whose context does not start with kind-kog-access-, deletes its own cluster, and
 # takes about fifteen minutes. -KeepCluster keeps it, -SkipImageBuild reuses images,
 # and -InstallOnly stops after the install. It does not cover EKS or GKE, an enforced
-# NetworkPolicy, or a decision recorded by a person. The evidence (one log per phase,
+# NetworkPolicy, or a reconciliation by a person. The evidence (one log per phase,
 # the measurements and summary.json) goes to -EvidenceDirectory, and
 # .github/workflows/action-api-e2e.yml runs it nightly and on changes to the action API.
 .\e2e\kubernetes-action-api-e2e.ps1

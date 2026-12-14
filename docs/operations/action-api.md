@@ -346,6 +346,20 @@ used one credential or the administrator's, as each item says:
 - No prompt or bearer token appears in the server's or the webhook's logs, and no username in the
   server's, including after refusals; the scan covers every principal the run issued, those the tests
   made for themselves included. Results were not searched for.
+- A decision by a person (slice 14, certificate principals; the approvals were created as the
+  controller's identity, because nothing on kind raises one): the cluster records the person's own name
+  under `kubernetes.io/tokenreview`, never the server's account, with the `action-api` channel in its
+  evidence, and the platform's audit ledger holds an `attempt_approve` entry naming the person with
+  the server's account as the actor that relayed it. Where the autonomy class requires an independent
+  approver, the invocation's owner cannot approve (`403`, with a `refuse_approve` ledger entry) and
+  can reject; where it does not, the owner can approve and the decision is marked `selfApproved`. A
+  stale version is `409`; repeating your own decision answers the recorded result and changes
+  nothing; another person's decision of a decided approval is `409`; two people deciding at once
+  apply exactly one. A person without the right to decide, and a cluster administrator, are `403`.
+  The same decision through the bearer-token endpoint and through the action API is recorded
+  identically except for the channel and the decider's name. **A ServiceAccount cannot decide through
+  the action API** (`400`, the webhook takes only a person's identity); it uses the bearer-token
+  endpoint, where the same owner rule applies.
 - Renewing the serving certificate under the same CA reached every replica in 60 to 80 seconds
   (two runs), with the `APIService` `Available` at every check and the `caBundle` unchanged.
 - With the server stopped, the `APIService` reported `Available=False` about a second after the stop,
@@ -366,12 +380,12 @@ Limits of the kind run, which the ADR's acceptance list repeats: the kube-apiser
 request before it proxies it, so a fault in the server's own authorization is not visible here (a test
 that made the server allow everything still passed the matrix) and is covered by the server's unit
 tests; kindnet does not enforce the NetworkPolicy; kind publishes no UID header, so ownership is by
-username; and the delegated decision relay, a decision by a person, the CA key rotation and the
-kube-apiserver's audit entries for the group were not exercised.
+username; and a reconciliation by a person, the CA key rotation and the kube-apiserver's audit entries
+for the group were not exercised.
 
 Not verified, and tracked in the ADR's acceptance list: how EKS and GKE reach the server and
 answer the wildcard access review the approval relay makes (no such cluster was available; they stay open
-in the backlog); a decision recorded by a person; the CA key rotation above; and the kube-apiserver's audit
+in the backlog); a reconciliation by a person; the CA key rotation above; and the kube-apiserver's audit
 entries for the group.
 
 An upgrade with `helm upgrade` leaves the controller at the chart's zero replicas, because the
