@@ -1409,6 +1409,43 @@ func TestKnowledgeBaseIndexRunReconciler_RecordsProviderWorkBeforeLaunching(t *t
 	}
 }
 
+// A run that is already in flight (for example after the controller restarted) is polled through the same
+// launcher call, which can start the Job again if it is gone, so the marker is recorded there too.
+func TestKnowledgeBaseIndexRunReconciler_RecordsProviderWorkBeforePollingARunInFlight(t *testing.T) {
+	for name, markerFails := range map[string]bool{"recorded": false, "cannot be recorded": true} {
+		t.Run(name, func(t *testing.T) {
+			base := newMemStore()
+			class := makeKBClass("class", "pgvector", "dense", v1alpha1.ReclaimDelete)
+			class.Spec.BackendRef = &v1alpha1.KnowledgeBackendReference{APIGroup: "pgvector.knowledge.kognition.dev", Kind: "PgvectorBackend", Name: "shared"}
+			storeKBClass(t, base, class)
+			storeKB(t, base, makeKB("default", "docs", "class"))
+			run := makeIndexRun("default", "run", "docs")
+			run.Status.Phase = v1alpha1.PhaseRunning
+			run.Status.JobName = "ingest-run"
+			storeIndexRun(t, base, run)
+			launcher := &markerCheckingRunLauncher{store: base}
+			var s store.Store = base
+			if markerFails {
+				s = &providerWorkMarkerFaultStore{memStore: base, err: errors.New("status write refused")}
+			}
+			r := NewKnowledgeBaseIndexRunReconciler(s, zaptest.NewLogger(t)).WithIndexRunLauncher(launcher)
+
+			if _, err := r.Reconcile(context.Background(), Request{Namespace: "default", Name: "run"}); err != nil {
+				t.Fatalf("Reconcile() error = %v", err)
+			}
+			if markerFails {
+				if len(launcher.startedAtCall) != 0 {
+					t.Fatalf("the launcher was called %d times although the marker could not be recorded", len(launcher.startedAtCall))
+				}
+				return
+			}
+			if len(launcher.startedAtCall) != 1 || !launcher.startedAtCall[0] {
+				t.Fatalf("launcher calls with the marker durable = %v, want exactly one, with it", launcher.startedAtCall)
+			}
+		})
+	}
+}
+
 func TestKnowledgeBaseIndexRunReconciler_DoesNotLaunchWhenTheMarkerCannotBeRecorded(t *testing.T) {
 	base := newMemStore()
 	class := makeKBClass("class", "pgvector", "dense", v1alpha1.ReclaimDelete)
