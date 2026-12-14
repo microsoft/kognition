@@ -139,7 +139,9 @@ Audit `actions.kognition.dev` at the `Metadata` level in the kube-apiserver's au
 `NamespaceDeletionDiscoveryFailure=True` and reason `DiscoveryFailed`. `kubectl get apiservice`
 shows `v1alpha1.actions.kognition.dev` with `Available` `False`. Requests to the group answer `503`.
 Everything outside the group, including `kubectl get pods` and the CRD path to Agents and
-AgentInstances, keeps working.
+AgentInstances, keeps working. Measured on kind: the `APIService` reports unavailable
+within seconds of the last replica stopping, and a namespace deleted after that sticks within about
+six seconds; one deleted in the gap before aggregated discovery notices can still finish.
 
 **Diagnose.**
 
@@ -264,10 +266,60 @@ repository:
   counted as `none` (401), `rejected` (401) and `service-account` (403) on the bearer-token
   endpoint. The `ServiceMonitor` path itself is covered by the chart's tests and not by a scrape.
 
-Not verified, and tracked in the ADR's acceptance list (slice 12): how EKS and GKE reach the server and
-answer the wildcard access review the approval relay makes; a decision recorded by a person; the
-measured effect of stopping the server on discovery and namespace deletion with this chart; the CA
-key rotation above; and the kube-apiserver's audit entries for the group.
+Verified on kind (v1.31.1, no cert-manager, kindnet), by `e2e/kubernetes-action-api-e2e.ps1` and the
+`Action API end-to-end (kind)` workflow, with the full chart and `actionAPI.enabled`. The matrix and
+the isolation checks ran with a client-certificate and a ServiceAccount-token principal; the others
+used one credential or the administrator's, as each item says:
+
+- The `APIService` reaches `Available`; discovery lists the three resources.
+- The authorization matrix agrees with the access catalog for every shipped role and both credential
+  types (8 requests allowed and 604 refused, none disagreeing).
+- A person who holds `invoke` on one Agent can invoke that Agent and not another, and reads only their
+  own invocation; another holder of `kognition-chat` gets the same `404` as for a name that does not
+  exist; the same `clientToken` returns the same invocation, and a different spec under it is `409`.
+- Admission refuses everything but the server's own create (other session keys, a pinned revision, the
+  routing annotation, an anonymous owner), and refuses the owner annotation from the
+  `kognition-invoker` role.
+- The server's account holds only what the chart lists: no `impersonate`, `bind`, `escalate`, Secrets or
+  `RuntimeApproval` write.
+- A call straight to the server, with an administrator's credential or with forged `X-Remote-*` headers,
+  is `401`.
+- With the action API on, the shipped `kognition-chat` role holds no verb on `agentinstances` (checked
+  by access review for both credential types), so the direct path cannot go around ownership;
+  `kognition-invoker` still holds `create` and `get` there.
+- No prompt or bearer token appears in the server's or the webhook's logs, and no username in the
+  server's, including after refusals; the scan covers every principal the run issued, those the tests
+  made for themselves included. Results were not searched for.
+- Renewing the serving certificate under the same CA reached every replica in 60 to 80 seconds
+  (two runs), with the `APIService` `Available` at every check and the `caBundle` unchanged.
+- With the server stopped, the `APIService` reported `Available=False` about a second after the stop,
+  aggregated discovery reported the group failing at the same time, an action answered `503`, discovery
+  of the group answered `503`, root discovery still listed the group, and the CRD path kept working. A
+  namespace deleted then stayed `Terminating` with `NamespaceDeletionDiscoveryFailure=True` about six
+  seconds after the delete, as on AKS. Counted from starting the server again: aggregated discovery
+  worked after about 2 seconds, the namespace finished after about 3, and the `APIService` was
+  `Available` and an invocation succeeded after about 7 (one run; the figures are in the evidence
+  directory). Deleting the `APIService` finished a stuck namespace in about a second, and recreating it
+  from the saved object brought the group back.
+
+A namespace deleted in the gap between the `APIService` turning unavailable and aggregated discovery
+catching up is finished against the last good discovery document and does not stick. The suite waits
+for the discovery failure before it deletes the namespace for that reason.
+
+Limits of the kind run, which the ADR's acceptance list repeats: the kube-apiserver authorizes a
+request before it proxies it, so a fault in the server's own authorization is not visible here (a test
+that made the server allow everything still passed the matrix) and is covered by the server's unit
+tests; kindnet does not enforce the NetworkPolicy; kind publishes no UID header, so ownership is by
+username; the server does not serve OpenAPI v3 (checked by hand, not by the suite: `/openapi/v3/apis/actions.kognition.dev/v1alpha1`
+is `404` and the group is absent from `/openapi/v3`, while `kubectl create -f` of an `AgentInvocation`
+works without it); and the
+delegated decision relay, a decision by a person, the CA key rotation and the kube-apiserver's audit
+entries for the group were not exercised.
+
+Not verified, and tracked in the ADR's acceptance list: how EKS and GKE reach the server and
+answer the wildcard access review the approval relay makes (no such cluster was available; they stay open
+in the backlog); a decision recorded by a person; the CA key rotation above; and the kube-apiserver's audit
+entries for the group.
 
 An upgrade with `helm upgrade` leaves the controller at the chart's zero replicas, because the
 installer's activation scales it up afterwards. Pass `k8sController.replicas` (or run the activation)

@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -44,6 +45,9 @@ const (
 	kubeconfigEnv = "KOGNITION_ACCESS_KUBECONFIG"
 	phaseEnv      = "KOGNITION_ACCESS_PHASE"
 	crdDirEnv     = "KOGNITION_ACCESS_CRDS"
+	// actionAPIEnv is "1" when the chart installed the action API, which changes the roles the
+	// chart renders: kognition-chat holds no right on agentinstances then.
+	actionAPIEnv = "KOGNITION_ACCESS_ACTION_API"
 
 	// The harness creates principals and bindings, so it refuses any cluster that
 	// the script did not create for it.
@@ -81,11 +85,35 @@ type suite struct {
 	phase   string
 	byRole  map[string]map[credential]*principal
 	builtIn map[string]map[credential]*principal
+
+	// issued is every principal made in this run, so a check over all credentials cannot miss one that a
+	// test made for itself.
+	issuedMu sync.Mutex
+	issued   []*principal
+}
+
+// allPrincipals is a snapshot of every principal issued so far.
+func (st *suite) allPrincipals() []*principal {
+	st.issuedMu.Lock()
+	defer st.issuedMu.Unlock()
+	return append([]*principal(nil), st.issued...)
 }
 
 var builtInRoles = []string{"view", "edit", "admin"}
 
 var s *suite
+
+// actionAPIEnabled says whether the chart under test installed the action API.
+var actionAPIEnabled = os.Getenv(actionAPIEnv) == "1"
+
+// permits is the catalog's answer for the chart under test: the roles the chart renders depend on
+// whether it installed the action API.
+func (st *suite) permits(role, kind, subresource, verb string) bool {
+	if actionAPIEnabled {
+		return st.catalog.Permits(role, kind, subresource, verb)
+	}
+	return st.catalog.PermitsWithoutActionAPI(role, kind, subresource, verb)
+}
 
 func TestMain(m *testing.M) {
 	path := os.Getenv(kubeconfigEnv)
@@ -278,6 +306,9 @@ func (st *suite) newPrincipalAs(ctx context.Context, name string, cred credentia
 	if p.dyn, err = dynamic.NewForConfig(cfg); err != nil {
 		return nil, err
 	}
+	st.issuedMu.Lock()
+	st.issued = append(st.issued, p)
+	st.issuedMu.Unlock()
 	return p, nil
 }
 
@@ -397,7 +428,7 @@ func (st *suite) probe(role accesscatalog.Role) (authorizationv1.ResourceAttribu
 			continue
 		}
 		for _, verb := range standardVerbs {
-			if !st.catalog.PermitsWithoutActionAPI(role.Name, kind.Name, "", verb) {
+			if !st.permits(role.Name, kind.Name, "", verb) {
 				continue
 			}
 			namespace := ""
