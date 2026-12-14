@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -84,6 +85,18 @@ type suite struct {
 	phase   string
 	byRole  map[string]map[credential]*principal
 	builtIn map[string]map[credential]*principal
+
+	// issued is every principal made in this run, so a check over all credentials cannot miss one that a
+	// test made for itself.
+	issuedMu sync.Mutex
+	issued   []*principal
+}
+
+// allPrincipals is a snapshot of every principal issued so far.
+func (st *suite) allPrincipals() []*principal {
+	st.issuedMu.Lock()
+	defer st.issuedMu.Unlock()
+	return append([]*principal(nil), st.issued...)
 }
 
 var builtInRoles = []string{"view", "edit", "admin"}
@@ -293,6 +306,9 @@ func (st *suite) newPrincipalAs(ctx context.Context, name string, cred credentia
 	if p.dyn, err = dynamic.NewForConfig(cfg); err != nil {
 		return nil, err
 	}
+	st.issuedMu.Lock()
+	st.issued = append(st.issued, p)
+	st.issuedMu.Unlock()
 	return p, nil
 }
 

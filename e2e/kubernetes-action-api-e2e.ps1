@@ -45,6 +45,8 @@ $clusterName = "kog-access-$runId"
 $work = Join-Path ([IO.Path]::GetTempPath()) $clusterName
 $kubeconfig = Join-Path $work 'kubeconfig'
 if (-not $EvidenceDirectory) { $EvidenceDirectory = Join-Path $repo "artifacts/kubernetes-action-api-e2e/$runId" }
+# The Go tests run in their package directory, so a relative path would point somewhere else there.
+$EvidenceDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($EvidenceDirectory)
 $chartPath = Join-Path $repo 'deploy/helm/kognition'
 $releaseNamespace = 'kognition-system'
 $release = 'kognition'
@@ -56,6 +58,17 @@ function Invoke-Native {
     $output = & $File @Arguments 2>&1
     if ($LASTEXITCODE -ne 0) { throw "$File $($Arguments -join ' ') failed ($LASTEXITCODE):`n$($output -join "`n")" }
     return $output
+}
+
+function Split-ImageReference {
+    param([string]$Reference)
+    # The tag follows the last colon after the last slash; an earlier colon is a registry port.
+    $slash = $Reference.LastIndexOf('/')
+    $colon = $Reference.LastIndexOf(':')
+    if ($Reference.Contains('@') -or $colon -le $slash -or $colon -eq $Reference.Length - 1) {
+        throw "image '$Reference' must be <repository>:<tag> (a digest is not supported here)"
+    }
+    return @($Reference.Substring(0, $colon), $Reference.Substring($colon + 1))
 }
 
 foreach ($tool in 'kind', 'kubectl', 'helm', 'go', 'docker') {
@@ -145,8 +158,8 @@ function Initialize-ChartPrerequisites {
     $null = Invoke-Native kubectl @('create', 'secret', 'generic', "$fullname-runtime-auth", '--namespace', $releaseNamespace,
         "--from-file=runtime-control-token=$tokenFile", "--from-file=runtime-approval-binding-keys.json=$keysFile")
 
-    $controller = $ControllerImage -split ':', 2
-    $actionServer = $ActionServerImage -split ':', 2
+    $controller = Split-ImageReference $ControllerImage
+    $actionServer = Split-ImageReference $ActionServerImage
     # The webhook refuses to be ready unless the node's kernel clock is synchronized within this bound,
     # and a VM can toggle that, so the test cluster allows a wide one. kind's kube-apiserver
     # publishes its aggregator's name (front-proxy-client), so no name is pinned here.
@@ -196,7 +209,7 @@ postgres: { enabled: false }
 # ---- phases ----------------------------------------------------------------------
 
 function Invoke-Phase {
-    param([string]$Name, [string]$Pattern)
+    param([string]$Name, [string]$Pattern, [string[]]$Measurements = @())
     $log = Join-Path $EvidenceDirectory "phase-$Name.log"
     Write-Host "== phase $Name"
     $env:KOGNITION_ACCESS_KUBECONFIG = $kubeconfig
@@ -224,6 +237,11 @@ function Invoke-Phase {
         log      = (Split-Path -Leaf $log)
     }
     if ($code -ne 0) { throw "phase $Name failed; see $log" }
+    foreach ($measured in $Measurements) {
+        if (-not (Test-Path -LiteralPath (Join-Path $EvidenceDirectory "action-api-measurements-$measured.json"))) {
+            throw "phase $Name passed but wrote no measurements for '$measured' to $EvidenceDirectory"
+        }
+    }
 }
 
 $failure = $null
@@ -267,8 +285,8 @@ try {
     }
 
     Invoke-Phase 'main' '^TestActionAPI(Available|Authorization|Isolation|Admission|Holds|Direct|Logs)'
-    Invoke-Phase 'renewal' '^TestActionAPIRenewal'
-    Invoke-Phase 'outage' '^TestActionAPIOutage'
+    Invoke-Phase 'renewal' '^TestActionAPIRenewal' @('renewal')
+    Invoke-Phase 'outage' '^TestActionAPIOutage' @('outage')
 }
 catch { $failure = $_; Write-Host "== FAILED: $($_.Exception.Message)" }
 finally {

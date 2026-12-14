@@ -1173,16 +1173,20 @@ for a server that stores nothing.
       phases. The matrix and the isolation checks use a certificate and a token principal and the
       rest one credential. They check the authorization matrix against the catalog
       (8 allowed and 604 refused requests agreed), isolation, ownership and idempotency, the
-      server's account and the owner annotation in admission, what the account holds, direct calls
+      server's account and the owner annotation in admission, what the account holds, that the shipped
+      `kognition-chat` role holds nothing on `agentinstances` (an access review for both credential
+      types), direct calls
       (`401`, with forged headers too), logs free of prompts, bearer tokens and (on the server)
-      usernames, a certificate renewal
+      usernames for every principal the run issued, a certificate renewal
       (every replica served the new certificate, the `APIService` `Available` throughout, the
       `caBundle` unchanged), and the outage with both recoveries. The outage on kind matches AKS:
       an action `503`, group discovery `503`, root discovery still listing the group, the CRD path
       unaffected, and a deleted namespace left `Terminating` with `NamespaceDeletionDiscoveryFailure`.
       The namespace must be deleted after aggregated discovery reports the failure, which follows the
-      `APIService` turning unavailable by a moment: before that it finishes. Two mutations of the
-      server were run against it: removing the ownership check failed the isolation test; making
+      `APIService` turning unavailable by a moment: before that it finishes. The recovery figures are
+      measured from the scale-up, with the `APIService`, discovery, the namespace and a real invocation
+      polled together. Three mutations were run against the suite: removing the ownership check failed the isolation test; a `kognition-chat` role that kept
+      `agentinstances` `create` and `get` failed the chat-role check; and making
       the server's authorizer allow everything did **not** fail the matrix, because the
       kube-apiserver authorizes before it proxies, so that check is held by the server's unit
       tests and is not visible at this tier.

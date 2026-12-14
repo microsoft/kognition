@@ -284,17 +284,23 @@ used one credential or the administrator's, as each item says:
   `RuntimeApproval` write.
 - A call straight to the server, with an administrator's credential or with forged `X-Remote-*` headers,
   is `401`.
+- With the action API on, the shipped `kognition-chat` role holds no verb on `agentinstances` (checked
+  by access review for both credential types), so the direct path cannot go around ownership;
+  `kognition-invoker` still holds `create` and `get` there.
 - No prompt or bearer token appears in the server's or the webhook's logs, and no username in the
-  server's, including after refusals. Results were not searched for.
-- Renewing the serving certificate under the same CA reached every replica in about 80 seconds, with
-  the `APIService` `Available` at every check and the `caBundle` unchanged.
-- With the server stopped, the `APIService` reported `Available=False` within a second, aggregated
-  discovery reported the group failing at once, an action answered `503`, discovery of the group
-  answered `503`, root discovery still listed the group, and the CRD path kept working. A namespace
-  deleted then stayed `Terminating` with `NamespaceDeletionDiscoveryFailure=True` within about six
-  seconds, as on AKS. Starting the server again made the `APIService` `Available` in about three seconds
-  and the namespace finished at once. Deleting the `APIService` finished a stuck namespace in about two
-  seconds, and recreating it from the saved object brought the group back.
+  server's, including after refusals; the scan covers every principal the run issued, those the tests
+  made for themselves included. Results were not searched for.
+- Renewing the serving certificate under the same CA reached every replica in 60 to 80 seconds
+  (two runs), with the `APIService` `Available` at every check and the `caBundle` unchanged.
+- With the server stopped, the `APIService` reported `Available=False` about a second after the stop,
+  aggregated discovery reported the group failing at the same time, an action answered `503`, discovery
+  of the group answered `503`, root discovery still listed the group, and the CRD path kept working. A
+  namespace deleted then stayed `Terminating` with `NamespaceDeletionDiscoveryFailure=True` about six
+  seconds after the delete, as on AKS. Counted from starting the server again: aggregated discovery
+  worked after about 2 seconds, the namespace finished after about 3, and the `APIService` was
+  `Available` and an invocation succeeded after about 7 (one run; the figures are in the evidence
+  directory). Deleting the `APIService` finished a stuck namespace in about a second, and recreating it
+  from the saved object brought the group back.
 
 A namespace deleted in the gap between the `APIService` turning unavailable and aggregated discovery
 catching up is finished against the last good discovery document and does not stick. The suite waits

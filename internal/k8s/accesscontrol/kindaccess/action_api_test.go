@@ -579,6 +579,35 @@ func TestActionAPIHoldsOnlyWhatTheServersAccountNeeds(t *testing.T) {
 	}
 }
 
+// With the action API on, the shipped chat role must hold nothing directly on instances: a retained
+// create or get would let a person reach results through the CRD path, around ownership. The custom
+// roles in the isolation test cannot show that, because they never held the shipped grants.
+func TestActionAPIHoldsNothingOnInstancesForShippedChat(t *testing.T) {
+	withActionAPI(t)
+	ctx := testContext(t)
+	verbs := []string{"create", "get", "list", "watch", "update", "patch", "delete", "deletecollection"}
+	for _, cred := range credentials {
+		chat, invoker := s.byRole["kognition-chat"][cred], s.byRole["kognition-invoker"][cred]
+		for _, verb := range verbs {
+			attrs := authorizationv1.ResourceAttributes{Namespace: nsA, Group: accesscatalog.APIGroup, Resource: "agentinstances", Verb: verb}
+			if allowed, err := chat.can(ctx, attrs); err != nil || allowed {
+				t.Errorf("%s kognition-chat %s agentinstances: allowed=%v err=%v, want refused", cred, verb, allowed, err)
+			}
+		}
+		// Positive controls: what the shipped roles do hold is visible to the same review.
+		invocations := authorizationv1.ResourceAttributes{Namespace: nsA, Group: accesscatalog.ActionAPIGroup, Resource: "agentinvocations", Verb: "create"}
+		if allowed, err := chat.can(ctx, invocations); err != nil || !allowed {
+			t.Errorf("%s kognition-chat create agentinvocations: allowed=%v err=%v, want allowed", cred, allowed, err)
+		}
+		for _, verb := range []string{"create", "get"} {
+			attrs := authorizationv1.ResourceAttributes{Namespace: nsA, Group: accesscatalog.APIGroup, Resource: "agentinstances", Verb: verb}
+			if allowed, err := invoker.can(ctx, attrs); err != nil || !allowed {
+				t.Errorf("%s kognition-invoker %s agentinstances: allowed=%v err=%v, want allowed", cred, verb, allowed, err)
+			}
+		}
+	}
+}
+
 // Only the kube-apiserver's aggregation layer, with its certificate, can make the server believe an
 // identity. A call that reaches the server any other way is refused even with identity headers.
 func TestActionAPIDirectCallsAreRefused(t *testing.T) {
@@ -629,13 +658,16 @@ func TestActionAPILogsHoldNothingSensitive(t *testing.T) {
 	withActionAPI(t)
 	secrets := []string{promptMarker}
 	var names []string
-	for _, byCred := range s.byRole {
-		for _, p := range byCred {
-			if p.cfg.BearerToken != "" {
-				secrets = append(secrets, p.cfg.BearerToken)
-			}
-			names = append(names, p.username())
+	principals := s.allPrincipals()
+	t.Logf("scanning the logs for the credentials of %d principals, those the tests made for themselves included", len(principals))
+	for _, p := range principals {
+		if p.cfg.BearerToken != "" {
+			secrets = append(secrets, p.cfg.BearerToken)
 		}
+		if len(p.cfg.TLSClientConfig.KeyData) > 0 {
+			secrets = append(secrets, strings.TrimSpace(string(p.cfg.TLSClientConfig.KeyData)))
+		}
+		names = append(names, p.username())
 	}
 	ctx := testContext(t)
 	for _, component := range []string{"action-server", "resource-webhooks"} {
@@ -874,7 +906,7 @@ func record(t *testing.T, key string, value any) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(dir+"/action-api-measurements-"+measurementsName()+".json", raw, 0o600); err != nil {
-		t.Logf("could not write the measurements: %v", err)
+		t.Errorf("could not write the measurements: %v", err)
 	}
 }
 
@@ -939,6 +971,31 @@ func namespaceGone(name string) bool {
 	return apierrors.IsNotFound(err)
 }
 
+// firstSeen polls the conditions together and reports, for each, how long after start it first held.
+// Measuring every milestone from one start keeps a slow earlier wait from hiding in a later number.
+func firstSeen(t *testing.T, start time.Time, within time.Duration, conditions map[string]func() bool) map[string]time.Duration {
+	t.Helper()
+	seen := map[string]time.Duration{}
+	for len(seen) < len(conditions) {
+		if time.Since(start) > within {
+			var missing []string
+			for name := range conditions {
+				if _, done := seen[name]; !done {
+					missing = append(missing, name)
+				}
+			}
+			t.Fatalf("%s did not happen within %s of the start", strings.Join(missing, " and "), within)
+		}
+		for name, held := range conditions {
+			if _, done := seen[name]; !done && held() {
+				seen[name] = time.Since(start).Round(time.Millisecond)
+			}
+		}
+		time.Sleep(time.Second)
+	}
+	return seen
+}
+
 // namespaceDiscoveryFailure reports whether the namespace controller has said it cannot finish because
 // API discovery fails.
 func namespaceDiscoveryFailure(name string) bool {
@@ -978,12 +1035,17 @@ func TestActionAPIOutageFailsClosedAndRecovers(t *testing.T) {
 	t.Cleanup(func() { _ = s.kube.CoreV1().Namespaces().Delete(context.Background(), doomed, metav1.DeleteOptions{}) })
 
 	scaleActionServer(t, 0)
+	stoppedAt := time.Now()
 	t.Cleanup(func() { scaleActionServer(t, replicas) })
-	unavailableAfter := waitUntil(t, 3*time.Minute, "the APIService to report unavailable", func() bool {
-		ok, err := apiServiceAvailable(context.Background())
-		return err == nil && !ok
+	down := firstSeen(t, stoppedAt, 3*time.Minute, map[string]func() bool{
+		"the APIService to report unavailable": func() bool {
+			ok, err := apiServiceAvailable(context.Background())
+			return err == nil && !ok
+		},
+		"aggregated discovery to report the group failing": discoveryReportsFailure,
 	})
-	discoveryFailedAfter := waitUntil(t, 3*time.Minute, "aggregated discovery to report the group failing", discoveryReportsFailure)
+	unavailableAfter := down["the APIService to report unavailable"]
+	discoveryFailedAfter := down["aggregated discovery to report the group failing"]
 	if err := s.kube.CoreV1().Namespaces().Delete(testContext(t), doomed, metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -1009,39 +1071,43 @@ func TestActionAPIOutageFailsClosedAndRecovers(t *testing.T) {
 	_, discoveryErr := s.kube.Discovery().ServerPreferredResources()
 	discoveryDegraded := discoveryErr != nil
 	namespaceStuck := false
-	stuckFor := waitUntil(t, 3*time.Minute, "the namespace controller to report the discovery failure", func() bool {
+	waitUntil(t, 3*time.Minute, "the namespace controller to report the discovery failure", func() bool {
 		return namespaceDiscoveryFailure(doomed)
 	})
 	namespaceStuck = !namespaceGone(doomed)
-	stuckAfterDelete := time.Since(deletedAt)
+	stuckAfterDelete := time.Since(deletedAt).Round(time.Millisecond)
 	if !namespaceStuck {
 		t.Errorf("the namespace finished deleting while the group was unavailable; the ADR says it stays Terminating")
 	}
 
-	// Recovery 1: the server comes back and both are restored.
+	// Recovery 1: the server comes back and everything is restored. The milestones are polled together
+	// and measured from the scale-up, including a real invocation: the token makes retrying safe, and
+	// Available means the aggregator found a ready endpoint, not that every path to it works yet.
 	scaleActionServer(t, replicas)
-	restoredAfter := waitUntil(t, 5*time.Minute, "the APIService to become Available again", func() bool {
-		ok, err := apiServiceAvailable(context.Background())
-		return err == nil && ok
+	scaledUpAt := time.Now()
+	var lastInvocation reply
+	recovered := firstSeen(t, scaledUpAt, 5*time.Minute, map[string]func() bool{
+		"the APIService to become Available again": func() bool {
+			ok, err := apiServiceAvailable(context.Background())
+			return err == nil && ok
+		},
+		"aggregated discovery to work again": func() bool { return !discoveryReportsFailure() },
+		"the namespace to finish deleting":   func() bool { return namespaceGone(doomed) },
+		"an invocation to succeed": func() bool {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			got, err := call(ctx, person.kube, http.MethodPost, actionPath(nsA, "agentinvocations", ""), invocationBody("approved", promptMarker, "outage-after-0001"))
+			lastInvocation = got
+			return err == nil && (got.code == http.StatusCreated || got.code == http.StatusOK)
+		},
 	})
-	namespaceFinishedAfter := waitUntil(t, 5*time.Minute, "the namespace to finish deleting", func() bool { return namespaceGone(doomed) })
-	if _, err := s.kube.Discovery().ServerPreferredResources(); err != nil {
-		t.Errorf("discovery still fails after the server came back: %v", err)
+	if lastInvocation.code != http.StatusCreated && lastInvocation.code != http.StatusOK {
+		t.Errorf("an invocation after recovery: %s", lastInvocation)
 	}
-	// Available means the aggregator found a ready endpoint, not that every path to it works yet, so the
-	// first requests can wait on a connection. The token makes retrying safe, and how long it takes is
-	// what an operator needs to know.
-	var afterRecovery reply
-	firstInvocationAfter := waitUntil(t, 3*time.Minute, "an invocation to succeed after recovery", func() bool {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		got, err := call(ctx, person.kube, http.MethodPost, actionPath(nsA, "agentinvocations", ""), invocationBody("approved", promptMarker, "outage-after-0001"))
-		afterRecovery = got
-		return err == nil && (got.code == http.StatusCreated || got.code == http.StatusOK)
-	})
-	if afterRecovery.code != http.StatusCreated && afterRecovery.code != http.StatusOK {
-		t.Errorf("an invocation after recovery: %s", afterRecovery)
-	}
+	restoredAfter := recovered["the APIService to become Available again"]
+	discoveryBackAfter := recovered["aggregated discovery to work again"]
+	namespaceFinishedAfter := recovered["the namespace to finish deleting"]
+	firstInvocationAfter := recovered["an invocation to succeed"]
 
 	// Recovery 2, the documented emergency one: delete the APIService and a terminating namespace
 	// finishes while the server stays down. Then put the APIService back as it was.
@@ -1082,21 +1148,23 @@ func TestActionAPIOutageFailsClosedAndRecovers(t *testing.T) {
 		return err == nil && ok
 	})
 
+	// Every figure is in seconds. "FromStop" ones are measured from the moment the server was scaled to
+	// zero, "FromScaleUp" ones from the moment it was scaled back up, "FromDelete" ones from the namespace's
+	// or the APIService's deletion, so none of them leaves out an earlier wait.
 	record(t, "outage", map[string]any{
-		"secondsUntilTheAPIServiceReportedUnavailable":      int(unavailableAfter.Seconds()),
-		"secondsUntilAggregatedDiscoveryReportedTheFailure": int(discoveryFailedAfter.Seconds()),
-
-		"actionWhileDown":                                            closed.code,
-		"aggregatedDiscoveryReportedAFailure":                        discoveryDegraded,
-		"namespaceStayedTerminatingWhileDown":                        namespaceStuck,
-		"secondsUntilTheNamespaceControllerSaidSo":                   int((stuckFor).Seconds()),
-		"secondsFromDeleteToTheStuckCondition":                       int(stuckAfterDelete.Seconds()),
-		"secondsUntilAvailableAfterTheServerReturned":                int(restoredAfter.Seconds()),
-		"secondsUntilTheNamespaceFinishedAfterReturn":                int(namespaceFinishedAfter.Seconds()),
-		"secondsUntilTheFirstInvocationSucceededAfterReturn":         int(firstInvocationAfter.Seconds()),
-		"secondsUntilTheNamespaceFinishedAfterDeletingTheAPIService": int(emergencyFinishedAfter.Seconds()),
+		"actionWhileDown":                                  closed.code,
+		"aggregatedDiscoveryReportedAFailure":              discoveryDegraded,
+		"namespaceStayedTerminatingWhileDown":              namespaceStuck,
+		"apiServiceUnavailableSecondsFromStop":             unavailableAfter.Seconds(),
+		"aggregatedDiscoveryFailingSecondsFromStop":        discoveryFailedAfter.Seconds(),
+		"namespaceStuckConditionSecondsFromDelete":         stuckAfterDelete.Seconds(),
+		"apiServiceAvailableSecondsFromScaleUp":            restoredAfter.Seconds(),
+		"aggregatedDiscoveryWorkingSecondsFromScaleUp":     discoveryBackAfter.Seconds(),
+		"namespaceFinishedSecondsFromScaleUp":              namespaceFinishedAfter.Seconds(),
+		"firstInvocationSucceededSecondsFromScaleUp":       firstInvocationAfter.Seconds(),
+		"namespaceFinishedAfterAPIServiceDeleteFromDelete": emergencyFinishedAfter.Seconds(),
 		"replicas": replicas,
 	})
-	t.Logf("with the server stopped: unavailable after %s, an action answered %d, discovery degraded=%v, the namespace stayed Terminating=%v; back after %s, the namespace finished %s later; deleting the APIService finished the other in %s",
-		unavailableAfter, closed.code, discoveryDegraded, namespaceStuck, restoredAfter, namespaceFinishedAfter, emergencyFinishedAfter)
+	t.Logf("with the server stopped: the APIService was unavailable %s after the stop and an action answered %d (discovery degraded=%v, the namespace stayed Terminating=%v); after the scale-up the APIService was Available at %s, the namespace finished at %s and an invocation succeeded at %s; deleting the APIService finished the other namespace in %s",
+		unavailableAfter, closed.code, discoveryDegraded, namespaceStuck, restoredAfter, namespaceFinishedAfter, firstInvocationAfter, emergencyFinishedAfter)
 }
