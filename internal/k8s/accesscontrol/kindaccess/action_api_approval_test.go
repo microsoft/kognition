@@ -561,7 +561,8 @@ func TestActionAPITwoPeopleDecidingAtOnceApplyExactlyOne(t *testing.T) {
 
 // The two channels record the same decision and differ only in the channel, in the decider's own name, and
 // in the values that are about each approval. The older endpoint takes only a bearer token and the action
-// API only a person, so on kind the two deciders are two different principals.
+// API refuses the `system:` names a ServiceAccount token carries (OD-7q), so on kind, which has no identity
+// provider to give a person a token, the two deciders are two different principals.
 func TestActionAPIDecisionIsRecordedLikeTheOlderEndpointsExceptForTheChannel(t *testing.T) {
 	withActionAPI(t)
 	waitForAvailable(t, 3*time.Minute)
