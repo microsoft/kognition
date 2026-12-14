@@ -491,10 +491,17 @@ func TestActionAPIDecisionIsAppliedOnceAndTheRestAreConflicts(t *testing.T) {
 	if again := f.read(t); again.GetResourceVersion() != decided.GetResourceVersion() || !reflect.DeepEqual(again.Object["status"], decided.Object["status"]) {
 		t.Errorf("repeating a decision changed the approval:\n before %v\n after  %v", decided.Object["status"], again.Object["status"])
 	}
-	for _, decision := range []string{"approve", "reject"} {
-		if got := f.decide(t, second, decision, version); got.code != http.StatusConflict {
-			t.Errorf("a second person's %s of a decided approval: %s, want 409", decision, got)
+	// Once at the version from before the decision, and once at the decided object's own version, so the
+	// once-only rule holds without leaning on the version being stale.
+	for _, at := range []int64{version, resourceVersion(t, decided)} {
+		for _, decision := range []string{"approve", "reject"} {
+			if got := f.decide(t, second, decision, at); got.code != http.StatusConflict {
+				t.Errorf("a second person's %s of a decided approval at version %d: %s, want 409", decision, at, got)
+			}
 		}
+	}
+	if got := f.decide(t, first, "approve", resourceVersion(t, decided)); got.code != http.StatusCreated {
+		t.Errorf("the same person repeating their decision at the decided version: %s, want the recorded result", got)
 	}
 	if status := f.status(t); status["decidedBySubject"] != first.username() || status["decisionState"] != "Approved" {
 		t.Errorf("the first person's decision did not stand: %v", status)
@@ -554,7 +561,8 @@ func TestActionAPITwoPeopleDecidingAtOnceApplyExactlyOne(t *testing.T) {
 
 // The two channels record the same decision and differ only in the channel, in the decider's own name, and
 // in the values that are about each approval. The older endpoint takes only a bearer token and the action
-// API only a person, so on kind the two deciders are two different principals.
+// API refuses the `system:` names a ServiceAccount token carries (OD-7q), so on kind, which has no identity
+// provider to give a person a token, the two deciders are two different principals.
 func TestActionAPIDecisionIsRecordedLikeTheOlderEndpointsExceptForTheChannel(t *testing.T) {
 	withActionAPI(t)
 	waitForAvailable(t, 3*time.Minute)
