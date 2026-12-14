@@ -154,11 +154,10 @@ func newApproval(t *testing.T, instance *unstructured.Unstructured, class map[st
 	if err != nil {
 		t.Fatalf("create the RuntimeApproval as the controller: %v", err)
 	}
-	t.Cleanup(func() {
-		// The finalizer and the deletion are the controller's.
-		_, _ = controller.Resource(approvalsResource).Namespace(nsA).Patch(context.Background(), name, "application/merge-patch+json", []byte(`{"metadata":{"finalizers":null}}`), metav1.PatchOptions{})
-		_ = controller.Resource(approvalsResource).Namespace(nsA).Delete(context.Background(), name, metav1.DeleteOptions{})
-	})
+	// There is no cleanup, on purpose: the validator refuses to delete an approval until its decision
+	// evidence is delivered and its execution is terminal, and removing the compaction finalizer to get
+	// round that would be the controller's job, done wrongly. The names are unique to the run, and the
+	// cluster is disposable.
 	created.Object["status"] = map[string]any{"decisionState": "Pending", "executionState": "NotStarted"}
 	if _, err := controller.Resource(approvalsResource).Namespace(nsA).UpdateStatus(testContext(t), created, metav1.UpdateOptions{}); err != nil {
 		t.Fatalf("give the RuntimeApproval its initial status as the controller: %v", err)
@@ -431,6 +430,14 @@ func TestActionAPIOwnerCannotApproveWhereAnIndependentApproverIsRequired(t *test
 	if status["decisionState"] != "Rejected" || payload["selfApproved"] != true {
 		t.Errorf("the owner's rejection is recorded as %v, want Rejected with selfApproved", status)
 	}
+	// It is the owner's own decision, under the same issuer as any other, and on the ledger as theirs.
+	if status["decidedBySubject"] != owner.username() || status["decidedByIssuer"] != approvalIssuer || payload["channel"] != runtimeapproval.ChannelActionAPI {
+		t.Errorf("the owner's rejection is recorded against %v under %v on %v, want %s under %s on %s",
+			status["decidedBySubject"], status["decidedByIssuer"], payload["channel"], owner.username(), approvalIssuer, runtimeapproval.ChannelActionAPI)
+	}
+	if entry := auditedAs(t, approvalAuditEntries(t, required), "attempt_reject"); entry.person != owner.username() || entry.details["selfApproved"] != true {
+		t.Errorf("the rejection is audited as %+v, want %s and selfApproved", entry, owner.username())
+	}
 
 	permitted := newApproval(t, instance, open)
 	if got := permitted.decide(t, owner, "approve", permitted.version(t)); got.code != http.StatusCreated {
@@ -450,6 +457,12 @@ func TestActionAPIOwnerCannotApproveWhereAnIndependentApproverIsRequired(t *test
 		t.Errorf("the owner approving through the bearer-token endpoint: %d %s, want 403", code, body)
 	}
 	byToken.undecided(t, "the owner's approval through the older endpoint was refused")
+	// A 403 is not enough to show it was this rule: the ledger says why, as it does for the person above.
+	tokenRefusal := auditedAs(t, approvalAuditEntries(t, byToken), "refuse_approve")
+	if tokenRefusal.person != account.username() || tokenRefusal.details["reasonCode"] != "independent-approver-required" ||
+		tokenRefusal.details["selfApproved"] != true || tokenRefusal.details["channel"] != runtimeapproval.ChannelBearerToken {
+		t.Errorf("the refusal on the older endpoint is audited as %+v; want %s, independent-approver-required, selfApproved, bearer-token", tokenRefusal, account.username())
+	}
 }
 
 // A decision is made once. A stale version is a conflict; the person repeating their own decision (a lost
@@ -586,13 +599,25 @@ func TestActionAPIDecisionIsRecordedLikeTheOlderEndpointsExceptForTheChannel(t *
 	if olderChannel != runtimeapproval.ChannelBearerToken || newerChannel != runtimeapproval.ChannelActionAPI {
 		t.Errorf("channels = %q and %q, want %q and %q", olderChannel, newerChannel, runtimeapproval.ChannelBearerToken, runtimeapproval.ChannelActionAPI)
 	}
-	// The audit entries agree too: the same event, the person named, and only the relayed one has an actor.
+	// The audit entries agree too: the same event for the person, and, once what is about the call itself
+	// is set aside, the same details. Only the relayed one has an actor.
 	olderEntry, newerEntry := auditedAs(t, approvalAuditEntries(t, viaToken), "attempt_approve"), auditedAs(t, approvalAuditEntries(t, viaAPI), "attempt_approve")
 	if olderEntry.person != account.username() || newerEntry.person != person.username() {
 		t.Errorf("the audit entries name %q and %q, want %s and %s", olderEntry.person, newerEntry.person, account.username(), person.username())
 	}
 	if _, relayed := olderEntry.details["actor"]; relayed || newerEntry.details["actor"] == nil {
 		t.Errorf("only the relayed decision has the server as its actor: bearer-token %v, action-api %v", olderEntry.details["actor"], newerEntry.details["actor"])
+	}
+	if olderEntry.details["channel"] != runtimeapproval.ChannelBearerToken || newerEntry.details["channel"] != runtimeapproval.ChannelActionAPI {
+		t.Errorf("the audit entries' channels are %v and %v", olderEntry.details["channel"], newerEntry.details["channel"])
+	}
+	for _, entry := range []auditedApprovalAction{olderEntry, newerEntry} {
+		for _, key := range []string{"channel", "actor", "invocationID", "expectedResourceVersion", "subjectUID"} {
+			delete(entry.details, key)
+		}
+	}
+	if !reflect.DeepEqual(olderEntry.details, newerEntry.details) {
+		t.Errorf("the two channels audit the decision differently:\n bearer-token %v\n action-api   %v", olderEntry.details, newerEntry.details)
 	}
 }
 
@@ -617,9 +642,10 @@ func TestActionAPIRefusesPeopleWhoMayNotDecideEvenWithTheActionRight(t *testing.
 
 	g := newApproval(t, instance, class)
 	got := adminCall(t, http.MethodPost, actionPath(nsA, "runtimeapprovaldecisions", ""), decisionRequest(g, "approve", g.version(t)))
-	if got.code == http.StatusCreated || got.code == http.StatusOK {
-		t.Errorf("a cluster administrator decided an approval: %s", got)
+	// A 403 and not a 400: the person was not refused as a malformed identity, the wildcard access
+	// review refused them. (With the guard disabled the same call is a 201.)
+	if got.code != http.StatusForbidden {
+		t.Errorf("a cluster administrator deciding: %s, want 403", got)
 	}
-	t.Logf("a cluster administrator deciding: %s", got)
 	g.undecided(t, "a cluster administrator's decision was refused")
 }
