@@ -65,6 +65,8 @@ var (
 	// ErrKeysReturned means the key Secret or Lease reappeared after it was deleted, for example from an
 	// external secret source, so the fence cannot be released.
 	ErrKeysReturned = errors.New("the runtime binding keys came back after they were destroyed")
+	// ErrKeysInUse means a workload that reads the keys appeared after the check that none did.
+	ErrKeysInUse = errors.New("a workload started using the runtime binding keys after they were checked")
 )
 
 type Phase string
@@ -247,9 +249,12 @@ func permissions(namespace string) []permission {
 	for _, verb := range []string{"get", "delete"} {
 		needed = append(needed, permission{verb, "", "secrets", namespace}, permission{verb, "coordination.k8s.io", "leases", namespace})
 	}
-	needed = append(needed, permission{"list", "", "pods", namespace},
-		permission{"list", "apps", "deployments", namespace}, permission{"list", "apps", "statefulsets", namespace},
-		permission{"list", "apps", "daemonsets", namespace}, permission{"list", "batch", "cronjobs", namespace})
+	// Workloads are looked for in every namespace, and so are Leases: a wrong --control-namespace must not
+	// look like an installation with nothing to protect.
+	needed = append(needed, permission{"list", "", "secrets", namespace}, permission{"list", "coordination.k8s.io", "leases", ""},
+		permission{"list", "", "pods", ""},
+		permission{"list", "apps", "deployments", ""}, permission{"list", "apps", "statefulsets", ""},
+		permission{"list", "apps", "daemonsets", ""}, permission{"list", "batch", "cronjobs", ""})
 	for _, resource := range []string{"runtimeapprovaltombstones", "runtimeapprovalquotatickets"} {
 		for _, verb := range []string{"list", "get", "update"} {
 			needed = append(needed, permission{verb, "kognition.dev", resource, ""})
@@ -301,6 +306,11 @@ func (r *Retirer) inspect(ctx context.Context, options Options, report *Report) 
 			report.Blockers = append(report.Blockers, fmt.Sprintf("Lease %s is not owned by Kognition (label %s)", lease.Name, managedByLabel))
 		}
 	}
+	more, err := r.misplaced(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	report.Blockers = append(report.Blockers, more...)
 
 	found := &inventory{}
 	if found.tombstones, report.Tombstones, err = r.survey(ctx, tombstonesResource, k8s.RuntimeApprovalRetentionFinalizer); err != nil {
@@ -332,72 +342,142 @@ func checkKeySecret(secret *corev1.Secret) []string {
 	for _, owner := range secret.OwnerReferences {
 		blockers = append(blockers, fmt.Sprintf("Secret %s is owned by %s %s, which would recreate it: remove that source first", secret.Name, owner.Kind, owner.Name))
 	}
+	if marker := externalSourceMarker(secret); marker != "" {
+		blockers = append(blockers, fmt.Sprintf("Secret %s is managed by an external source (%s) that would recreate it: remove that source first", secret.Name, marker))
+	}
 	return blockers
 }
 
-// consumers names the workloads in the control namespace that can still read the key Secret. The keys are
-// read at start, so a running workload keeps them in memory after the Secret is gone.
-func (r *Retirer) consumers(ctx context.Context, options Options) ([]string, error) {
-	namespace, secret := options.ControlNamespace, options.KeySecret
-	var blockers []string
-	use := func(kind, name string) {
-		blockers = append(blockers, fmt.Sprintf("%s %s/%s still uses Secret %s: stop it first, for example with helm uninstall", kind, namespace, name, secret))
-	}
+// externalSourcePrefixes mark a Secret that a GitOps tool or a secret operator reconciles. Such a source can
+// recreate the Secret long after the settle check, and the command cannot see one that carries no marker.
+var externalSourcePrefixes = []string{
+	"kustomize.toolkit.fluxcd.io/", "helm.toolkit.fluxcd.io/", "argocd.argoproj.io/",
+	"reconcile.external-secrets.io/", "sealedsecrets.bitnami.com/",
+}
 
-	pods, err := r.Core.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("list pods: %w", err)
-	}
-	for _, pod := range pods.Items {
-		if pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed && usesSecret(pod.Spec, secret) {
-			use("pod", pod.Name)
+func externalSourceMarker(secret *corev1.Secret) string {
+	for _, keys := range []map[string]string{secret.Labels, secret.Annotations} {
+		for key := range keys {
+			for _, prefix := range externalSourcePrefixes {
+				if strings.HasPrefix(key, prefix) {
+					return key
+				}
+			}
 		}
 	}
-	deployments, err := r.Core.AppsV1().Deployments(namespace).List(ctx, metav1.ListOptions{})
+	return ""
+}
+
+// misplaced finds what a wrong --key-secret or --control-namespace would hide: a key ring in a Secret with
+// another name, and the key-state Lease in another namespace. Without this an installation that was named
+// wrongly looks like one with nothing to protect.
+func (r *Retirer) misplaced(ctx context.Context, options Options) ([]string, error) {
+	var blockers []string
+	secrets, err := r.Core.CoreV1().Secrets(options.ControlNamespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("list deployments: %w", err)
+		return nil, fmt.Errorf("list Secrets: %w", err)
 	}
-	for _, workload := range deployments.Items {
-		if (workload.Spec.Replicas == nil || *workload.Spec.Replicas > 0) && usesSecret(workload.Spec.Template.Spec, secret) {
-			use("deployment", workload.Name)
+	for _, secret := range secrets.Items {
+		if _, holds := secret.Data[runtimeapproval.BindingKeysSecretKey]; holds && secret.Name != options.KeySecret {
+			blockers = append(blockers, fmt.Sprintf("Secret %s also holds %s: it is the key Secret if %s is not (check --key-secret); only the named Secret is destroyed", secret.Name, runtimeapproval.BindingKeysSecretKey, options.KeySecret))
 		}
 	}
-	statefulSets, err := r.Core.AppsV1().StatefulSets(namespace).List(ctx, metav1.ListOptions{})
+	leases, err := r.Core.CoordinationV1().Leases(metav1.NamespaceAll).List(ctx, metav1.ListOptions{FieldSelector: "metadata.name=" + runtimeapproval.BindingKeysLeaseName})
 	if err != nil {
-		return nil, fmt.Errorf("list statefulsets: %w", err)
+		return nil, fmt.Errorf("list Leases: %w", err)
 	}
-	for _, workload := range statefulSets.Items {
-		if (workload.Spec.Replicas == nil || *workload.Spec.Replicas > 0) && usesSecret(workload.Spec.Template.Spec, secret) {
-			use("statefulset", workload.Name)
-		}
-	}
-	daemonSets, err := r.Core.AppsV1().DaemonSets(namespace).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("list daemonsets: %w", err)
-	}
-	for _, workload := range daemonSets.Items {
-		if usesSecret(workload.Spec.Template.Spec, secret) {
-			use("daemonset", workload.Name)
-		}
-	}
-	cronJobs, err := r.Core.BatchV1().CronJobs(namespace).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("list cronjobs: %w", err)
-	}
-	for _, workload := range cronJobs.Items {
-		if (workload.Spec.Suspend == nil || !*workload.Spec.Suspend) && usesSecret(workload.Spec.JobTemplate.Spec.Template.Spec, secret) {
-			use("cronjob", workload.Name)
+	for _, lease := range leases.Items {
+		if lease.Name == runtimeapproval.BindingKeysLeaseName && lease.Namespace != options.ControlNamespace {
+			blockers = append(blockers, fmt.Sprintf("the key-state Lease is in namespace %s, not %s (check --control-namespace)", lease.Namespace, options.ControlNamespace))
 		}
 	}
 	return blockers, nil
 }
 
-func usesSecret(spec corev1.PodSpec, name string) bool {
+// consumers names the workloads, in any namespace, that can still read the runtime binding keys: a workload
+// that sets the key-ring environment variable whatever Secret it names, or that references the key Secret in
+// the control namespace. The keys are read at start, so a running workload keeps them in memory after the
+// Secret is gone. Looking in every namespace and by the variable is what makes a wrong --key-secret or
+// --control-namespace a refusal and not a silent success.
+func (r *Retirer) consumers(ctx context.Context, options Options) ([]string, error) {
+	var blockers []string
+	reads := func(spec corev1.PodSpec, namespace string) bool {
+		return readsKeyRing(spec) || (namespace == options.ControlNamespace && usesSecret(spec, options.KeySecret))
+	}
+	use := func(kind, namespace, name string) {
+		blockers = append(blockers, fmt.Sprintf("%s %s/%s still reads the runtime binding keys (Secret %s): stop it first, for example with helm uninstall", kind, namespace, name, options.KeySecret))
+	}
+
+	pods, err := r.Core.CoreV1().Pods(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("list pods: %w", err)
+	}
+	for _, pod := range pods.Items {
+		if pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed && reads(pod.Spec, pod.Namespace) {
+			use("pod", pod.Namespace, pod.Name)
+		}
+	}
+	deployments, err := r.Core.AppsV1().Deployments(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("list deployments: %w", err)
+	}
+	for _, workload := range deployments.Items {
+		if (workload.Spec.Replicas == nil || *workload.Spec.Replicas > 0) && reads(workload.Spec.Template.Spec, workload.Namespace) {
+			use("deployment", workload.Namespace, workload.Name)
+		}
+	}
+	statefulSets, err := r.Core.AppsV1().StatefulSets(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("list statefulsets: %w", err)
+	}
+	for _, workload := range statefulSets.Items {
+		if (workload.Spec.Replicas == nil || *workload.Spec.Replicas > 0) && reads(workload.Spec.Template.Spec, workload.Namespace) {
+			use("statefulset", workload.Namespace, workload.Name)
+		}
+	}
+	daemonSets, err := r.Core.AppsV1().DaemonSets(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("list daemonsets: %w", err)
+	}
+	for _, workload := range daemonSets.Items {
+		if reads(workload.Spec.Template.Spec, workload.Namespace) {
+			use("daemonset", workload.Namespace, workload.Name)
+		}
+	}
+	cronJobs, err := r.Core.BatchV1().CronJobs(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("list cronjobs: %w", err)
+	}
+	for _, workload := range cronJobs.Items {
+		if (workload.Spec.Suspend == nil || !*workload.Spec.Suspend) && reads(workload.Spec.JobTemplate.Spec.Template.Spec, workload.Namespace) {
+			use("cronjob", workload.Namespace, workload.Name)
+		}
+	}
+	return blockers, nil
+}
+
+func containersOf(spec corev1.PodSpec) []corev1.Container {
 	containers := append(append([]corev1.Container{}, spec.Containers...), spec.InitContainers...)
 	for _, ephemeral := range spec.EphemeralContainers {
 		containers = append(containers, corev1.Container{Env: ephemeral.Env, EnvFrom: ephemeral.EnvFrom})
 	}
-	for _, container := range containers {
+	return containers
+}
+
+// readsKeyRing is whether a container sets the variable every Kognition component reads its key ring from.
+func readsKeyRing(spec corev1.PodSpec) bool {
+	for _, container := range containersOf(spec) {
+		for _, env := range container.Env {
+			if env.Name == runtimeapproval.BindingKeysEnvironmentVariable {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func usesSecret(spec corev1.PodSpec, name string) bool {
+	for _, container := range containersOf(spec) {
 		for _, env := range container.Env {
 			if env.ValueFrom != nil && env.ValueFrom.SecretKeyRef != nil && env.ValueFrom.SecretKeyRef.Name == name {
 				return true
@@ -500,6 +580,14 @@ func (r *Retirer) destroyKeys(ctx context.Context, options Options, report *Repo
 		return fmt.Errorf("%w: Lease %s exists again", ErrKeysReturned, runtimeapproval.BindingKeysLeaseName)
 	} else if !apierrors.IsNotFound(err) {
 		return fmt.Errorf("check that Lease %s stays deleted: %w", runtimeapproval.BindingKeysLeaseName, err)
+	}
+	// A workload started after the first scan (a rollout, a scale-up, a CronJob) has already read the keys.
+	started, err := r.consumers(ctx, options)
+	if err != nil {
+		return fmt.Errorf("check that no workload started using the keys: %w", err)
+	}
+	if len(started) > 0 {
+		return fmt.Errorf("%w: %s", ErrKeysInUse, strings.Join(started, "; "))
 	}
 	return nil
 }

@@ -331,6 +331,112 @@ func TestWorkloadsThatCannotUseTheKeysDoNotBlock(t *testing.T) {
 	}
 }
 
+func TestRefusesAnyWorkloadThatReadsTheKeyRingWhateverSecretItNames(t *testing.T) {
+	reader := func(namespace string, env corev1.EnvVar) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "reader-0", Namespace: namespace},
+			Spec:   corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Env: []corev1.EnvVar{env}}}},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+	}
+	fromSecret := corev1.EnvVar{Name: runtimeapproval.BindingKeysEnvironmentVariable, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+		LocalObjectReference: corev1.LocalObjectReference{Name: "prod-kognition-runtime-auth"}, Key: runtimeapproval.BindingKeysSecretKey}}}
+	for name, workload := range map[string]*corev1.Pod{
+		"a Secret with another name, in the control namespace": reader(controlNamespace, fromSecret),
+		"the key ring as a literal, in another namespace":      reader("team-a", corev1.EnvVar{Name: runtimeapproval.BindingKeysEnvironmentVariable, Value: "[]"}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, workload)
+
+			report, err := f.retirer.Run(context.Background(), execute())
+			if !errors.Is(err, ErrBlocked) || len(report.Blockers) != 1 || !strings.Contains(report.Blockers[0], "reader-0") {
+				t.Fatalf("error = %v, blockers = %v; want the reader named", err, report.Blockers)
+			}
+			f.assertNothingChanged()
+		})
+	}
+}
+
+func TestRefusesWhenTheKeyRingIsInAnotherSecret(t *testing.T) {
+	other := keySecret()
+	other.Name, other.UID = "prod-kognition-runtime-auth", "other-uid"
+	for name, namedSecretExists := range map[string]bool{"the named Secret is absent": false, "the named Secret exists too": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, other)
+			if !namedSecretExists {
+				if err := f.core.CoreV1().Secrets(controlNamespace).Delete(context.Background(), keySecretName, metav1.DeleteOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.forgetChanges()
+
+			report, err := f.retirer.Run(context.Background(), execute())
+			if !errors.Is(err, ErrBlocked) || !strings.Contains(strings.Join(report.Blockers, "\n"), "prod-kognition-runtime-auth") {
+				t.Fatalf("error = %v, blockers = %v; want the other Secret named", err, report.Blockers)
+			}
+			f.assertNothingChanged()
+		})
+	}
+}
+
+func TestRefusesWhenTheKeyStateLeaseIsInAnotherNamespace(t *testing.T) {
+	elsewhere := keyLease()
+	elsewhere.Namespace, elsewhere.UID = "other-system", "other-lease"
+	f := newFixture(t, elsewhere)
+
+	report, err := f.retirer.Run(context.Background(), execute())
+	if !errors.Is(err, ErrBlocked) || !strings.Contains(strings.Join(report.Blockers, "\n"), "other-system") {
+		t.Fatalf("error = %v, blockers = %v; want the other namespace named", err, report.Blockers)
+	}
+	f.assertNothingChanged()
+}
+
+func TestDoesNotReleaseAnythingWhenAWorkloadStartsUsingTheKeysAfterTheCheck(t *testing.T) {
+	f := newFixture(t)
+	f.retirer.Sleep = func(time.Duration) {
+		if _, err := f.core.CoreV1().Pods(controlNamespace).Create(context.Background(), podReferencing("restarted-0", "Running", usingTheSecret()), metav1.CreateOptions{}); err != nil {
+			t.Error(err)
+		}
+	}
+	options := execute()
+	options.Settle = time.Second
+
+	report, err := f.retirer.Run(context.Background(), options)
+	if !errors.Is(err, ErrKeysInUse) || !strings.Contains(err.Error(), "restarted-0") {
+		t.Fatalf("error = %v, want ErrKeysInUse naming the workload", err)
+	}
+	if f.changed("update runtimeapprovaltombstones") >= 0 || f.changed("update runtimeapprovalquotatickets") >= 0 || report.Phase != PhaseFailed {
+		t.Fatalf("finalizers were released although a workload holds the keys: %v, %+v", f.changes, report)
+	}
+}
+
+func TestRefusesASecretThatAnExternalSourceManages(t *testing.T) {
+	for name, mark := range map[string]func(*corev1.Secret){
+		"flux": func(s *corev1.Secret) { s.Labels = map[string]string{"kustomize.toolkit.fluxcd.io/name": "keys"} },
+		"argo cd": func(s *corev1.Secret) {
+			s.Annotations = map[string]string{"argocd.argoproj.io/tracking-id": "keys:/Secret:x/y"}
+		},
+		"external secrets": func(s *corev1.Secret) {
+			s.Annotations = map[string]string{"reconcile.external-secrets.io/data-hash": "abc"}
+		},
+		"sealed secrets": func(s *corev1.Secret) { s.Annotations = map[string]string{"sealedsecrets.bitnami.com/managed": "true"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			secret := keySecret()
+			mark(secret)
+			if _, err := f.core.CoreV1().Secrets(controlNamespace).Update(context.Background(), secret, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			f.forgetChanges()
+
+			_, err := f.retirer.Run(context.Background(), execute())
+			if !errors.Is(err, ErrBlocked) || !strings.Contains(err.Error(), "external source") {
+				t.Fatalf("error = %v, want ErrBlocked naming the external source", err)
+			}
+			f.assertNothingChanged()
+		})
+	}
+}
+
 func TestRefusesASecretThatIsNotTheKeySecret(t *testing.T) {
 	helmOwned := keySecret()
 	helmOwned.Annotations = map[string]string{"meta.helm.sh/release-name": "kognition"}
@@ -373,7 +479,7 @@ func TestRefusesALeaseThatKognitionDoesNotOwn(t *testing.T) {
 func TestRefusesWhenThePermissionsAreMissing(t *testing.T) {
 	for _, denied := range []string{
 		"delete secrets", "delete leases", "update runtimeapprovaltombstones", "update runtimeapprovalquotatickets",
-		"list deployments", "list pods", "list runtimeapprovaltombstones", "get secrets",
+		"list deployments", "list pods", "list runtimeapprovaltombstones", "get secrets", "list secrets", "list leases",
 	} {
 		t.Run(denied, func(t *testing.T) {
 			f := newFixture(t)
