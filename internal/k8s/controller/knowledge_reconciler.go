@@ -10,9 +10,11 @@ import (
 	"go.uber.org/zap"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	k8s "github.com/kognition-ai/kognition/api/k8s/v1alpha1"
+	api "github.com/kognition-ai/kognition/api/v1alpha1"
 	intctrl "github.com/kognition-ai/kognition/internal/controller"
 	"github.com/kognition-ai/kognition/internal/k8s/knowledge"
 	"github.com/kognition-ai/kognition/internal/requestid"
@@ -98,6 +100,23 @@ func newKnowledgeBindingResolver(mgr ctrl.Manager, options KBIngesterOptions) (*
 	return resolver, nil
 }
 
+// knowledgeBaseEventRecorder publishes the Events the KnowledgeBase reconciler raises about an object it
+// has just released. The emitter cannot: it reads the object back after the reconcile, and a released
+// KnowledgeBase is already gone.
+type knowledgeBaseEventRecorder struct{ emitter *eventEmitter }
+
+func (r knowledgeBaseEventRecorder) Event(kb *api.KnowledgeBase, eventType, reason, message string) {
+	if r.emitter == nil || r.emitter.recorder == nil {
+		return
+	}
+	object := &unstructured.Unstructured{}
+	object.SetGroupVersionKind(schema.GroupVersionKind{Group: "kognition.dev", Version: "v1alpha1", Kind: "KnowledgeBase"})
+	object.SetNamespace(kb.ObjectMeta.Namespace)
+	object.SetName(kb.ObjectMeta.Name)
+	object.SetUID(types.UID(kb.ObjectMeta.UID))
+	r.emitter.recorder.Eventf(object, nil, eventType, reason, "Release", "%s", message)
+}
+
 // KnowledgeBaseReconcilerAdapter wraps the internal KnowledgeBaseReconciler
 // for KnowledgeBase resources under controller-runtime.
 type KnowledgeBaseReconcilerAdapter struct {
@@ -144,6 +163,7 @@ func (a *KnowledgeBaseReconcilerAdapter) Reconcile(ctx context.Context, req ctrl
 // SetupWithManager registers the KnowledgeBase reconciler with the controller-runtime manager.
 func (a *KnowledgeBaseReconcilerAdapter) SetupWithManager(mgr ctrl.Manager) error {
 	a.events.setup(mgr, "KnowledgeBase", "kognition-knowledgebase-controller")
+	a.internal.WithEventRecorder(knowledgeBaseEventRecorder{emitter: &a.events})
 	if a.ingesterOp.Provider != nil {
 		resolver, err := newKnowledgeBindingResolver(mgr, a.ingesterOp)
 		if err != nil {
