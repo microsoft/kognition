@@ -202,6 +202,9 @@ func TestRetireRuntimeApprovalsPrintsWhatBlocksItAndFails(t *testing.T) {
 	if !errors.Is(err, installretire.ErrBlocked) {
 		t.Fatalf("error = %v, want ErrBlocked", err)
 	}
+	if strings.Contains(err.Error(), "controller-0") {
+		t.Fatalf("the error repeats what the report already lists: %v", err)
+	}
 	if !strings.Contains(output.String(), "BLOCKED: pod kognition-system/controller-0") {
 		t.Fatalf("output does not say what blocks it:\n%s", output)
 	}

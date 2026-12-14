@@ -583,18 +583,28 @@ func TestRetriesAConflict(t *testing.T) {
 	}
 }
 
-func TestPublishesAnEventInTheControlNamespace(t *testing.T) {
+func TestPublishesAnEventAboutTheControlNamespaceInDefault(t *testing.T) {
 	f := newFixture(t)
 
 	if _, err := f.retirer.Run(context.Background(), execute()); err != nil {
 		t.Fatal(err)
 	}
-	events, err := f.core.CoreV1().Events(controlNamespace).List(context.Background(), metav1.ListOptions{})
+	// An Event about a cluster-scoped object lives in "default": the API server rejects one in another
+	// namespace whose involved object names none, and the control namespace may be Terminating.
+	inControlNamespace, _ := f.core.CoreV1().Events(controlNamespace).List(context.Background(), metav1.ListOptions{})
+	if len(inControlNamespace.Items) != 0 {
+		t.Fatalf("an Event was written in the control namespace: %+v", inControlNamespace.Items)
+	}
+	events, err := f.core.CoreV1().Events("default").List(context.Background(), metav1.ListOptions{})
 	if err != nil || len(events.Items) != 1 {
 		t.Fatalf("events = %v, %v; want exactly one", events, err)
 	}
-	if event := events.Items[0]; event.Reason != "RuntimeApprovalsRetired" || !strings.Contains(event.Message, "admin@example.com") {
+	event := events.Items[0]
+	if event.Reason != "RuntimeApprovalsRetired" || !strings.Contains(event.Message, "admin@example.com") {
 		t.Fatalf("event = %+v", event)
+	}
+	if event.InvolvedObject.Kind != "Namespace" || event.InvolvedObject.Name != controlNamespace || event.InvolvedObject.Namespace != "" {
+		t.Fatalf("involved object = %+v, want the control Namespace with no namespace of its own", event.InvolvedObject)
 	}
 }
 

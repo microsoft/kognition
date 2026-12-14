@@ -145,6 +145,10 @@ func runRetireRuntimeApprovals(cmd *cobra.Command, _ []string) error {
 		if (report.Phase == installretire.PhaseCompleted || report.Phase == installretire.PhaseFailed) && auditPath != "" {
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Record of this retirement: %s\n", auditPath)
 		}
+		if errors.Is(runErr, installretire.ErrBlocked) && outputFormat != "json" {
+			// The report above lists the blockers; do not say them again in the error.
+			return fmt.Errorf("%w: %d thing(s) to fix first, listed above", installretire.ErrBlocked, len(report.Blockers))
+		}
 	}
 	return runErr
 }

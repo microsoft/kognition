@@ -598,12 +598,12 @@ func (r *Retirer) publishEvent(ctx context.Context, options Options, report *Rep
 		message += "; " + report.Error
 	}
 	event := &corev1.Event{
-		ObjectMeta:     metav1.ObjectMeta{Name: fmt.Sprintf("kognition-runtime-approvals-retirement.%x", r.now().UnixNano()), Namespace: options.ControlNamespace},
+		ObjectMeta:     metav1.ObjectMeta{Name: fmt.Sprintf("kognition-runtime-approvals-retirement.%x", r.now().UnixNano()), Namespace: metav1.NamespaceDefault},
 		InvolvedObject: corev1.ObjectReference{Kind: "Namespace", APIVersion: "v1", Name: options.ControlNamespace},
 		Reason:         reason, Message: message, Type: eventType, Source: corev1.EventSource{Component: "kognitionctl"},
 		FirstTimestamp: now, LastTimestamp: now, Count: 1,
 	}
-	if _, err := r.Core.CoreV1().Events(options.ControlNamespace).Create(ctx, event, metav1.CreateOptions{}); err != nil {
+	if _, err := r.Core.CoreV1().Events(metav1.NamespaceDefault).Create(ctx, event, metav1.CreateOptions{}); err != nil {
 		report.Warnings = append(report.Warnings, fmt.Sprintf("could not publish the Event: %v", err))
 	}
 }
