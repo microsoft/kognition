@@ -87,11 +87,7 @@ func (f *fixture) record(action clienttesting.Action) {
 	switch a := action.(type) {
 	case clienttesting.DeleteAction:
 		name = a.GetName()
-	case clienttesting.UpdateAction:
-		if object, ok := a.GetObject().(metav1.Object); ok {
-			name = object.GetNamespace() + "/" + object.GetName()
-		}
-	case clienttesting.CreateAction:
+	case interface{ GetObject() runtime.Object }: // create and update actions
 		if object, ok := a.GetObject().(metav1.Object); ok {
 			name = object.GetNamespace() + "/" + object.GetName()
 		}
