@@ -362,8 +362,8 @@ used one credential or the administrator's, as each item says:
   that a compromised server could use to reach a platform account, and every ServiceAccount is a
   `system:` name. A ServiceAccount that holds the right to approve decides through the bearer-token
   endpoint, where the webhook verifies its own token, and where the same owner rule applies. That
-  endpoint stays for service accounts and administrators (the ADR's OD-7q and OD-7g, recommended and
-  awaiting the owners).
+  endpoint stays for service accounts and administrators (the ADR's OD-7q and OD-7g, confirmed
+  2026-12-14).
 - Renewing the serving certificate under the same CA reached every replica in 60 to 80 seconds
   (two runs), with the `APIService` `Available` at every check and the `caBundle` unchanged.
 - With the server stopped, the `APIService` reported `Available=False` about a second after the stop,
