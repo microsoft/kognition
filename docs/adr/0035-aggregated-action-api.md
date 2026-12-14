@@ -1214,14 +1214,44 @@ for a server that stores nothing.
       kube-apiserver authorizes before it proxies, so that check is held by the server's unit
       tests and is not visible at this tier.
     - **Not yet done** (open in the backlog): EKS and GKE (no cluster was available); the CA key
-      rotation procedure; a decision recorded by a person, and delegated-decision parity with the
-      wildcard access review; the `uidHeader` path (kind forwards no UID); the kube-apiserver
+      rotation procedure; a reconciliation by a person (a decision is covered, below); the
+      `uidHeader` path (kind forwards no UID); the kube-apiserver
       audit records for the group; the aggregator's reach through an enforced `NetworkPolicy`
       (kindnet does not enforce one); and retention of finished invocations on a cluster.
       **Slice 13 closed the OpenAPI v3 gap:** the suite's `OpenAPI` test shows the aggregator
       publishing the document, a person with only `kognition-viewer` reading it with either
       credential type, and real `kubectl` explaining the kinds and creating an invocation from a
       file.
+    - **Slice 14 (kind): a decision recorded by a person, end to end.** The approvals are made as
+      the controller's identity through the deployed admission rules, because nothing on kind raises
+      one (no model, no tool gateway); the owner is a real invocation started through the action API,
+      and the autonomy class is a real object, so the facts the decider reads are the cluster's own.
+      Verified, with a client-certificate person: the decision is recorded under the person's own name
+      and the `kubernetes.io/tokenreview` issuer, never the server's account; its evidence says the
+      `action-api` channel and that the person is not the owner; the platform's audit ledger holds
+      an `attempt_approve` entry that names the person and the server's account as the actor that
+      relayed it. Where the class requires an independent approver, the owner's approval is a `403`
+      with a `refuse_approve` ledger entry (`independent-approver-required`, `selfApproved`), the
+      owner's rejection is accepted and recorded as theirs, and under a class that does not require it
+      the owner's approval is accepted and recorded `selfApproved`. A decision at a version the
+      approval is not at is `409`; the same person repeating theirs is answered and changes nothing
+      (the same resource version and status); another person's approval or rejection of a decided
+      approval is `409`; and two people deciding at once, five rounds, apply exactly one and the
+      approval names the one that won. A person who may use the action but holds no right to decide
+      is `403`, and so is a cluster administrator. **Parity:** the same decision through the
+      bearer-token endpoint and through the action API is recorded identically except for the
+      channel, the decider's own name and the values about each approval (the ledger entries agree
+      too, and only the relayed one has an actor). **A ServiceAccount is refused by the action API
+      with `400`, by design** (the webhook accepts only a person's identity, OD-7q): it decides
+      through the bearer-token endpoint, where the owner rule applies to it as well. On kind no
+      principal has both channels, because a person needs an identity provider to hold a bearer
+      token; the parity comparison therefore uses two principals. Mutations run against the deployed
+      webhook, each failing the test named: removing the independence refusal (the owner test), a
+      decision outcome that answers success to everyone (the once-only and the race tests), the
+      cluster-administrator guard (the administrator test), and evidence that records the wrong
+      channel and a false `selfApproved` (the decision, owner and parity tests). Not covered: a
+      reconciliation, an approval that expires, and anything that needs a real tool call to raise the
+      approval.
 
     **Verified on AKS 1.35.9 (2026-12-13), Azure CNI with Cilium, cert-manager 1.21.3.** The
     `APIService` reached `Available` with the chart's certificate chain, but **only after the
