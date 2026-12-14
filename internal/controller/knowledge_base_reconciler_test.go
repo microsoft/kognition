@@ -1765,6 +1765,43 @@ func TestKnowledgeBaseReconciler_HoldsAProviderKnowledgeBaseThatMayHaveWrittenTo
 	}
 }
 
+// The marker, not the class, is what says provider work may have happened: a class deleted first (as an
+// uninstall does, the class being cluster-scoped) or edited to drop its backendRef must not release a
+// KnowledgeBase that may have written to the provider.
+func TestKnowledgeBaseReconciler_HoldsAMarkedKnowledgeBaseWhoseClassNoLongerReachesAProvider(t *testing.T) {
+	for name, class := range map[string]func() *v1alpha1.KnowledgeBaseClass{
+		"class deleted": func() *v1alpha1.KnowledgeBaseClass { return nil },
+		"class without a backendRef": func() *v1alpha1.KnowledgeBaseClass {
+			class := providerBackedClass(v1alpha1.ReclaimDelete)
+			class.Spec.BackendRef = nil
+			return &class
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storage := newMemStore()
+			if class := class(); class != nil {
+				storeKBClass(t, storage, *class)
+			}
+			kb := makeKB("default", "provider-kb", "provider-class", inlineSource("data"))
+			now := time.Now().UTC()
+			kb.ObjectMeta.DeletionTimestamp = &now
+			kb.ObjectMeta.Finalizers = []string{KnowledgeBaseFinalizer}
+			kb.Status.Conditions = []v1alpha1.Condition{{Type: string(conditionProviderWorkStarted), Status: "True", Reason: providerWorkStartedReason}}
+			storeKB(t, storage, kb)
+			events := &recordingKnowledgeEvents{}
+			reconciler := NewKnowledgeBaseReconciler(storage, zaptest.NewLogger(t)).WithEventRecorder(events)
+
+			if _, err := reconciler.Reconcile(context.Background(), Request{Namespace: "default", Name: "provider-kb"}); err != nil {
+				t.Fatal(err)
+			}
+			assertHeldForProviderCleanup(t, storage, "default", "provider-kb")
+			if len(events.events) != 0 {
+				t.Fatalf("held, yet events %+v were recorded", events.events)
+			}
+		})
+	}
+}
+
 // The case in #97: the platform installed without the provider adapter, so no launcher exists and nothing
 // could ever have reached the provider. The KnowledgeBase fails, and deleting it must not hang.
 func TestKnowledgeBaseReconciler_ProviderKnowledgeBaseThatFailedWithoutAProviderCanBeDeleted(t *testing.T) {

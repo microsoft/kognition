@@ -561,7 +561,10 @@ func (r *KnowledgeBaseReconciler) handleDeletion(ctx context.Context, kb *v1alph
 	if err == nil && kbc.Spec.ReclaimPolicy != "" {
 		reclaimPolicy = kbc.Spec.ReclaimPolicy
 	}
-	providerBacked := kb.Status.BackendBinding != nil || (kbc != nil && kbc.Spec.BackendRef != nil)
+	// The marker counts as provider-backed even when the class is gone or no longer has a backendRef: it
+	// is the record that provider work may have happened, and the class is cluster-scoped, so it is
+	// routinely deleted before the KnowledgeBases that used it.
+	providerBacked := kb.Status.BackendBinding != nil || providerWorkStarted(kb) || (kbc != nil && kbc.Spec.BackendRef != nil)
 	if lifecycle.HasFinalizer(kb.ObjectMeta.Finalizers, KnowledgeBaseFinalizer) && providerBacked {
 		// With no binding, no completed index and no record that provider work started, nothing was
 		// ever written to the provider, and there is nothing to clean up or to retain.
