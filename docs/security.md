@@ -348,8 +348,8 @@ carries the person's identity as the aggregator forwarded it; the webhook asks t
 what that person may do, with the same `SubjectAccessReview` and the same shared rules as for
 a bearer token, and records the decision under the person's username and the token-review
 issuer, so the independence rule still matches. The webhook cannot verify the identity the server
-relays, so it accepts none that a compromised server could use to reach an administrator or a
-platform account: a
+relays, so it refuses the identities a compromised server would reach for first, as limited
+mitigations and not a guarantee against every route to administrative privileges: a
 `system:` username (which is every service account), the `system:masters` and `system:unauthenticated` groups and any name with a
 non-printable character or one that renders as nothing (a combining grapheme joiner, a variation
 selector, a Hangul filler, the braille blank, invalid UTF-8) are refused. That is a list of
@@ -360,7 +360,10 @@ a name or group that is on no list passes it. Before the real question the webho
 the cluster whether the attested person could do any verb on any resource in any group with no
 namespace, which only a cluster-wide wildcard grant (`cluster-admin`, or a group an identity
 provider maps onto it) allows, and refuses with `403` if so, for decisions and reconciliations
-(one more `SubjectAccessReview` per relayed call; a review that cannot be answered is `503`). A
+(one more `SubjectAccessReview` per relayed call; a review that cannot be answered is `503`). The
+check asks for a grant on everything, not for the right to become an administrator, so an
+otherwise eligible approver who may `impersonate` an administrator, or `escalate` or `bind` a role,
+still passes it. A
 cluster-admin, anyone the cluster would let do anything, or a service account decides through the
 bearer-token endpoint, where the API server authenticated them. This is the cheapest escalation
 removed, not the identity verified: the webhook does not check that an attested username exists

@@ -358,8 +358,8 @@ used one credential or the administrator's, as each item says:
   apply exactly one. A person without the right to decide, and a cluster administrator, are `403`.
   The same decision through the bearer-token endpoint and through the action API is recorded
   identically except for the channel and the decider's name. **A ServiceAccount cannot decide through
-  the action API** (`400`): the webhook cannot verify the identity the server relays, so it accepts none
-  that a compromised server could use to reach a platform account, and every ServiceAccount is a
+  the action API** (`400`): the webhook cannot verify the identity the server relays, so it refuses the
+  `system:` names a compromised server would reach for first (a limited mitigation, not a guarantee), and every ServiceAccount is a
   `system:` name. A ServiceAccount that holds the right to approve decides through the bearer-token
   endpoint, where the webhook verifies its own token, and where the same owner rule applies. That
   endpoint stays for service accounts and administrators (the ADR's OD-7q and OD-7g, confirmed
