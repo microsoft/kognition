@@ -1430,14 +1430,18 @@ func TestKnowledgeBaseIndexRunReconciler_RecordsProviderWorkBeforePollingARunInF
 			}
 			r := NewKnowledgeBaseIndexRunReconciler(s, zaptest.NewLogger(t)).WithIndexRunLauncher(launcher)
 
-			if _, err := r.Reconcile(context.Background(), Request{Namespace: "default", Name: "run"}); err != nil {
-				t.Fatalf("Reconcile() error = %v", err)
-			}
+			_, err := r.Reconcile(context.Background(), Request{Namespace: "default", Name: "run"})
 			if markerFails {
+				if err == nil {
+					t.Fatal("Reconcile() succeeded although the marker could not be recorded")
+				}
 				if len(launcher.startedAtCall) != 0 {
 					t.Fatalf("the launcher was called %d times although the marker could not be recorded", len(launcher.startedAtCall))
 				}
 				return
+			}
+			if err != nil {
+				t.Fatalf("Reconcile() error = %v", err)
 			}
 			if len(launcher.startedAtCall) != 1 || !launcher.startedAtCall[0] {
 				t.Fatalf("launcher calls with the marker durable = %v, want exactly one, with it", launcher.startedAtCall)
@@ -1457,8 +1461,8 @@ func TestKnowledgeBaseIndexRunReconciler_DoesNotLaunchWhenTheMarkerCannotBeRecor
 	r := NewKnowledgeBaseIndexRunReconciler(&providerWorkMarkerFaultStore{memStore: base, err: errors.New("status write refused")}, zaptest.NewLogger(t)).WithIndexRunLauncher(launcher)
 
 	result, err := r.Reconcile(context.Background(), Request{Namespace: "default", Name: "run"})
-	if err != nil || result.RequeueAfter <= 0 {
-		t.Fatalf("Reconcile() = %+v, %v; want a retry", result, err)
+	if err == nil || !strings.Contains(err.Error(), "status write refused") {
+		t.Fatalf("Reconcile() = %+v, %v; want the store error returned for a retry with backoff", result, err)
 	}
 	if len(launcher.startedAtCall) != 0 {
 		t.Fatalf("the provider was reached %d times although the marker could not be recorded", len(launcher.startedAtCall))

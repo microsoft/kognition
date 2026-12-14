@@ -158,8 +158,7 @@ func (r *KnowledgeBaseIndexRunReconciler) startRun(ctx context.Context, run *v1a
 	}
 	if mayReachProvider(kbc) {
 		if err := recordProviderWorkStarted(ctx, r.store, kb); err != nil {
-			log.Warn("could not record that provider work is starting; not launching", zap.Error(err))
-			return Result{RequeueAfter: 15 * time.Second}, nil
+			return Result{}, err
 		}
 	}
 
@@ -233,8 +232,7 @@ func (r *KnowledgeBaseIndexRunReconciler) pollRun(ctx context.Context, run *v1al
 	}
 	if mayReachProvider(kbc) {
 		if err := recordProviderWorkStarted(ctx, r.store, kb); err != nil {
-			log.Warn("could not record that provider work is continuing; not polling the launcher", zap.Error(err))
-			return Result{RequeueAfter: 15 * time.Second}, nil
+			return Result{}, err
 		}
 	}
 
