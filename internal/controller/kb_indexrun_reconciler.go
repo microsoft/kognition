@@ -156,6 +156,12 @@ func (r *KnowledgeBaseIndexRunReconciler) startRun(ctx context.Context, run *v1a
 		return r.markTerminal(ctx, run, originalStatus, v1alpha1.PhaseFailed, "IngesterUnavailable",
 			"configured knowledge backend requires an ingester", IngestStats{}, log)
 	}
+	if mayReachProvider(kbc) {
+		if err := recordProviderWorkStarted(ctx, r.store, kb); err != nil {
+			log.Warn("could not record that provider work is starting; not launching", zap.Error(err))
+			return Result{RequeueAfter: 15 * time.Second}, nil
+		}
+	}
 
 	state, stats, jobName, err := r.launcher.LaunchRun(ctx, kb, kbc, run)
 	if err != nil {
@@ -224,6 +230,12 @@ func (r *KnowledgeBaseIndexRunReconciler) pollRun(ctx context.Context, run *v1al
 	if r.launcher == nil {
 		return r.markTerminal(ctx, run, originalStatus, v1alpha1.PhaseFailed, "IngesterUnavailable",
 			"configured knowledge backend requires an ingester", IngestStats{}, log)
+	}
+	if mayReachProvider(kbc) {
+		if err := recordProviderWorkStarted(ctx, r.store, kb); err != nil {
+			log.Warn("could not record that provider work is continuing; not polling the launcher", zap.Error(err))
+			return Result{RequeueAfter: 15 * time.Second}, nil
+		}
 	}
 
 	state, stats, jobName, err := r.launcher.LaunchRun(ctx, kb, kbc, run)

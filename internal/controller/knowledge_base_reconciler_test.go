@@ -1615,6 +1615,254 @@ func TestKnowledgeBaseReconciler_AgentConflictPreservesConcurrentState(t *testin
 	}
 }
 
+// ---------------------------------------------------------------------------
+// A provider-backed KnowledgeBase is released on delete only when the controller can show it never started
+// provider work for it (#97). The proof is the ProviderWorkStarted condition, written before the first call
+// that could reach the provider; a missing binding alone is not proof, because the binding is recorded
+// after the ingestion Job has written.
+// ---------------------------------------------------------------------------
+
+type recordedKnowledgeEvent struct{ eventType, reason, message string }
+
+type recordingKnowledgeEvents struct{ events []recordedKnowledgeEvent }
+
+func (r *recordingKnowledgeEvents) Event(_ *v1alpha1.KnowledgeBase, eventType, reason, message string) {
+	r.events = append(r.events, recordedKnowledgeEvent{eventType, reason, message})
+}
+
+// providerWorkMarkerFaultStore refuses any write of a KnowledgeBase that carries the marker.
+type providerWorkMarkerFaultStore struct {
+	*memStore
+	err error
+}
+
+func (s *providerWorkMarkerFaultStore) Update(ctx context.Context, kind, namespace, name string, data []byte, resourceVersion int64) error {
+	if kind == knowledgeBaseKind {
+		var kb v1alpha1.KnowledgeBase
+		if err := json.Unmarshal(data, &kb); err == nil && providerWorkStarted(&kb) {
+			return s.err
+		}
+	}
+	return s.memStore.Update(ctx, kind, namespace, name, data, resourceVersion)
+}
+
+// markerCheckingLauncher records whether the marker was durable in the store at the moment it was called.
+type markerCheckingLauncher struct {
+	store         *memStore
+	state         IngestState
+	stats         IngestStats
+	startedAtCall []bool
+}
+
+func (l *markerCheckingLauncher) Ensure(ctx context.Context, kb *v1alpha1.KnowledgeBase, _ *v1alpha1.KnowledgeBaseClass) (IngestState, IngestStats, error) {
+	raw, err := l.store.Get(ctx, knowledgeBaseKind, kb.ObjectMeta.Namespace, kb.ObjectMeta.Name)
+	if err != nil {
+		return IngestFailed, IngestStats{}, err
+	}
+	var stored v1alpha1.KnowledgeBase
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return IngestFailed, IngestStats{}, err
+	}
+	l.startedAtCall = append(l.startedAtCall, providerWorkStarted(&stored))
+	return l.state, l.stats, nil
+}
+
+func (l *markerCheckingLauncher) Reset(context.Context, *v1alpha1.KnowledgeBase) error { return nil }
+
+func providerBackedClass(policy v1alpha1.ReclaimPolicy) v1alpha1.KnowledgeBaseClass {
+	class := makeKBClass("provider-class", "pgvector", "dense", policy)
+	class.Spec.BackendRef = &v1alpha1.KnowledgeBackendReference{APIGroup: "pgvector.knowledge.kognition.dev", Kind: "PgvectorBackend", Name: "shared"}
+	return class
+}
+
+func requestDeletion(t *testing.T, s *memStore, namespace, name string) {
+	t.Helper()
+	kb := getKB(t, s, namespace, name)
+	now := time.Now().UTC()
+	kb.ObjectMeta.DeletionTimestamp = &now
+	data, _ := json.Marshal(kb)
+	if err := s.Update(context.Background(), knowledgeBaseKind, namespace, name, data, kb.ObjectMeta.ResourceVersion); err != nil {
+		t.Fatalf("request deletion of %s/%s: %v", namespace, name, err)
+	}
+}
+
+func assertHeldForProviderCleanup(t *testing.T, s *memStore, namespace, name string) {
+	t.Helper()
+	held := getKB(t, s, namespace, name)
+	condition := findConditionByType(held.Status.Conditions, string(lifecycle.ConditionReady))
+	if !contains(held.ObjectMeta.Finalizers, KnowledgeBaseFinalizer) || condition == nil || condition.Reason != "ProviderCleanupRequired" {
+		t.Fatalf("the KnowledgeBase was not held for provider cleanup: finalizers %v, Ready %+v", held.ObjectMeta.Finalizers, condition)
+	}
+}
+
+func TestKnowledgeBaseReconciler_ReleasesAProviderKnowledgeBaseThatNeverStartedProviderWork(t *testing.T) {
+	for _, policy := range []v1alpha1.ReclaimPolicy{v1alpha1.ReclaimDelete, v1alpha1.ReclaimRetain, v1alpha1.ReclaimArchive} {
+		for _, configured := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/provider-configured=%t", policy, configured), func(t *testing.T) {
+				storage := newMemStore()
+				storeKBClass(t, storage, providerBackedClass(policy))
+				kb := makeKB("default", "provider-kb", "provider-class", inlineSource("data"))
+				now := time.Now().UTC()
+				kb.ObjectMeta.DeletionTimestamp = &now
+				kb.ObjectMeta.Finalizers = []string{KnowledgeBaseFinalizer, "example.dev/cleanup"}
+				storeKB(t, storage, kb)
+				events := &recordingKnowledgeEvents{}
+				cleaner, recorder := &recordingKnowledgeCleaner{}, &recordingRetainedBindingRecorder{}
+				reconciler := NewKnowledgeBaseReconciler(storage, zaptest.NewLogger(t)).WithEventRecorder(events)
+				if configured {
+					reconciler.WithBackendCleaner(cleaner).WithRetainedBindingRecorder(recorder)
+				}
+
+				if _, err := reconciler.Reconcile(context.Background(), Request{Namespace: "default", Name: "provider-kb"}); err != nil {
+					t.Fatal(err)
+				}
+				updated := getKB(t, storage, "default", "provider-kb")
+				if contains(updated.ObjectMeta.Finalizers, KnowledgeBaseFinalizer) || !contains(updated.ObjectMeta.Finalizers, "example.dev/cleanup") {
+					t.Fatalf("finalizers = %v, want only the Kognition finalizer released", updated.ObjectMeta.Finalizers)
+				}
+				if cleaner.calls != 0 || recorder.calls != 0 {
+					t.Fatalf("nothing was written to the provider, yet cleanup ran %d times and the retained-binding recorder %d", cleaner.calls, recorder.calls)
+				}
+				if len(events.events) != 1 || events.events[0].eventType != "Normal" || events.events[0].reason != "ProviderCleanupNotNeeded" ||
+					!strings.Contains(events.events[0].message, "never started") {
+					t.Fatalf("events = %+v, want one Normal ProviderCleanupNotNeeded event saying why", events.events)
+				}
+			})
+		}
+	}
+}
+
+func TestKnowledgeBaseReconciler_HoldsAProviderKnowledgeBaseThatMayHaveWrittenToTheProvider(t *testing.T) {
+	started := func(kb *v1alpha1.KnowledgeBase) {
+		kb.Status.Conditions = append(kb.Status.Conditions, v1alpha1.Condition{Type: string(conditionProviderWorkStarted), Status: "True", Reason: "ProviderIngestRequested"})
+	}
+	for name, prepare := range map[string]func(*v1alpha1.KnowledgeBase){
+		"provider work started but no binding recorded": started,
+		"indexed before, with no binding":               func(kb *v1alpha1.KnowledgeBase) { kb.Status.Generation = 2 },
+		"marker present on a failed ingest":             func(kb *v1alpha1.KnowledgeBase) { started(kb); kb.Status.Phase = v1alpha1.PhaseFailed },
+	} {
+		t.Run(name, func(t *testing.T) {
+			storage := newMemStore()
+			storeKBClass(t, storage, providerBackedClass(v1alpha1.ReclaimDelete))
+			kb := makeKB("default", "provider-kb", "provider-class", inlineSource("data"))
+			now := time.Now().UTC()
+			kb.ObjectMeta.DeletionTimestamp = &now
+			kb.ObjectMeta.Finalizers = []string{KnowledgeBaseFinalizer}
+			prepare(&kb)
+			storeKB(t, storage, kb)
+			events, cleaner := &recordingKnowledgeEvents{}, &recordingKnowledgeCleaner{}
+			reconciler := NewKnowledgeBaseReconciler(storage, zaptest.NewLogger(t)).WithEventRecorder(events).WithBackendCleaner(cleaner)
+
+			result, err := reconciler.Reconcile(context.Background(), Request{Namespace: "default", Name: "provider-kb"})
+			if err != nil || result.RequeueAfter <= 0 {
+				t.Fatalf("a held KnowledgeBase must stay retryable: %+v, %v", result, err)
+			}
+			assertHeldForProviderCleanup(t, storage, "default", "provider-kb")
+			if cleaner.calls != 0 || len(events.events) != 0 {
+				t.Fatalf("held without a binding, yet cleanup ran %d times and events %+v were recorded", cleaner.calls, events.events)
+			}
+		})
+	}
+}
+
+// The case in #97: the platform installed without the provider adapter, so no launcher exists and nothing
+// could ever have reached the provider. The KnowledgeBase fails, and deleting it must not hang.
+func TestKnowledgeBaseReconciler_ProviderKnowledgeBaseThatFailedWithoutAProviderCanBeDeleted(t *testing.T) {
+	storage := newMemStore()
+	storeKBClass(t, storage, providerBackedClass(v1alpha1.ReclaimDelete))
+	storeKB(t, storage, makeKB("default", "provider-kb", "provider-class", inlineSource("data")))
+	events := &recordingKnowledgeEvents{}
+	reconciler := NewKnowledgeBaseReconciler(storage, zaptest.NewLogger(t)).WithEventRecorder(events)
+	for i := 0; i < 4; i++ {
+		reconcileKB(t, reconciler, "default", "provider-kb")
+	}
+	failed := getKB(t, storage, "default", "provider-kb")
+	if failed.Status.Phase != v1alpha1.PhaseFailed || providerWorkStarted(&failed) {
+		t.Fatalf("phase %s, marker %t; want Failed with no provider work recorded", failed.Status.Phase, providerWorkStarted(&failed))
+	}
+
+	requestDeletion(t, storage, "default", "provider-kb")
+	reconcileKB(t, reconciler, "default", "provider-kb")
+	if contains(getKB(t, storage, "default", "provider-kb").ObjectMeta.Finalizers, KnowledgeBaseFinalizer) {
+		t.Fatal("deleting a KnowledgeBase that never reached a provider is still blocked")
+	}
+}
+
+func TestKnowledgeBaseReconciler_RecordsProviderWorkBeforeTheFirstLaunch(t *testing.T) {
+	storage := newMemStore()
+	storeKBClass(t, storage, providerBackedClass(v1alpha1.ReclaimDelete))
+	storeKB(t, storage, makeKB("default", "provider-kb", "provider-class", inlineSource("data")))
+	launcher := &markerCheckingLauncher{store: storage, state: IngestRunning}
+	reconciler := NewKnowledgeBaseReconciler(storage, zaptest.NewLogger(t)).WithIngesterLauncher(launcher)
+	for i := 0; i < 5; i++ {
+		reconcileKB(t, reconciler, "default", "provider-kb")
+	}
+	if len(launcher.startedAtCall) == 0 {
+		t.Fatal("the launcher was never called")
+	}
+	for i, started := range launcher.startedAtCall {
+		if !started {
+			t.Fatalf("launch %d reached the provider before the marker was durable", i+1)
+		}
+	}
+	if kb := getKB(t, storage, "default", "provider-kb"); !providerWorkStarted(&kb) || kb.Status.Phase != v1alpha1.PhaseIndexing {
+		t.Fatalf("phase %s, marker %t; want Indexing with the marker recorded", kb.Status.Phase, providerWorkStarted(&kb))
+	}
+}
+
+func TestKnowledgeBaseReconciler_DoesNotLaunchWhenTheMarkerCannotBeRecorded(t *testing.T) {
+	base := newMemStore()
+	storeKBClass(t, base, providerBackedClass(v1alpha1.ReclaimDelete))
+	storeKB(t, base, makeKB("default", "provider-kb", "provider-class", inlineSource("data")))
+	launcher := &markerCheckingLauncher{store: base, state: IngestRunning}
+	reconciler := NewKnowledgeBaseReconciler(&providerWorkMarkerFaultStore{memStore: base, err: errors.New("status write refused")}, zaptest.NewLogger(t)).WithIngesterLauncher(launcher)
+	for i := 0; i < 5; i++ {
+		_, _ = reconciler.Reconcile(context.Background(), Request{Namespace: "default", Name: "provider-kb"})
+	}
+	if len(launcher.startedAtCall) != 0 {
+		t.Fatalf("the provider was reached %d times although the marker could not be recorded", len(launcher.startedAtCall))
+	}
+	if kb := getKB(t, base, "default", "provider-kb"); providerWorkStarted(&kb) {
+		t.Fatal("the marker was stored although its write was refused")
+	}
+}
+
+func TestKnowledgeBaseReconciler_OnlyProviderBackedClassesRecordProviderWork(t *testing.T) {
+	storage := newMemStore()
+	class := makeKBClass("vector", "pgvector", "dense", v1alpha1.ReclaimDelete)
+	class.Spec.VectorStore = &v1alpha1.KBVectorStore{Type: "pgvector"}
+	storeKBClass(t, storage, class)
+	storeKB(t, storage, makeKB("default", "docs", "vector", inlineSource("data")))
+	launcher := &markerCheckingLauncher{store: storage, state: IngestSucceeded, stats: IngestStats{Documents: 1, Chunks: 1}}
+	reconciler := NewKnowledgeBaseReconciler(storage, zaptest.NewLogger(t)).WithIngesterLauncher(launcher)
+	for i := 0; i < 4; i++ {
+		reconcileKB(t, reconciler, "default", "docs")
+	}
+	if kb := getKB(t, storage, "default", "docs"); kb.Status.Phase != v1alpha1.PhaseReady || providerWorkStarted(&kb) {
+		t.Fatalf("phase %s, marker %t; want Ready with no provider marker on a class that has no backendRef", kb.Status.Phase, providerWorkStarted(&kb))
+	}
+}
+
+// The marker survives a failed ingest and the retry that follows, so a KnowledgeBase whose Job failed after
+// writing is still held on delete.
+func TestKnowledgeBaseReconciler_ProviderWorkMarkerSurvivesAFailedIngest(t *testing.T) {
+	storage := newMemStore()
+	storeKBClass(t, storage, providerBackedClass(v1alpha1.ReclaimDelete))
+	storeKB(t, storage, makeKB("default", "provider-kb", "provider-class", inlineSource("data")))
+	launcher := &markerCheckingLauncher{store: storage, state: IngestFailed, stats: IngestStats{Error: "provider write failed"}}
+	reconciler := NewKnowledgeBaseReconciler(storage, zaptest.NewLogger(t)).WithIngesterLauncher(launcher)
+	for i := 0; i < 5; i++ {
+		reconcileKB(t, reconciler, "default", "provider-kb")
+	}
+	failed := getKB(t, storage, "default", "provider-kb")
+	if failed.Status.Phase != v1alpha1.PhaseFailed || !providerWorkStarted(&failed) {
+		t.Fatalf("phase %s, marker %t; want Failed with the marker kept", failed.Status.Phase, providerWorkStarted(&failed))
+	}
+	requestDeletion(t, storage, "default", "provider-kb")
+	reconcileKB(t, reconciler, "default", "provider-kb")
+	assertHeldForProviderCleanup(t, storage, "default", "provider-kb")
+}
+
 // contains is a helper checking if a string is in a slice.
 func contains(slice []string, s string) bool {
 	for _, v := range slice {

@@ -447,6 +447,8 @@ func TestKnowledgeBaseIndexRunReconciler_RunningThenSucceededReflectsKnowledgeBa
 func TestKnowledgeBaseIndexRunReconciler_RetriesProviderReflectionFromDurableStatus(t *testing.T) {
 	base := newMemStore()
 	kb := makeKB("default", "docs", "search")
+	// Provider work was already recorded, so the injected update failure lands on the reflection below.
+	kb.Status.Conditions = []v1alpha1.Condition{{Type: string(conditionProviderWorkStarted), Status: "True", Reason: providerWorkStartedReason}}
 	kbc := makeKBClass("search", "azuresearch", "hybrid", v1alpha1.ReclaimDelete)
 	kbc.Spec.BackendRef = &v1alpha1.KnowledgeBackendReference{APIGroup: "azuresearch.knowledge.kognition.dev", Kind: "AzureSearchBackend", Name: "shared"}
 	storeKB(t, base, kb)
@@ -1349,5 +1351,82 @@ func TestKnowledgeBaseIndexRunReconciler_InvalidCompletionTimeSkipsTTL(t *testin
 	}
 	if _, err := s.Get(context.Background(), knowledgeBaseIndexRunKind, "default", "invalid-completion"); err != nil {
 		t.Fatalf("run removed for invalid completion time: %v", err)
+	}
+}
+
+// The IndexRun path launches provider work too, for a KnowledgeBase the KnowledgeBase reconciler may never
+// have launched, so it records the marker before the launcher is asked, and does not launch without it (#97).
+type markerCheckingRunLauncher struct {
+	store         *memStore
+	startedAtCall []bool
+}
+
+func (l *markerCheckingRunLauncher) LaunchRun(ctx context.Context, kb *v1alpha1.KnowledgeBase, _ *v1alpha1.KnowledgeBaseClass, _ *v1alpha1.KnowledgeBaseIndexRun) (IngestState, IngestStats, string, error) {
+	raw, err := l.store.Get(ctx, knowledgeBaseKind, kb.ObjectMeta.Namespace, kb.ObjectMeta.Name)
+	if err != nil {
+		return IngestFailed, IngestStats{}, "", err
+	}
+	var stored v1alpha1.KnowledgeBase
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return IngestFailed, IngestStats{}, "", err
+	}
+	l.startedAtCall = append(l.startedAtCall, providerWorkStarted(&stored))
+	return IngestRunning, IngestStats{}, "ingest-run", nil
+}
+
+func TestKnowledgeBaseIndexRunReconciler_RecordsProviderWorkBeforeLaunching(t *testing.T) {
+	for name, providerBacked := range map[string]bool{"provider-backed": true, "vector store only": false} {
+		t.Run(name, func(t *testing.T) {
+			s := newMemStore()
+			class := makeKBClass("class", "pgvector", "dense", v1alpha1.ReclaimDelete)
+			if providerBacked {
+				class.Spec.BackendRef = &v1alpha1.KnowledgeBackendReference{APIGroup: "pgvector.knowledge.kognition.dev", Kind: "PgvectorBackend", Name: "shared"}
+			} else {
+				class.Spec.VectorStore = &v1alpha1.KBVectorStore{Type: "pgvector"}
+			}
+			storeKBClass(t, s, class)
+			storeKB(t, s, makeKB("default", "docs", "class"))
+			storeIndexRun(t, s, makeIndexRun("default", "run", "docs"))
+			launcher := &markerCheckingRunLauncher{store: s}
+			r := NewKnowledgeBaseIndexRunReconciler(s, zaptest.NewLogger(t)).WithIndexRunLauncher(launcher)
+			for i := 0; i < 2; i++ {
+				if _, err := r.Reconcile(context.Background(), Request{Namespace: "default", Name: "run"}); err != nil {
+					t.Fatalf("Reconcile %d: %v", i+1, err)
+				}
+			}
+			if len(launcher.startedAtCall) == 0 {
+				t.Fatal("the launcher was never called")
+			}
+			for i, started := range launcher.startedAtCall {
+				if started != providerBacked {
+					t.Fatalf("launch %d: marker durable = %t, want %t", i+1, started, providerBacked)
+				}
+			}
+			if kb := getKB(t, s, "default", "docs"); providerWorkStarted(&kb) != providerBacked {
+				t.Fatalf("marker after the run = %t, want %t", providerWorkStarted(&kb), providerBacked)
+			}
+		})
+	}
+}
+
+func TestKnowledgeBaseIndexRunReconciler_DoesNotLaunchWhenTheMarkerCannotBeRecorded(t *testing.T) {
+	base := newMemStore()
+	class := makeKBClass("class", "pgvector", "dense", v1alpha1.ReclaimDelete)
+	class.Spec.BackendRef = &v1alpha1.KnowledgeBackendReference{APIGroup: "pgvector.knowledge.kognition.dev", Kind: "PgvectorBackend", Name: "shared"}
+	storeKBClass(t, base, class)
+	storeKB(t, base, makeKB("default", "docs", "class"))
+	storeIndexRun(t, base, makeIndexRun("default", "run", "docs"))
+	launcher := &markerCheckingRunLauncher{store: base}
+	r := NewKnowledgeBaseIndexRunReconciler(&providerWorkMarkerFaultStore{memStore: base, err: errors.New("status write refused")}, zaptest.NewLogger(t)).WithIndexRunLauncher(launcher)
+
+	result, err := r.Reconcile(context.Background(), Request{Namespace: "default", Name: "run"})
+	if err != nil || result.RequeueAfter <= 0 {
+		t.Fatalf("Reconcile() = %+v, %v; want a retry", result, err)
+	}
+	if len(launcher.startedAtCall) != 0 {
+		t.Fatalf("the provider was reached %d times although the marker could not be recorded", len(launcher.startedAtCall))
+	}
+	if run := getIndexRun(t, base, "default", "run"); isTerminal(run.Status.Phase) {
+		t.Fatalf("the run was ended (%s) instead of retried", run.Status.Phase)
 	}
 }
