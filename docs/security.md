@@ -347,8 +347,10 @@ bound to nothing or to a Secret, and a token for any other account are refused. 
 carries the person's identity as the aggregator forwarded it; the webhook asks the cluster
 what that person may do, with the same `SubjectAccessReview` and the same shared rules as for
 a bearer token, and records the decision under the person's username and the token-review
-issuer, so the independence rule still matches. The attested identity must be a person's: a
-`system:` username, the `system:masters` and `system:unauthenticated` groups and any name with a
+issuer, so the independence rule still matches. The webhook cannot verify the identity the server
+relays, so it accepts none that a compromised server could use to reach an administrator or a
+platform account: a
+`system:` username (which is every service account), the `system:masters` and `system:unauthenticated` groups and any name with a
 non-printable character or one that renders as nothing (a combining grapheme joiner, a variation
 selector, a Hangul filler, the braille blank, invalid UTF-8) are refused. That is a list of
 invisible and formatting characters, not a defence against look-alikes (a Cyrillic "а" for a Latin
