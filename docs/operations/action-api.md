@@ -117,6 +117,18 @@ and `kubectl edit` do not work, because the API has no update. The server refuse
 `--dry-run=server` (`dryRun is not supported`) and any field it does not know. Repeating a create with
 the same `clientToken` prints `created` again and names the same invocation.
 
+**When a command fails with `500` or `503`, it may still have been carried out.** The server can fail
+after it wrote: it may be unable to read the webhook's answer to a decision that was recorded, or a
+create may time out after it persisted. Do not assume nothing happened, and retry as the command allows:
+
+| Command | Retrying safely |
+| --- | --- |
+| `AgentInvocation` | Repeat the same request with the same `clientToken`: it answers the invocation if it was made and starts it if not. Without a `clientToken` a repeat can start a second invocation, so send one. |
+| `RuntimeApprovalDecision` | Read the approval (`kubectl get runtimeapprovals`), or repeat the same decision as the same person, which answers what was recorded. If the approval changed meanwhile, the answer is `409`. |
+| `RuntimeApprovalReconciliation` | Read the approval first: once a reconciliation is recorded, a repeat is a `409`, because only an `Uncertain` execution can be reconciled. |
+
+A read (`GET` of an invocation) changes nothing and can always be repeated.
+
 ### The server and the resource webhook
 
 Approvals are recorded by the resource webhook, never by the server. The server calls the webhook's

@@ -61,6 +61,9 @@ type kindSchemas struct {
 	spec, status *spec.Schema
 	// repeatIsOK is set where a repeated create answers 200 with the first result, as an invocation does.
 	repeatIsOK bool
+	// retryAdvice says how to retry a create that failed with a 500 or a 503: the server can fail after
+	// it wrote, so the outcome is unknown, and what is safe to repeat depends on the command.
+	retryAdvice string
 }
 
 func commandSchemas() map[string]kindSchemas {
@@ -68,14 +71,17 @@ func commandSchemas() map[string]kindSchemas {
 		"AgentInvocation": {
 			description: "One turn with an Agent, made as the person who sends it. Create one to ask the Agent something, and read it to get the answer. Only its owner can read it.",
 			spec:        invocationSpecSchema(), status: invocationStatusSchema().AsReadOnly(), repeatIsOK: true,
+			retryAdvice: "Repeat the request with the same clientToken: it answers the invocation if it was made and starts it if not. Without a clientToken a repeat can start a second invocation, so send one.",
 		},
 		"RuntimeApprovalDecision": {
 			description: "A decision, made as the person who sends it, on a runtime approval an Agent is waiting for. It is a command: it is answered and not stored, and the approval is what is read back.",
 			spec:        decisionSpecSchema(), status: commandStatusSchema().AsReadOnly(),
+			retryAdvice: "Read the RuntimeApproval to see where it stands, or repeat the same decision as the same person, which answers what was recorded; if the approval has changed meanwhile the answer is 409.",
 		},
 		"RuntimeApprovalReconciliation": {
 			description: "An operator's conclusion about a runtime approval whose execution is Uncertain. It is a command: it is answered and not stored, and the approval is what is read back.",
 			spec:        reconciliationSpecSchema(), status: commandStatusSchema().AsReadOnly(),
+			retryAdvice: "Read the RuntimeApproval before repeating: once a reconciliation is recorded a repeat is a 409, because only an Uncertain execution can be reconciled.",
 		},
 	}
 }
@@ -240,7 +246,7 @@ func refusals(codes ...int) map[int]*spec3.Response {
 		404: "There is no such object (the namespace, or the approval a command names), or it is not the caller's.",
 		409: "The request conflicts with what was recorded: the same clientToken with a different request, or a decision on an approval that has moved on or was decided.",
 		429: "Too many requests; Retry-After says when to come back.",
-		503: "The server, or something it depends on, cannot answer now. Nothing was done, and nothing falls back to another path.",
+		503: "The server, or something it depends on, cannot answer now. A read changes nothing, so it is always safe to try again. Nothing falls back to another path.",
 	}
 	out := map[int]*spec3.Response{}
 	for _, code := range codes {
@@ -271,7 +277,12 @@ func buildOpenAPI(catalog accesscatalog.Catalog) *spec3.OpenAPI {
 		for _, verb := range action.Verbs {
 			switch verb {
 			case "create":
-				responses := refusals(400, 401, 403, 404, 409, 429, 503)
+				responses := refusals(400, 401, 403, 404, 409, 429)
+				// The server can fail after it wrote: it may be unable to read the webhook's answer to a
+				// decision that was recorded, or a create may time out after it persisted. So neither
+				// failure says the request did nothing.
+				responses[500] = response("The server could not do this, and the caller cannot fix it: a defect, or a platform that refuses what the server asks. The outcome is unknown: the request may have been carried out before the failure. "+kinds.retryAdvice, schemaRef("Status"))
+				responses[503] = response("The server, or something it depends on, could not answer. The outcome is unknown: the request may have been carried out before the failure. "+kinds.retryAdvice+" Nothing falls back to another path.", schemaRef("Status"))
 				responses[201] = response("Created: "+action.Name+" was accepted.", schemaRef(action.Name))
 				if kinds.repeatIsOK {
 					responses[200] = response("The same request was made before with this clientToken: the invocation made then.", schemaRef(action.Name))

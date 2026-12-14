@@ -216,7 +216,7 @@ func TestOpenAPIDocumentDescribesExactlyTheCatalogsActions(t *testing.T) {
 				// meet all of them (a namespace that does not exist is a 404 even for an invocation); a read
 				// can be refused, not found, or fail, and has nothing to conflict with or limit.
 				kinds := []actionrules.Kind{actionrules.KindInvalid, actionrules.KindUnauthenticated, actionrules.KindForbidden,
-					actionrules.KindNotFound, actionrules.KindConflict, actionrules.KindRateLimited, actionrules.KindUnavailable}
+					actionrules.KindNotFound, actionrules.KindConflict, actionrules.KindRateLimited, actionrules.KindUnavailable, actionrules.KindInternal}
 				if verb == "get" {
 					kinds = []actionrules.Kind{actionrules.KindUnauthenticated, actionrules.KindForbidden, actionrules.KindNotFound, actionrules.KindUnavailable}
 				}
@@ -256,6 +256,43 @@ func firstOf(t *testing.T, value any) any {
 		t.Fatalf("%v is not a list of one", value)
 	}
 	return list[0]
+}
+
+// A 500 or a 503 on a create does not say the request did nothing: the server can fail after the
+// write, as when it cannot read the webhook's answer to a decision that was recorded, or when a create
+// times out after it persisted. A client that believed "nothing was done" and retried an invocation with
+// no clientToken would start it twice, so the document says the outcome is unknown and how to retry.
+func TestOpenAPIDoesNotPromiseThatAFailedCreateDidNothing(t *testing.T) {
+	f := newServerFixture(t, nil)
+	_, doc := openAPIDocument(t, f)
+	paths := asMap(t, "paths", doc["paths"])
+	advice := map[string]string{
+		"agentinvocations":               "clientToken",
+		"runtimeapprovaldecisions":       "RuntimeApproval",
+		"runtimeapprovalreconciliations": "RuntimeApproval",
+	}
+	for resource, mustMention := range advice {
+		operation := asMap(t, resource, asMap(t, resource, paths[groupVersionPath+"/namespaces/{namespace}/"+resource])["post"])
+		responses := asMap(t, "responses", operation["responses"])
+		for _, code := range []string{"500", "503"} {
+			description, _ := asMap(t, code, responses[code])["description"].(string)
+			if strings.Contains(strings.ToLower(description), "nothing was done") {
+				t.Errorf("%s %s says nothing was done: %q", resource, code, description)
+			}
+			if !strings.Contains(description, "unknown") {
+				t.Errorf("%s %s does not say the outcome may be unknown: %q", resource, code, description)
+			}
+		}
+		description, _ := asMap(t, "503", responses["503"])["description"].(string)
+		if !strings.Contains(description, mustMention) {
+			t.Errorf("%s 503 does not say how to retry safely (it should mention %s): %q", resource, mustMention, description)
+		}
+	}
+	// A read changes nothing, so there the claim is true and a retry is always safe.
+	read := asMap(t, "read", asMap(t, "read", paths[groupVersionPath+"/namespaces/{namespace}/agentinvocations/{name}"])["get"])
+	if description, _ := asMap(t, "503", asMap(t, "responses", read["responses"])["503"])["description"].(string); !strings.Contains(description, "changes nothing") {
+		t.Errorf("a read's 503 should say a read changes nothing: %q", description)
+	}
 }
 
 // Every reference in the document must resolve inside it: a client resolves them locally.
