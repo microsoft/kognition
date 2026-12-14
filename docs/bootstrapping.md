@@ -205,7 +205,9 @@ finalizer, and a CRD cannot be removed while such an object remains.
    $groups = 'kognition.dev', 'pgvector.knowledge.kognition.dev'
    foreach ($group in $groups) {
        foreach ($kind in (kubectl api-resources --api-group=$group --namespaced=true -o name)) {
-           kubectl delete $kind --all --all-namespaces --wait=true --timeout=300s
+           # The runtime-approval records are held on purpose: see step 3.
+           $wait = if ($kind -like 'runtimeapproval*') { 'false' } else { 'true' }
+           kubectl delete $kind --all --all-namespaces --wait=$wait --timeout=300s
        }
    }
    foreach ($group in $groups) {
@@ -218,7 +220,10 @@ finalizer, and a CRD cannot be removed while such an object remains.
    ```bash
    for group in kognition.dev pgvector.knowledge.kognition.dev; do
      for kind in $(kubectl api-resources --api-group="$group" --namespaced=true -o name); do
-       kubectl delete "$kind" --all --all-namespaces --wait=true --timeout=300s
+       # The runtime-approval records are held on purpose: see step 3.
+       wait=true
+       case "$kind" in runtimeapproval*) wait=false ;; esac
+       kubectl delete "$kind" --all --all-namespaces --wait="$wait" --timeout=300s
      done
    done
    for group in kognition.dev pgvector.knowledge.kognition.dev; do
@@ -230,7 +235,10 @@ finalizer, and a CRD cannot be removed while such an object remains.
 
    `AgentIdentity` deletes are refused ("automatic AgentIdentity deletion is reserved
    for the controller"). That is expected: the controller removes them with their
-   Agents, so ignore those errors and check that none remain afterwards.
+   Agents, so ignore those errors and check that none remain afterwards. The
+   runtime-approval records (`runtimeapprovals`, `runtimeapprovaltombstones`,
+   `runtimeapprovalquotatickets`) are deleted without waiting, because the controller
+   keeps them for up to 90 days; step 3 releases them.
 
 2. Uninstall the Helm releases, sample and provider releases before the platform
    (list them with `helm list -A`):
@@ -244,7 +252,24 @@ finalizer, and a CRD cannot be removed while such an object remains.
    Helm removes the chart's cluster-scoped roles, webhook configurations and
    admission policies with the release.
 
-3. Delete the namespaces: every workload namespace, any other namespace the samples
+3. Retire the runtime-approval retention records. The controller is gone now, so
+   nothing else releases them, and they would keep the namespaces and CRDs in
+   `Terminating` for up to 90 days. This destroys the installation's runtime binding
+   keys first and only then releases the records. See
+   ["What can block the removal"](#what-can-block-the-removal) for what it does and
+   when not to use it. Look at the plan, then run it:
+
+   ```bash
+   kognitionctl retire-runtime-approvals
+   kognitionctl retire-runtime-approvals --execute --confirm "$(kubectl config current-context)"
+   ```
+
+   Use `--control-namespace` and `--key-secret` if the installation does not use the
+   defaults (`kognition-system`, `kognition-runtime-auth`). It keeps a record of its
+   intent and outcome in `kognition-runtime-approvals-retirement-<time>.json`
+   (`--audit-file`).
+
+4. Delete the namespaces: every workload namespace, any other namespace the samples
    created, the installation namespace
    (`kognition-system` by default) and the installation-authority namespace
    (`kognition-installation-authority` by default). Wait until they are gone:
@@ -253,7 +278,7 @@ finalizer, and a CRD cannot be removed while such an object remains.
    kubectl delete namespace team-a kognition-system kognition-installation-authority --wait=true --timeout=300s
    ```
 
-4. Delete what the installer created outside Helm: the `kognition-controller`
+5. Delete what the installer created outside Helm: the `kognition-controller`
    ClusterRoleBinding, then the Kognition CRDs (this also deletes any remaining
    custom resources):
 
@@ -262,7 +287,7 @@ finalizer, and a CRD cannot be removed while such an object remains.
    kubectl get crd -o name | grep 'kognition\.dev$' | xargs kubectl delete
    ```
 
-5. Remove the local installer state directory (for example
+6. Remove the local installer state directory (for example
    `.local/kognition-install`) once the cluster is clean. Keep it while an
    installation has failed: the [recovery procedure](features/knowledge-provider-execution/installation-recovery-contract.md)
    needs it, and a reinstall requires a new, empty state directory.
@@ -279,12 +304,30 @@ patch their finalizers as part of a normal removal.
 - **Runtime-approval retention records.** Once an Agent has invoked a Tool, the
   controller keeps a `RuntimeApprovalTombstone` as a replay fence until its
   `spec.retentionDeadline`. The chart default is `runtimeApprovalTombstoneRetention: 2160h`
-  (90 days). The matching `RuntimeApprovalQuotaTicket` is released only after its
-  tombstone is gone, so it waits for the same deadline. Until then the namespace and
-  the CRDs stay in `Terminating`. Either wait for the deadline, or leave the CRDs and
-  the namespace in place. Releasing these finalizers by hand discards a replay
-  fence, so it is an owner decision, reasonable only on a disposable cluster whose
-  binding keys the uninstall destroys anyway.
+  (90 days), and the controller refuses a shorter one. The matching
+  `RuntimeApprovalQuotaTicket` is released only after its tombstone is gone, so it waits
+  for the same deadline. Until then the namespace and the CRDs stay in `Terminating`.
+  A tombstone answers a replayed invocation only while the runtime binding key that
+  signed it is retained, so the fence has no purpose once the keys are destroyed and
+  nothing that can create a `RuntimeApproval` is running.
+  - **Supported route:** after the Helm releases are uninstalled, run
+    `kognitionctl retire-runtime-approvals` (step 3 above). It refuses while any workload in
+    the control namespace still uses the key Secret, records its intent before it changes
+    anything, deletes the key Secret and the key-state Lease, checks that they stay
+    deleted, and only then releases the retention finalizers of the tombstones and quota
+    tickets. It leaves live `RuntimeApprovals` alone, because their decision evidence may
+    not be delivered yet. Without `--execute` it prints the plan.
+  - **Do not use it if the installation will be reinstalled with the same keys.** An
+    installation that preprovisions its keys (for example through GitOps) relies on this
+    fence to refuse a replayed invocation after the reinstall. Wait for the deadline, or
+    leave the CRDs and the namespace in place.
+  - **The keys must really be gone.** The command can vouch only for what it deleted. A
+    Secret that a backup, an external secret source or another controller restores
+    brings the keys back: it stops if the Secret reappears, but it cannot know about a
+    copy elsewhere. Remove such a source first (it refuses a Secret that Helm or another
+    object owns).
+  - **Releasing the finalizers by hand** discards the replay fence without any of these
+    checks and is an owner decision.
 - **Provider-backed KnowledgeBases that never bound a backend.** The controller releases
   a KnowledgeBase whose class uses a `backendRef` only when `status.backendBinding`
   records a deletion-safe reclaim policy, and it can only record or clean up a binding

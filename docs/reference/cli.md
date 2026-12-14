@@ -89,6 +89,7 @@ import workflow. The resource's embedded namespace matters.
 | `workflow` | Inspect workflow executions and their logs. |
 | `revisions`, `revision`, `revision-diff` | Inspect immutable revision history and compare configuration. |
 | `approve` | Submit an explicit approval decision under the configured policy. |
+| `retire-runtime-approvals` | Uninstall step: destroy the runtime binding keys, then release the approval retention records that would keep the namespaces and CRDs `Terminating` for 90 days. Prints a plan unless `--execute --confirm <kube context>` is given. See [Uninstall](../bootstrapping.md#what-can-block-the-removal). |
 | `goal` | Submit a goal to a configured IntentGateway. |
 | `dashboard` | Open the local operations interface. |
 | `studio` | Open resource authoring and inspection tools. |
