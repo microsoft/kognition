@@ -42,7 +42,7 @@ change. Release certification and exact-target activation are separate boundarie
 | Helm | Every pull request | Rendered workload configuration, RBAC, Secrets, network policies, image wiring |
 | Envtest | Every pull request | CRD schema, real API-server admission webhooks, mutation and validation, status subresources |
 | Kind | Protected branch or nightly | Controllers, Deployments, Services, Jobs, Secret mounts, RBAC, network policies, finalizers |
-| Image scan | Pull requests that change a Dockerfile, `go.mod` or `runtime/`, and weekly | Every published image, built from current source, scanned unsuppressed by Trivy 0.74.0: a fixable HIGH or CRITICAL vulnerability fails, and every finding is kept as a JSON report (`image-scan.yml`) |
+| Image scan | Pull requests that change a Dockerfile, `go.mod` or `runtime/`, on demand, and weekly | Every published image, built from current source for `linux/amd64` only (the arm64 images are not scanned), scanned unsuppressed by Trivy 0.74.0: a fixable HIGH or CRITICAL vulnerability fails, and every finding of every severity is kept as a JSON report (`image-scan.yml`). Not a required check: an advisory that appeared after the last merge can fail an unrelated pull request that touches those paths |
 | Provider E2E | Nightly or release candidate | Foundry, Azure Blob, real embeddings, configured external MCP or OpenAPI services |
 
 Reviewed-target producer qualification gives ingestion, Agent runtime and optional

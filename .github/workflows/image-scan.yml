@@ -5,8 +5,10 @@ name: Image scan
 
 # Scans every image the release publishes, as built from the current source, for vulnerabilities. The source scan in
 # ci.yml reads manifests and ignores unfixed findings; this one reads the installed packages of the built image, and
-# it is unsuppressed: no ignore file. A fixable HIGH or CRITICAL finding fails it; every finding, fixed or not, is kept
-# as a JSON report. Dependencies age, so it also runs weekly.
+# it is unsuppressed: no ignore file. A fixable HIGH or CRITICAL finding fails it; every finding of every severity,
+# fixed or not, is kept as a JSON report. Only linux/amd64 is built and scanned; the arm64 images are not. Dependencies
+# age, so it also runs weekly. A base-image advisory that appeared after the last merge can fail an unrelated pull
+# request that touches these paths, so do not make this a required check without a wrapper job that always reports.
 on:
   workflow_dispatch:
   schedule:
@@ -101,7 +103,7 @@ jobs:
           scan-type: image
           image-ref: kogscan/${{ matrix.name }}:ci
           scanners: vuln
-          severity: HIGH,CRITICAL
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
           ignore-unfixed: false
           format: json
           output: trivy-${{ matrix.name }}.json
