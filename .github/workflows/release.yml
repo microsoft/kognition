@@ -300,8 +300,7 @@ jobs:
             --app-version ${{ needs.resolve-tag.outputs.tag }} \
             --destination .out
           python3 tools/distribution_notices.py archives .out/*.tgz
-      - name: Keep the packaged charts of a dry run
-        if: needs.resolve-tag.outputs.dry_run == 'true'
+      - name: Keep the packaged charts for the release
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: charts-${{ needs.resolve-tag.outputs.tag }}
@@ -323,3 +322,121 @@ jobs:
             oci://${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/charts
           helm push .out/kognition-knowledge-pgvector-${{ needs.resolve-tag.outputs.tag }}.tgz \
             oci://${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/charts
+
+  # The command-line tools, for users who download rather than pull an image. Pure Go, so one runner builds all six.
+  binaries:
+    needs: resolve-tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [linux, darwin, windows]
+        goarch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - name: Build and package
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+          VERSION: ${{ needs.resolve-tag.outputs.tag }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          extension=""
+          if [[ "$GOOS" == windows ]]; then extension=".exe"; fi
+          name="kognition-${VERSION}-${GOOS}-${GOARCH}"
+          epoch="$(git log -1 --format=%ct)"
+          date="$(git log -1 --format=%cd --date=format:%Y-%m-%d)"
+          package=github.com/kognition-ai/kognition/cmd/kognitionctl/cmd
+          mkdir -p "dist/$name"
+          go build -trimpath -ldflags "-s -w -X $package.version=$VERSION -X $package.gitCommit=$COMMIT -X $package.buildDate=$date" \
+            -o "dist/$name/kognitionctl$extension" ./cmd/kognitionctl
+          go build -trimpath -ldflags "-s -w -X main.version=$VERSION" \
+            -o "dist/$name/kognition-install$extension" ./tools/kognition-install
+          cp LICENSE.TXT NOTICE PRIVACY "dist/$name/"
+          find "dist/$name" -exec touch -d "@$epoch" {} +
+          cd dist
+          if [[ "$GOOS" == windows ]]; then
+            zip -qrX "$name.zip" "$name"
+          else
+            tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$epoch" -cf - "$name" | gzip -n > "$name.tar.gz"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: binaries-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          retention-days: 7
+          if-no-files-found: error
+
+  # Last, so that a GitHub Release exists only when every image, chart and archive was built and published.
+  release:
+    needs: [resolve-tag, images, runtime-agent-image, runtime-ingester-image, helm-chart, binaries]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: binaries-*
+          path: assets
+          merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: charts-${{ needs.resolve-tag.outputs.tag }}
+          path: assets
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          cd assets
+          sha256sum -- * > ../SHA256SUMS
+          mv ../SHA256SUMS SHA256SUMS
+          cat SHA256SUMS
+      - name: Keep the release assets of a dry run
+        if: needs.resolve-tag.outputs.dry_run == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-assets-${{ needs.resolve-tag.outputs.tag }}
+          path: assets/*
+          retention-days: 7
+          if-no-files-found: error
+      - name: Attest the release assets
+        if: needs.resolve-tag.outputs.dry_run != 'true'
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: assets/*
+      - name: Create the GitHub Release
+        if: needs.resolve-tag.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+          LATEST: ${{ needs.resolve-tag.outputs.latest }}
+        run: |
+          set -euo pipefail
+          if [[ "$LATEST" == true ]]; then
+            flags=(--latest)
+          else
+            flags=(--prerelease --latest=false)
+          fi
+          cat > notes.md <<EOF
+          Kognition $TAG. The APIs are v1alpha1 and can change incompatibly in a later release.
+
+          Supported targets, known limits and open gates: docs/operations/release-0-1-0-preview.md at this tag.
+
+          Each archive holds kognitionctl and kognition-install. Verify a download with
+          \`sha256sum --check --ignore-missing SHA256SUMS\` and
+          \`gh attestation verify <file> --repo $GITHUB_REPOSITORY\`.
+          Container images and Helm charts are published under ghcr.io/${GITHUB_REPOSITORY_OWNER}.
+          EOF
+          gh release create "v$TAG" assets/* \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Kognition $TAG" --notes-file notes.md --generate-notes "${flags[@]}"

@@ -4,10 +4,12 @@
 package traceability
 
 import (
+	"fmt"
 	"go/version"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"strings"
@@ -453,6 +455,115 @@ func TestReleaseChartJobGatesOnItsOwnTests(test *testing.T) {
 		if !seen[want] {
 			test.Errorf("the chart job no longer has its %s step", want)
 		}
+	}
+}
+
+// Users download and install the release, so it carries the CLIs and the charts as well as the images. Whatever the
+// workflow stamps into a binary must exist (a -X on a missing variable is silently ignored), and the GitHub Release
+// and the attestation are publications: they must not happen in a dry run, and must come last.
+func TestReleaseAttachesDownloadableBinaries(test *testing.T) {
+	root, err := findRepoRoot()
+	if err != nil {
+		test.Fatal(err)
+	}
+	contents, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "release.yml"))
+	if err != nil {
+		test.Fatal(err)
+	}
+	var workflow struct {
+		Jobs map[string]struct {
+			Needs       interface{}       `json:"needs"`
+			Permissions map[string]string `json:"permissions"`
+			Strategy    struct {
+				Matrix map[string]interface{} `json:"matrix"`
+			} `json:"strategy"`
+			Steps []struct {
+				Name string            `json:"name"`
+				If   string            `json:"if"`
+				Uses string            `json:"uses"`
+				With map[string]string `json:"with"`
+				Env  map[string]string `json:"env"`
+				Run  string            `json:"run"`
+			} `json:"steps"`
+		} `json:"jobs"`
+	}
+	if err := yaml.Unmarshal(contents, &workflow); err != nil {
+		test.Fatal(err)
+	}
+	binaries := workflow.Jobs["binaries"]
+	for key, want := range map[string][]interface{}{"goos": {"linux", "darwin", "windows"}, "goarch": {"amd64", "arm64"}} {
+		if !reflect.DeepEqual(binaries.Strategy.Matrix[key], interface{}(want)) {
+			test.Errorf("binaries matrix %s = %v, want %v", key, binaries.Strategy.Matrix[key], want)
+		}
+	}
+	var build string
+	for _, step := range binaries.Steps {
+		if strings.Contains(step.Run, "go build") {
+			build = step.Run
+			if step.Env["CGO_ENABLED"] != "0" {
+				test.Errorf("binaries must build without cgo, CGO_ENABLED = %q", step.Env["CGO_ENABLED"])
+			}
+		}
+	}
+	for _, want := range []string{
+		"-trimpath", "./cmd/kognitionctl", "./tools/kognition-install",
+		"github.com/kognition-ai/kognition/cmd/kognitionctl/cmd", ".version=$VERSION", ".gitCommit=$COMMIT", ".buildDate=",
+		"-X main.version=$VERSION", "LICENSE.TXT NOTICE PRIVACY",
+	} {
+		if !strings.Contains(build, want) {
+			test.Errorf("the binaries build step lacks %q", want)
+		}
+	}
+	for file, names := range map[string][]string{
+		"cmd/kognitionctl/cmd/version.go":  {"version", "gitCommit", "buildDate"},
+		"tools/kognition-install/main.go": {"version"},
+	} {
+		source, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(file)))
+		if err != nil {
+			test.Fatal(err)
+		}
+		for _, name := range names {
+			if !regexp.MustCompile(`(?m)^\s*(var\s+)?` + name + `\s+= "`).Match(source) {
+				test.Errorf("%s no longer declares the string variable %s that the release stamps", file, name)
+			}
+		}
+	}
+
+	release := workflow.Jobs["release"]
+	needs, _ := release.Needs.([]interface{})
+	have := map[string]bool{}
+	for _, need := range needs {
+		have[fmt.Sprint(need)] = true
+	}
+	for _, want := range []string{"resolve-tag", "images", "runtime-agent-image", "runtime-ingester-image", "helm-chart", "binaries"} {
+		if !have[want] {
+			test.Errorf("the release job must wait for %s, so no GitHub Release exists before everything is published", want)
+		}
+	}
+	if release.Permissions["contents"] != "write" {
+		test.Errorf("release permissions = %v, want contents: write", release.Permissions)
+	}
+	const dry = "needs.resolve-tag.outputs.dry_run"
+	publications := 0
+	for name, job := range workflow.Jobs {
+		for _, step := range job.Steps {
+			if strings.Contains(step.Run, "gh release") || strings.HasPrefix(step.Uses, "actions/attest-build-provenance@") {
+				publications++
+				if name != "release" || !strings.Contains(step.If, dry) || !strings.Contains(step.If, "!= 'true'") {
+					test.Errorf("%s / %s publishes but is not confined to a real release (if: %q)", name, step.Name, step.If)
+				}
+			}
+			if strings.Contains(step.Run, "gh release create") {
+				for _, want := range []string{"--prerelease", "--latest=false", `"$LATEST"`, "SHA256SUMS"} {
+					if !strings.Contains(step.Run, want) {
+						test.Errorf("the release step lacks %q", want)
+					}
+				}
+			}
+		}
+	}
+	if publications != 2 {
+		test.Errorf("found %d release publications, want the release and its attestation", publications)
 	}
 }
 

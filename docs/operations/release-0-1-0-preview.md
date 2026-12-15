@@ -44,6 +44,10 @@ Published by the `release` workflow on a `v*.*.*` tag, to `ghcr.io/microsoft`:
   and provider images), for `linux/amd64` and `linux/arm64`;
 - the three Helm charts, as OCI artifacts under `charts/`.
 
+It also creates a **GitHub Release** with the downloads below, after everything else was
+published, so no release page exists for a build that failed part-way. A prerelease is
+marked as one and is not the latest release.
+
 Images carry build provenance and an SBOM. Each image is tagged with the release version.
 **Only a final release moves `latest`**: a prerelease such as `0.1.0-rc.1` is reached
 by its own tag only. A manual dispatch of the workflow is a **dry
@@ -55,13 +59,37 @@ The release is a set of packages that users download and install, not a running
 service: it is qualified by installing from the published packages, not by operating a
 hosted instance.
 
+## Downloads
+
+The GitHub Release attaches, for each of `linux`, `darwin` and `windows` on `amd64` and
+`arm64`, one archive (`.tar.gz`, `.zip` on Windows) named
+`kognition-<version>-<os>-<arch>`. Each holds `kognitionctl` and `kognition-install`
+and the `LICENSE.TXT`, `NOTICE` and `PRIVACY` files that the images carry. The three Helm
+charts are attached as `.tgz`, and `SHA256SUMS` lists every file.
+
+```bash
+sha256sum --check --ignore-missing SHA256SUMS
+gh attestation verify kognition-<version>-linux-amd64.tar.gz --repo microsoft/kognition
+kognitionctl version
+kognition-install version
+```
+
+The binaries are statically linked and built with `-trimpath`, so they carry no
+build-machine paths. A build from source reports `dev`. `kubectl-kognition` is not
+attached; use `kognitionctl`.
+
+`NOTICE` preserves the legal texts of the Go dependencies. As for the images, its own
+statement stands that completeness is not certified and that distribution-specific
+review is needed before external publication.
+
 ## Known limits
 
 | Area | Limit |
 | --- | --- |
 | API stability | `v1alpha1`; breaking changes are allowed. |
-| Signatures | Release images and charts are not signed. Provenance and SBOM are attached to the images. [Artifact signing](../artifact-signing.md) covers Tool and Model artifacts only. |
-| Release notes and binaries | None. `kognitionctl` is distributed as an image and built from source. |
+| Signatures | Release images and charts are not signed. Provenance and SBOM are attached to the images, and the downloads have a GitHub build-provenance attestation. [Artifact signing](../artifact-signing.md) covers Tool and Model artifacts only. |
+| Release notes | Generated from the merged pull requests only. |
+| Installers | No package-manager packages (Homebrew, winget, krew) and no `kubectl-kognition` download. |
 | Uninstall | A full uninstall needs `kognitionctl retire-runtime-approvals`. Tombstones are held 90 days and block namespace and CRD deletion otherwise. See [Bootstrapping](../bootstrapping.md). |
 | Human access control | The remaining EPIC-0025 stories (US-0122, US-0123 and US-0124), rotation of the action server's CA and an enforced NetworkPolicy for the action server are open. See [Action API operations](action-api.md). |
 | Scale and upgrades | No scale qualification and no tested upgrade path between releases. |
