@@ -13,6 +13,14 @@ import (
 
 const BindingKeysEnvironmentVariable = "KOGNITION_RUNTIME_APPROVAL_BINDING_KEYS_JSON"
 
+const (
+	// BindingKeysSecretKey is the data key, in the runtime-auth Secret, that holds the key ring.
+	BindingKeysSecretKey = "runtime-approval-binding-keys.json"
+	// BindingKeysLeaseName is the Lease, in the control namespace, that records the key ring's retained
+	// key digests and epoch. A key ring that does not match it is refused at startup.
+	BindingKeysLeaseName = "kognition-runtime-approval-binding-keys"
+)
+
 type configuredBindingKey struct {
 	Version   int64            `json:"version"`
 	Epoch     int64            `json:"epoch"`

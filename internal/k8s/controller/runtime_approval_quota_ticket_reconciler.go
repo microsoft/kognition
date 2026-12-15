@@ -22,7 +22,7 @@ type RuntimeApprovalQuotaTicketRetirementReconciler struct {
 	logger *zap.Logger
 }
 
-const legacyRuntimeApprovalQuotaTicketRetirementFinalizer = "runtimeapprovalquotaticket.retirement.kognition.dev"
+const legacyRuntimeApprovalQuotaTicketRetirementFinalizer = k8s.RuntimeApprovalQuotaTicketLegacyRetirementFinalizer
 
 func NewRuntimeApprovalQuotaTicketRetirementReconciler(c client.Client, store *StoreAdapter, logger *zap.Logger) *RuntimeApprovalQuotaTicketRetirementReconciler {
 	if logger == nil {
