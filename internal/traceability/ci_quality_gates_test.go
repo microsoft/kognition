@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"runtime"
 	"strings"
@@ -279,8 +278,9 @@ func TestOnlyAFinalReleaseMovesLatest(test *testing.T) {
 	}
 	var workflow struct {
 		Jobs map[string]struct {
-			Outputs map[string]string `json:"outputs"`
-			Steps   []struct {
+			Outputs     map[string]string `json:"outputs"`
+			Permissions map[string]string `json:"permissions"`
+			Steps       []struct {
 				ID   string            `json:"id"`
 				Uses string            `json:"uses"`
 				With map[string]string `json:"with"`
@@ -295,15 +295,26 @@ func TestOnlyAFinalReleaseMovesLatest(test *testing.T) {
 	if resolve.Outputs["latest"] != "${{ steps.t.outputs.latest }}" {
 		test.Errorf("resolve-tag must expose a latest output, has %q", resolve.Outputs["latest"])
 	}
+	// The decision is the script that TestReleaseLatestMovesOnlyForwardAndOnlyForFinalReleases runs. Here: the job
+	// must call it with the tags that exist (and fail rather than guess if they cannot be listed), and publish its answer.
+	checkedOut := false
 	for _, step := range resolve.Steps {
+		checkedOut = checkedOut || strings.HasPrefix(step.Uses, "actions/checkout@")
 		if step.ID != "t" {
 			continue
 		}
-		for _, want := range []string{`latest=false`, `"$tag" != *-*`, `latest=true`, `"latest=$latest" >> "$GITHUB_OUTPUT"`} {
+		for _, want := range []string{
+			`existing="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --paginate --jq '.[].ref')"`,
+			`latest="$(bash .github/scripts/release-latest.sh "$tag" $existing)"`,
+			`"latest=$latest" >> "$GITHUB_OUTPUT"`,
+		} {
 			if !strings.Contains(step.Run, want) {
-				test.Errorf("resolve-tag does not compute latest from the prerelease part (missing %q)", want)
+				test.Errorf("resolve-tag does not decide latest from the existing tags (missing %q)", want)
 			}
 		}
+	}
+	if !checkedOut || resolve.Permissions["contents"] != "read" {
+		test.Errorf("resolve-tag needs the script (checkout) and read access to list tags: checkout=%v permissions=%v", checkedOut, resolve.Permissions)
 	}
 	const gate = "needs.resolve-tag.outputs.latest == 'true'"
 	checked := 0
@@ -491,9 +502,19 @@ func TestReleaseAttachesDownloadableBinaries(test *testing.T) {
 		test.Fatal(err)
 	}
 	binaries := workflow.Jobs["binaries"]
-	for key, want := range map[string][]interface{}{"goos": {"linux", "darwin", "windows"}, "goarch": {"amd64", "arm64"}} {
-		if !reflect.DeepEqual(binaries.Strategy.Matrix[key], interface{}(want)) {
-			test.Errorf("binaries matrix %s = %v, want %v", key, binaries.Strategy.Matrix[key], want)
+	for key, want := range map[string][]string{"goos": {"linux", "darwin", "windows"}, "goarch": {"amd64", "arm64"}} {
+		got := map[string]bool{}
+		values, _ := binaries.Strategy.Matrix[key].([]interface{})
+		for _, value := range values {
+			got[fmt.Sprint(value)] = true
+		}
+		if len(got) != len(want) || len(values) != len(want) {
+			test.Errorf("binaries matrix %s = %v, want %v", key, values, want)
+		}
+		for _, name := range want {
+			if !got[name] {
+				test.Errorf("binaries matrix %s lacks %s", key, name)
+			}
 		}
 	}
 	var build string
@@ -505,9 +526,20 @@ func TestReleaseAttachesDownloadableBinaries(test *testing.T) {
 			}
 		}
 	}
+	module := ""
+	if goMod, err := os.ReadFile(filepath.Join(root, "go.mod")); err == nil {
+		for _, line := range strings.Split(string(goMod), "\n") {
+			if rest, found := strings.CutPrefix(line, "module "); found {
+				module = strings.TrimSpace(rest)
+			}
+		}
+	}
+	if module == "" {
+		test.Fatal("go.mod declares no module")
+	}
 	for _, want := range []string{
 		"-trimpath", "./cmd/kognitionctl", "./tools/kognition-install",
-		"github.com/kognition-ai/kognition/cmd/kognitionctl/cmd", ".version=$VERSION", ".gitCommit=$COMMIT", ".buildDate=",
+		module + "/cmd/kognitionctl/cmd", ".version=$VERSION", ".gitCommit=$COMMIT", ".buildDate=",
 		"-X main.version=$VERSION", "LICENSE.TXT NOTICE PRIVACY",
 	} {
 		if !strings.Contains(build, want) {
@@ -515,7 +547,7 @@ func TestReleaseAttachesDownloadableBinaries(test *testing.T) {
 		}
 	}
 	for file, names := range map[string][]string{
-		"cmd/kognitionctl/cmd/version.go":  {"version", "gitCommit", "buildDate"},
+		"cmd/kognitionctl/cmd/version.go": {"version", "gitCommit", "buildDate"},
 		"tools/kognition-install/main.go": {"version"},
 	} {
 		source, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(file)))
@@ -523,7 +555,8 @@ func TestReleaseAttachesDownloadableBinaries(test *testing.T) {
 			test.Fatal(err)
 		}
 		for _, name := range names {
-			if !regexp.MustCompile(`(?m)^\s*(var\s+)?` + name + `\s+= "`).Match(source) {
+			// A package-level variable: at column zero, or one tab deep inside `var (`; not an assignment in a function.
+			if !regexp.MustCompile(`(?m)^(var |\t)` + name + `\s+= "`).Match(source) {
 				test.Errorf("%s no longer declares the string variable %s that the release stamps", file, name)
 			}
 		}
@@ -540,11 +573,30 @@ func TestReleaseAttachesDownloadableBinaries(test *testing.T) {
 			test.Errorf("the release job must wait for %s, so no GitHub Release exists before everything is published", want)
 		}
 	}
-	if release.Permissions["contents"] != "write" {
-		test.Errorf("release permissions = %v, want contents: write", release.Permissions)
+	for _, permission := range []string{"contents", "id-token", "attestations"} {
+		// id-token and attestations are used only by the attestation, which a dry run skips: losing one breaks the
+		// first real release after the images are already pushed.
+		if release.Permissions[permission] != "write" {
+			test.Errorf("release permissions = %v, want %s: write", release.Permissions, permission)
+		}
 	}
 	const dry = "needs.resolve-tag.outputs.dry_run"
+	const publishing = dry + " != 'true'"
 	publications := 0
+	checksums, attest, create := -1, -1, -1
+	for index, step := range release.Steps {
+		switch {
+		case strings.Contains(step.Run, "gh release create"):
+			create = index
+		case strings.Contains(step.Run, "sha256sum --"):
+			checksums = index
+		case strings.HasPrefix(step.Uses, "actions/attest-build-provenance@"):
+			attest = index
+		}
+	}
+	if !(checksums >= 0 && checksums < attest && attest < create) {
+		test.Errorf("the release job must write the checksums, then attest (so SHA256SUMS is attested), then create the release: %d, %d, %d", checksums, attest, create)
+	}
 	for name, job := range workflow.Jobs {
 		for _, step := range job.Steps {
 			if strings.HasPrefix(step.Uses, "actions/upload-artifact@") && step.With["overwrite"] != "true" {
@@ -553,7 +605,7 @@ func TestReleaseAttachesDownloadableBinaries(test *testing.T) {
 			}
 			if strings.Contains(step.Run, "gh release") || strings.HasPrefix(step.Uses, "actions/attest-build-provenance@") {
 				publications++
-				if name != "release" || !strings.Contains(step.If, dry) || !strings.Contains(step.If, "!= 'true'") {
+				if name != "release" || step.If != publishing {
 					test.Errorf("%s / %s publishes but is not confined to a real release (if: %q)", name, step.Name, step.If)
 				}
 			}
@@ -562,6 +614,12 @@ func TestReleaseAttachesDownloadableBinaries(test *testing.T) {
 					if !strings.Contains(step.Run, want) {
 						test.Errorf("the release step lacks %q", want)
 					}
+				}
+				// A release is made public only after every asset is attached, so a failed upload leaves a draft, not a
+				// half-published release.
+				created, published := strings.Index(step.Run, "gh release create"), strings.Index(step.Run, "gh release edit")
+				if published < created || !strings.Contains(step.Run[created:published], "--draft") || !strings.Contains(step.Run[published:], "--draft=false") {
+					test.Errorf("the release must be created as a draft and published afterwards:\n%s", step.Run)
 				}
 			}
 		}

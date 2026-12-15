@@ -3,10 +3,12 @@
 
 name: Release
 
-# Publishes container images and Helm charts on tag push (v*.*.*).
-# Manual dispatch is also supported, and it is a dry run by default: it builds every image for both
-# architectures and lints, tests and packages the charts, but pushes nothing and logs in to no registry.
-# Pass dry_run=false to publish from a dispatch.
+# Publishes, on a tag push (v*.*.*): the container images and Helm charts (to GHCR), and a GitHub Release with the
+# kognitionctl and kognition-install archives for six platforms, the chart packages and SHA256SUMS, attested.
+# Manual dispatch is also supported, and it is a dry run by default: it builds every image for both architectures,
+# lints, tests and packages the charts and builds the archives, but pushes, tags and releases nothing and logs in to no
+# registry (the assembled release assets are kept as a workflow artifact). Pass dry_run=false to publish from a
+# dispatch; a real publish is refused from any ref other than main or a version tag.
 #
 # T-0186: control-plane images (apiserver, controller-manager, k8s-controller, memory-service, ctl)
 # T-0187: runtime adapter image (runtime-agent, Python)
@@ -33,21 +35,31 @@ env:
 permissions:
   contents: read
 
+# Publishes are serialised and never cancelled: two final tags racing must not let the older one win `latest`.
+# A dry run gets a group of its own, so dry runs can run side by side.
+concurrency:
+  group: ${{ (github.event_name == 'push' || github.event.inputs.dry_run == 'false') && 'release-publish' || format('release-dry-{0}', github.run_id) }}
+  cancel-in-progress: false
+
 jobs:
   resolve-tag:
     runs-on: ubuntu-latest
-    permissions: {}
+    permissions:
+      contents: read
     outputs:
       tag: ${{ steps.t.outputs.tag }}
       dry_run: ${{ steps.t.outputs.dry_run }}
       latest: ${{ steps.t.outputs.latest }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - id: t
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_TAG: ${{ github.event.inputs.tag }}
           INPUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
             tag="$INPUT_TAG"
             dry_run="${INPUT_DRY_RUN:-true}"
@@ -59,11 +71,15 @@ jobs:
             echo "tag '$tag' is not a semantic version" >&2
             exit 1
           fi
-          # Only a final release moves `latest`; a prerelease (0.1.0-rc.1) is reached by its own tag only.
-          latest=false
-          if [[ "$tag" != *-* ]]; then
-            latest=true
+          # Images, charts, a git tag and a release come out of a real publish, so it comes from main or a version tag.
+          if [[ "$dry_run" != true && "$GITHUB_REF" != refs/heads/main && "$GITHUB_REF" != refs/tags/v* ]]; then
+            echo "a real publish runs from main or from a version tag, not from $GITHUB_REF" >&2
+            exit 1
           fi
+          # Only a final release that is not older than an existing one moves `latest`. Listing the tags must succeed:
+          # guessing "none exist" could move `latest` backwards.
+          existing="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --paginate --jq '.[].ref')"
+          latest="$(bash .github/scripts/release-latest.sh "$tag" $existing)"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "dry_run=$dry_run" >> "$GITHUB_OUTPUT"
           echo "latest=$latest" >> "$GITHUB_OUTPUT"
@@ -324,7 +340,7 @@ jobs:
           helm push .out/kognition-knowledge-pgvector-${{ needs.resolve-tag.outputs.tag }}.tgz \
             oci://${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/charts
 
-  # The command-line tools, for users who download rather than pull an image. Pure Go, so one runner builds all six.
+  # The command-line tools, for users who download rather than pull an image. Pure Go, so each platform is one runner.
   binaries:
     needs: resolve-tag
     runs-on: ubuntu-latest
@@ -440,6 +456,9 @@ jobs:
           \`gh attestation verify <file> --repo $GITHUB_REPOSITORY\`.
           Container images and Helm charts are published under ghcr.io/${GITHUB_REPOSITORY_OWNER}.
           EOF
+          # A draft is made public only after every asset is attached, so a failed upload leaves a draft to delete,
+          # never a half-published release.
           gh release create "v$TAG" assets/* \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Kognition $TAG" --notes-file notes.md --generate-notes "${flags[@]}"
+            --title "Kognition $TAG" --notes-file notes.md --generate-notes --draft "${flags[@]}"
+          gh release edit "v$TAG" --repo "$GITHUB_REPOSITORY" --draft=false "${flags[@]}"

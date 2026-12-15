@@ -15,12 +15,15 @@ Nothing here is a production certification.
 
 ## Supported targets
 
-| Target | Status | What backs it |
+These are the targets the preview is meant for. The last column says what has actually
+been run; a target is only as verified as that column says.
+
+| Target | What backs it | What has been run |
 | --- | --- | --- |
-| kind (local Kubernetes) | Supported | The `access-e2e`, `access-e2e-chart` and `action-api-e2e` workflows install the chart on a disposable kind cluster and exercise human access and the aggregated action API. |
-| AKS | Supported | [AKS setup](../getting-started/aks.md). The reviewed Cilium network profile is pinned in [Testing](../testing.md). The last AKS run used images from the aggregated action API slice 11, not this release. |
-| Standalone (Compose) | Supported | [Compose setup and recovery limits](../standalone-compose.md). |
-| EKS, GKE and other conformant clusters | **Not tested** | Expected to work through the generic Helm profile; see the caveats below. Nothing has been run on them. |
+| kind (local Kubernetes) | The `access-e2e`, `access-e2e-chart` and `action-api-e2e` workflows install the chart on a disposable kind cluster and exercise human access and the aggregated action API. | Nightly in CI, and on pushes to `main` that touch the code they cover. |
+| AKS | [AKS setup](../getting-started/aks.md). The reviewed Cilium network profile is pinned in [Testing](../testing.md). | Run manually, on images from the aggregated action API slice 11. **Not** run on the release images, and not in CI. |
+| Standalone (Compose) | [Compose setup and recovery limits](../standalone-compose.md), which describes it as a local development deployment. | **Nothing in CI starts it.** It is documented, not tested. |
+| EKS, GKE and other conformant clusters | Expected to work through the generic Helm profile; see the caveats below. | Nothing. |
 
 ### Caveats for clusters that were not tested
 
@@ -49,11 +52,15 @@ published, so no release page exists for a build that failed part-way. A prerele
 marked as one and is not the latest release.
 
 Images carry build provenance and an SBOM. Each image is tagged with the release version.
-**Only a final release moves `latest`**: a prerelease such as `0.1.0-rc.1` is reached
-by its own tag only. A manual dispatch of the workflow is a **dry
-run by default**: it builds every image without pushing, packages the charts and keeps
-them as a workflow artifact for seven days. Publishing requires a tag push or an explicit
-`dry_run: false`.
+**Only a final release moves `latest`**, and only forward: a prerelease such as
+`0.1.0-rc.1`, or a final release older than one that already exists (a `0.1.1` backport
+after `0.2.0`), is reached by its own tag only. A real publish runs only from `main` or
+from a version tag, and publishes never overlap.
+
+A manual dispatch of the workflow is a **dry run by default**: it builds every image
+without pushing, packages the charts, builds the archives and keeps the assembled release
+assets, `SHA256SUMS` included, as a workflow artifact for seven days. Publishing requires
+a tag push or an explicit `dry_run: false`.
 
 The release is a set of packages that users download and install, not a running
 service: it is qualified by installing from the published packages, not by operating a
@@ -116,17 +123,21 @@ These are tracked in `BACKLOG.md`. Decided 2026-12-15:
 ## If a publishing run fails
 
 Use "Re-run failed jobs": every upload overwrites its own artifact, and the images and
-charts are pushed again under the same tag. The GitHub Release is created last, so
-if that step failed there is no release to clean up; if it was created and a later
-step failed, delete the release (not the tag) before re-running the `release` job.
+charts are pushed again under the same tag. The GitHub Release is created last, as a
+draft that is made public only after every asset is attached. If the release step
+failed, delete the leftover draft (and the release, if it was published) before
+re-running the `release` job; the tag stays.
 
 ## How to rehearse
 
-Dispatch the workflow from the branch to release; the default is a dry run:
+Dispatch the workflow from the branch you want to try; the default is a dry run, and a
+dry run may run from any branch:
 
 ```bash
 gh workflow run release.yml --ref <branch> -f tag=0.0.0-dryrun.1
 ```
 
-A dry run passes only when every image builds for both platforms, the chart lint,
-render and regression suites pass, and the packaged charts are attached to the run.
+A dry run passes only when every image builds for both platforms, the chart lint, render
+and regression suites pass, the archives build, and the `release-assets-<tag>` artifact
+holds the archives, the chart packages and `SHA256SUMS`. It cannot exercise the
+attestation or the GitHub Release themselves.
