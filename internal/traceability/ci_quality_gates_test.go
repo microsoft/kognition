@@ -547,6 +547,10 @@ func TestReleaseAttachesDownloadableBinaries(test *testing.T) {
 	publications := 0
 	for name, job := range workflow.Jobs {
 		for _, step := range job.Steps {
+			if strings.HasPrefix(step.Uses, "actions/upload-artifact@") && step.With["overwrite"] != "true" {
+				// "Re-run failed jobs" repeats a job inside the same run, and a v4 artifact name can be used once per run.
+				test.Errorf("%s / %s must overwrite, or a re-run of a failed job cannot upload again", name, step.Name)
+			}
 			if strings.Contains(step.Run, "gh release") || strings.HasPrefix(step.Uses, "actions/attest-build-provenance@") {
 				publications++
 				if name != "release" || !strings.Contains(step.If, dry) || !strings.Contains(step.If, "!= 'true'") {

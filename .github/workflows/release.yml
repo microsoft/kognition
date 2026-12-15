@@ -306,6 +306,7 @@ jobs:
           name: charts-${{ needs.resolve-tag.outputs.tag }}
           path: .out/*.tgz
           include-hidden-files: "true"
+          overwrite: "true"
           retention-days: 7
           if-no-files-found: error
       - name: Login to GHCR
@@ -373,6 +374,7 @@ jobs:
           path: |
             dist/*.tar.gz
             dist/*.zip
+          overwrite: "true"
           retention-days: 7
           if-no-files-found: error
 
@@ -407,6 +409,7 @@ jobs:
         with:
           name: release-assets-${{ needs.resolve-tag.outputs.tag }}
           path: assets/*
+          overwrite: "true"
           retention-days: 7
           if-no-files-found: error
       - name: Attest the release assets

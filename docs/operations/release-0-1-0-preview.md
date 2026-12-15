@@ -113,6 +113,13 @@ These are tracked in `BACKLOG.md`. Decided 2026-12-15:
    approval each time, including for a release candidate.
 3. **Gates.** As in the table above.
 
+## If a publishing run fails
+
+Use "Re-run failed jobs": every upload overwrites its own artifact, and the images and
+charts are pushed again under the same tag. The GitHub Release is created last, so
+if that step failed there is no release to clean up; if it was created and a later
+step failed, delete the release (not the tag) before re-running the `release` job.
+
 ## How to rehearse
 
 Dispatch the workflow from the branch to release; the default is a dry run:
