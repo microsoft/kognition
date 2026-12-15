@@ -23,6 +23,7 @@ state and execution results for that installation.
 | Reading, verifying, retaining and exporting audit evidence in Kubernetes mode | [Audit evidence](audit-evidence.md). |
 | Whether a cluster can host the aggregated action API | [Aggregation platform check](aggregation-platform-check.md). |
 | Installing, securing, monitoring and recovering the aggregated action API server | [Action API operations](action-api.md). |
+| What the first release claims, publishes and ships with as limits | [Release 0.1.0 preview](release-0-1-0-preview.md). |
 | Metrics, logs and opt-in traces | [Observability](../observability.md). |
 | Sample profile and evidence | [Sample matrix](../sample-matrix.md). |
 | Vulnerability reporting | [Security reporting policy](../../SECURITY.md). |

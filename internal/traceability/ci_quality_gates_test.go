@@ -185,6 +185,214 @@ func TestCISecurityScannerPinsReviewedVersion(test *testing.T) {
 	test.Fatal("required repository security scanner missing")
 }
 
+type dispatchTrigger struct {
+	Dispatch struct {
+		Inputs map[string]struct {
+			Default interface{} `json:"default"`
+		} `json:"inputs"`
+	} `json:"workflow_dispatch"`
+}
+
+// A manual dispatch is a dry run unless it says otherwise, and in a dry run nothing may log in to a registry or
+// push: a dispatch that published (the `latest` tag included) was the only way to try the workflow before.
+func TestReleaseDispatchIsADryRunThatNeverPublishes(test *testing.T) {
+	root, err := findRepoRoot()
+	if err != nil {
+		test.Fatal(err)
+	}
+	contents, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "release.yml"))
+	if err != nil {
+		test.Fatal(err)
+	}
+	var workflow struct {
+		// YAML reads the unquoted key `on` as the boolean true, which sigs.k8s.io/yaml spells "true".
+		On   dispatchTrigger `json:"on"`
+		True dispatchTrigger `json:"true"`
+		Jobs map[string]struct {
+			Steps []struct {
+				Name string            `json:"name"`
+				If   string            `json:"if"`
+				Uses string            `json:"uses"`
+				With map[string]string `json:"with"`
+				Run  string            `json:"run"`
+			} `json:"steps"`
+		} `json:"jobs"`
+	}
+	if err := yaml.Unmarshal(contents, &workflow); err != nil {
+		test.Fatal(err)
+	}
+	inputs := workflow.On.Dispatch.Inputs
+	if len(inputs) == 0 {
+		inputs = workflow.True.Dispatch.Inputs
+	}
+	if dryRun, ok := inputs["dry_run"]; !ok || dryRun.Default != true {
+		test.Fatalf("dry_run input = %+v, want one that defaults to true", dryRun)
+	}
+	const dry = "needs.resolve-tag.outputs.dry_run"
+	checked := 0
+	for name, job := range workflow.Jobs {
+		for _, step := range job.Steps {
+			label := name + " / " + step.Name + step.Uses
+			switch {
+			case strings.HasPrefix(step.Uses, "docker/login-action"),
+				strings.Contains(step.Run, "helm push"), strings.Contains(step.Run, "helm registry login"):
+				checked++
+				if !strings.Contains(step.If, dry) || !strings.Contains(step.If, "!= 'true'") {
+					test.Errorf("%s logs in or pushes but is not skipped in a dry run (if: %q)", label, step.If)
+				}
+			case strings.HasPrefix(step.Uses, "docker/build-push-action"):
+				checked++
+				for _, key := range []string{"push", "provenance", "sbom"} {
+					if !strings.Contains(step.With[key], dry) {
+						test.Errorf("%s: %s = %q does not depend on the dry run", label, key, step.With[key])
+					}
+				}
+				if !strings.Contains(step.With["outputs"], "cacheonly") {
+					test.Errorf("%s: a dry run must not export the image (outputs = %q)", label, step.With["outputs"])
+				}
+			case strings.Contains(step.Name, "Verify exact"):
+				checked++
+				if !strings.Contains(step.If, dry) {
+					test.Errorf("%s needs a pushed digest but is not skipped in a dry run", label)
+				}
+			}
+		}
+	}
+	if checked < 10 {
+		test.Fatalf("only %d publishing steps were found; the test no longer sees the workflow", checked)
+	}
+}
+
+// The tag becomes a Docker tag and a Helm chart version. Helm rejects what is not SemVer, but only after the images
+// were pushed and `latest` moved, so the first job must reject every non-SemVer tag.
+func TestReleaseTagMustBeStrictSemVer(test *testing.T) {
+	root, err := findRepoRoot()
+	if err != nil {
+		test.Fatal(err)
+	}
+	contents, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "release.yml"))
+	if err != nil {
+		test.Fatal(err)
+	}
+	var workflow struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				ID  string `json:"id"`
+				Run string `json:"run"`
+			} `json:"steps"`
+		} `json:"jobs"`
+	}
+	if err := yaml.Unmarshal(contents, &workflow); err != nil {
+		test.Fatal(err)
+	}
+	var pattern string
+	for _, step := range workflow.Jobs["resolve-tag"].Steps {
+		if step.ID != "t" {
+			continue
+		}
+		for _, line := range strings.Split(step.Run, "\n") {
+			if _, after, found := strings.Cut(line, `"$tag" =~ `); found {
+				pattern = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(after), "]]; then"))
+			}
+		}
+	}
+	if pattern == "" {
+		test.Fatal("resolve-tag no longer validates the tag with a regular expression")
+	}
+	expression, err := regexp.Compile(pattern)
+	if err != nil {
+		test.Fatalf("tag pattern %q: %v", pattern, err)
+	}
+	for _, valid := range []string{"0.1.0", "1.20.300", "0.1.0-rc.1", "0.1.0-rc-1", "0.0.0-dryrun.2", "1.0.0-0", "1.0.0-alpha.beta.1", "1.0.0-0a"} {
+		if !expression.MatchString(valid) {
+			test.Errorf("valid SemVer %q is rejected", valid)
+		}
+	}
+	for _, invalid := range []string{"0.1", "01.1.0", "1.01.0", "1.0.01", "0.1.0-", "0.1.0-rc..1", "0.1.0-rc.", "0.1.0-.rc", "0.1.0-01", "0.1.0-rc.01", "0.1.0+build", "v0.1.0", "0.1.0-rc_1", "latest", "0.1.0\n"} {
+		if expression.MatchString(invalid) {
+			test.Errorf("invalid SemVer %q is accepted", invalid)
+		}
+	}
+}
+
+// The chart job must test with the Helm that CI tests with (error text differs between versions, and a dry run on
+// 3.16 showed three regression failures), must fail when either regression suite fails (a PowerShell step reports
+// only its last command's exit code), and must be able to keep the packages, which live in a hidden directory.
+func TestReleaseChartJobGatesOnItsOwnTests(test *testing.T) {
+	root, err := findRepoRoot()
+	if err != nil {
+		test.Fatal(err)
+	}
+	type steps struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				Name string            `json:"name"`
+				Uses string            `json:"uses"`
+				With map[string]string `json:"with"`
+				Run  string            `json:"run"`
+			} `json:"steps"`
+		} `json:"jobs"`
+	}
+	load := func(name string) steps {
+		contents, err := os.ReadFile(filepath.Join(root, ".github", "workflows", name))
+		if err != nil {
+			test.Fatal(err)
+		}
+		var workflow steps
+		if err := yaml.Unmarshal(contents, &workflow); err != nil {
+			test.Fatal(err)
+		}
+		return workflow
+	}
+	ciHelm := ""
+	for _, job := range load("ci.yml").Jobs {
+		for _, step := range job.Steps {
+			if strings.HasPrefix(step.Uses, "azure/setup-helm@") {
+				ciHelm = step.With["version"]
+			}
+		}
+	}
+	if ciHelm == "" {
+		test.Fatal("ci.yml no longer pins a Helm version")
+	}
+	seen := map[string]bool{}
+	for _, step := range load("release.yml").Jobs["helm-chart"].Steps {
+		switch {
+		case strings.HasPrefix(step.Uses, "azure/setup-helm@"):
+			seen["helm"] = true
+			if step.With["version"] != ciHelm {
+				test.Errorf("release pins Helm %q, CI pins %q", step.With["version"], ciHelm)
+			}
+		case strings.Contains(step.Run, "helm-regression-tests.ps1"):
+			seen["suites"] = true
+			lines := strings.Split(strings.TrimSpace(step.Run), "\n")
+			suites := 0
+			for index, line := range lines {
+				if !strings.Contains(line, "helm-regression-tests.ps1") {
+					continue
+				}
+				suites++
+				if index+1 >= len(lines) || strings.TrimSpace(lines[index+1]) != "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }" {
+					test.Errorf("the suite on line %d is not followed by its own exit-code guard:\n%s", index+1, step.Run)
+				}
+			}
+			if suites != 2 {
+				test.Errorf("found %d regression suites, want 2", suites)
+			}
+		case strings.HasPrefix(step.Uses, "actions/upload-artifact@"):
+			seen["upload"] = true
+			if step.With["include-hidden-files"] != "true" || !strings.HasPrefix(step.With["path"], ".out/") {
+				test.Errorf("the chart upload must include hidden files for %q: %+v", step.With["path"], step.With)
+			}
+		}
+	}
+	for _, want := range []string{"helm", "suites", "upload"} {
+		if !seen[want] {
+			test.Errorf("the chart job no longer has its %s step", want)
+		}
+	}
+}
+
 func TestReleasePublishesChartImagesAndRuntimeProfiles(test *testing.T) {
 	root, err := findRepoRoot()
 	if err != nil {
@@ -308,7 +516,10 @@ func TestReleasePublishesChartImagesAndRuntimeProfiles(test *testing.T) {
 					}
 				}
 			}
-			if step.With["provenance"] != "true" || step.With["sbom"] != "true" || step.With["push"] != "true" {
+			// Provenance, SBOM and push are all on whenever the workflow publishes; a dry run turns them
+			// off together, and TestReleaseDispatchIsADryRunThatNeverPublishes holds that.
+			const publishing = "${{ needs.resolve-tag.outputs.dry_run != 'true' }}"
+			if step.With["provenance"] != publishing || step.With["sbom"] != publishing || step.With["push"] != publishing {
 				test.Errorf("%s weakened publication attestation", jobName)
 			}
 			if jobName == "runtime-agent-image" &&
