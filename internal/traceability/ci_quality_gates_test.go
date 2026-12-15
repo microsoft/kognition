@@ -263,6 +263,73 @@ func TestReleaseDispatchIsADryRunThatNeverPublishes(test *testing.T) {
 	}
 }
 
+// The chart job must test with the Helm that CI tests with (error text differs between versions, and a dry run on
+// 3.16 showed three regression failures), must fail when either regression suite fails (a PowerShell step reports
+// only its last command's exit code), and must be able to keep the packages, which live in a hidden directory.
+func TestReleaseChartJobGatesOnItsOwnTests(test *testing.T) {
+	root, err := findRepoRoot()
+	if err != nil {
+		test.Fatal(err)
+	}
+	type steps struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				Name string            `json:"name"`
+				Uses string            `json:"uses"`
+				With map[string]string `json:"with"`
+				Run  string            `json:"run"`
+			} `json:"steps"`
+		} `json:"jobs"`
+	}
+	load := func(name string) steps {
+		contents, err := os.ReadFile(filepath.Join(root, ".github", "workflows", name))
+		if err != nil {
+			test.Fatal(err)
+		}
+		var workflow steps
+		if err := yaml.Unmarshal(contents, &workflow); err != nil {
+			test.Fatal(err)
+		}
+		return workflow
+	}
+	ciHelm := ""
+	for _, job := range load("ci.yml").Jobs {
+		for _, step := range job.Steps {
+			if strings.HasPrefix(step.Uses, "azure/setup-helm@") {
+				ciHelm = step.With["version"]
+			}
+		}
+	}
+	if ciHelm == "" {
+		test.Fatal("ci.yml no longer pins a Helm version")
+	}
+	seen := map[string]bool{}
+	for _, step := range load("release.yml").Jobs["helm-chart"].Steps {
+		switch {
+		case strings.HasPrefix(step.Uses, "azure/setup-helm@"):
+			seen["helm"] = true
+			if step.With["version"] != ciHelm {
+				test.Errorf("release pins Helm %q, CI pins %q", step.With["version"], ciHelm)
+			}
+		case strings.Contains(step.Run, "helm-regression-tests.ps1"):
+			seen["suites"] = true
+			if strings.Count(step.Run, "$LASTEXITCODE") < strings.Count(step.Run, "helm-regression-tests.ps1") {
+				test.Errorf("each regression suite must be followed by an exit-code check:\n%s", step.Run)
+			}
+		case strings.HasPrefix(step.Uses, "actions/upload-artifact@"):
+			seen["upload"] = true
+			if step.With["include-hidden-files"] != "true" || !strings.HasPrefix(step.With["path"], ".out/") {
+				test.Errorf("the chart upload must include hidden files for %q: %+v", step.With["path"], step.With)
+			}
+		}
+	}
+	for _, want := range []string{"helm", "suites", "upload"} {
+		if !seen[want] {
+			test.Errorf("the chart job no longer has its %s step", want)
+		}
+	}
+}
+
 func TestReleasePublishesChartImagesAndRuntimeProfiles(test *testing.T) {
 	root, err := findRepoRoot()
 	if err != nil {

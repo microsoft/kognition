@@ -257,7 +257,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
         with:
-          version: v3.16.0
+          version: v3.19.0
       - name: Lint charts
         run: |
           # The default standalone render needs an explicit statement about authentication (ADR-0034).
@@ -273,7 +273,9 @@ jobs:
         shell: pwsh
         run: |
           ./deploy/helm/kognition/tests/helm-regression-tests.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./deploy/helm/kognition-knowledge-azuresearch/tests/helm-regression-tests.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package charts
         run: |
           python3 tools/distribution_notices.py charts
@@ -297,6 +299,7 @@ jobs:
         with:
           name: charts-${{ needs.resolve-tag.outputs.tag }}
           path: .out/*.tgz
+          include-hidden-files: "true"
           retention-days: 7
           if-no-files-found: error
       - name: Login to GHCR
