@@ -263,6 +263,58 @@ func TestReleaseDispatchIsADryRunThatNeverPublishes(test *testing.T) {
 	}
 }
 
+// The tag becomes a Docker tag and a Helm chart version. Helm rejects what is not SemVer, but only after the images
+// were pushed and `latest` moved, so the first job must reject every non-SemVer tag.
+func TestReleaseTagMustBeStrictSemVer(test *testing.T) {
+	root, err := findRepoRoot()
+	if err != nil {
+		test.Fatal(err)
+	}
+	contents, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "release.yml"))
+	if err != nil {
+		test.Fatal(err)
+	}
+	var workflow struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				ID  string `json:"id"`
+				Run string `json:"run"`
+			} `json:"steps"`
+		} `json:"jobs"`
+	}
+	if err := yaml.Unmarshal(contents, &workflow); err != nil {
+		test.Fatal(err)
+	}
+	var pattern string
+	for _, step := range workflow.Jobs["resolve-tag"].Steps {
+		if step.ID != "t" {
+			continue
+		}
+		for _, line := range strings.Split(step.Run, "\n") {
+			if _, after, found := strings.Cut(line, `"$tag" =~ `); found {
+				pattern = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(after), "]]; then"))
+			}
+		}
+	}
+	if pattern == "" {
+		test.Fatal("resolve-tag no longer validates the tag with a regular expression")
+	}
+	expression, err := regexp.Compile(pattern)
+	if err != nil {
+		test.Fatalf("tag pattern %q: %v", pattern, err)
+	}
+	for _, valid := range []string{"0.1.0", "1.20.300", "0.1.0-rc.1", "0.1.0-rc-1", "0.0.0-dryrun.2", "1.0.0-0", "1.0.0-alpha.beta.1", "1.0.0-0a"} {
+		if !expression.MatchString(valid) {
+			test.Errorf("valid SemVer %q is rejected", valid)
+		}
+	}
+	for _, invalid := range []string{"0.1", "01.1.0", "1.01.0", "1.0.01", "0.1.0-", "0.1.0-rc..1", "0.1.0-rc.", "0.1.0-.rc", "0.1.0-01", "0.1.0-rc.01", "0.1.0+build", "v0.1.0", "0.1.0-rc_1", "latest", "0.1.0\n"} {
+		if expression.MatchString(invalid) {
+			test.Errorf("invalid SemVer %q is accepted", invalid)
+		}
+	}
+}
+
 // The chart job must test with the Helm that CI tests with (error text differs between versions, and a dry run on
 // 3.16 showed three regression failures), must fail when either regression suite fails (a PowerShell step reports
 // only its last command's exit code), and must be able to keep the packages, which live in a hidden directory.
@@ -313,8 +365,19 @@ func TestReleaseChartJobGatesOnItsOwnTests(test *testing.T) {
 			}
 		case strings.Contains(step.Run, "helm-regression-tests.ps1"):
 			seen["suites"] = true
-			if strings.Count(step.Run, "$LASTEXITCODE") < strings.Count(step.Run, "helm-regression-tests.ps1") {
-				test.Errorf("each regression suite must be followed by an exit-code check:\n%s", step.Run)
+			lines := strings.Split(strings.TrimSpace(step.Run), "\n")
+			suites := 0
+			for index, line := range lines {
+				if !strings.Contains(line, "helm-regression-tests.ps1") {
+					continue
+				}
+				suites++
+				if index+1 >= len(lines) || strings.TrimSpace(lines[index+1]) != "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }" {
+					test.Errorf("the suite on line %d is not followed by its own exit-code guard:\n%s", index+1, step.Run)
+				}
+			}
+			if suites != 2 {
+				test.Errorf("found %d regression suites, want 2", suites)
 			}
 		case strings.HasPrefix(step.Uses, "actions/upload-artifact@"):
 			seen["upload"] = true
