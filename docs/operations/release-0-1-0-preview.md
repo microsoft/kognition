@@ -1,0 +1,92 @@
+---
+title: Release 0.1.0 preview
+description: What the first Kognition release is, which platforms it supports, what it publishes and the limits and open gates it ships with.
+---
+
+# Release 0.1.0 preview
+
+This page defines the first release. It states what the release claims and, as
+plainly, what it does not. Evidence behind a claim is linked or dated; a claim
+without evidence is listed as a limit.
+
+The release is a **preview of the `v1alpha1` APIs**. Resource definitions, the Helm
+values and the `kognitionctl` commands can change incompatibly in a later release.
+Nothing here is a production certification.
+
+## Supported targets
+
+| Target | Status | What backs it |
+| --- | --- | --- |
+| kind (local Kubernetes) | Supported | The `access-e2e`, `access-e2e-chart` and `action-api-e2e` workflows install the chart on a disposable kind cluster and exercise human access and the aggregated action API. |
+| AKS | Supported | [AKS setup](../getting-started/aks.md). The reviewed Cilium network profile is pinned in [Testing](../testing.md). The last AKS run used images from the aggregated action API slice 11, not this release. |
+| Standalone (Compose) | Supported | [Compose setup and recovery limits](../standalone-compose.md). |
+| EKS, GKE and other conformant clusters | **Not tested** | Expected to work through the generic Helm profile; see the caveats below. Nothing has been run on them. |
+
+### Caveats for clusters that were not tested
+
+- **The fresh installer requires Cilium.** `kognition-install` forces
+  `stdioIsolationProfile=cilium` and requires the `cilium.io/v2` API. The chart itself
+  defaults to the plain `network-policy` profile, so install with Helm directly to
+  avoid the installer's requirement.
+- **Network paths differ per platform.** The API server must reach the admission
+  webhooks and the aggregated action API. Rules for that path and for NetworkPolicy
+  enforcement are specific to each platform and are not verified here. Run the
+  [aggregation platform check](aggregation-platform-check.md) first.
+- **Nothing has run there.** Report the first install result as a qualification, not as
+  support.
+
+## What the release publishes
+
+Published by the `release` workflow on a `v*.*.*` tag, to `ghcr.io/microsoft`:
+
+- the container images the chart references (control plane, gateways, controllers,
+  the action server, `kognitionctl`, the runtime profiles and the knowledge ingester
+  and provider images), for `linux/amd64` and `linux/arm64`;
+- the three Helm charts, as OCI artifacts under `charts/`.
+
+Images carry build provenance and an SBOM. A manual dispatch of the workflow is a **dry
+run by default**: it builds every image without pushing, packages the charts and keeps
+them as a workflow artifact for seven days. Publishing requires a tag push or an explicit
+`dry_run: false`.
+
+## Known limits
+
+| Area | Limit |
+| --- | --- |
+| API stability | `v1alpha1`; breaking changes are allowed. |
+| Signatures | Release images and charts are not signed. Provenance and SBOM are attached to the images. [Artifact signing](../artifact-signing.md) covers Tool and Model artifacts only. |
+| Release notes and binaries | None. `kognitionctl` is distributed as an image and built from source. |
+| Uninstall | A full uninstall needs `kognitionctl retire-runtime-approvals`. Tombstones are held 90 days and block namespace and CRD deletion otherwise. See [Bootstrapping](../bootstrapping.md). |
+| Human access control | The remaining EPIC-0025 stories (US-0122, US-0123 and US-0124), rotation of the action server's CA and an enforced NetworkPolicy for the action server are open. See [Action API operations](action-api.md). |
+| Scale and upgrades | No scale qualification and no tested upgrade path between releases. |
+
+## Open gates
+
+These are tracked in `BACKLOG.md` and must be closed, or explicitly accepted by the
+owners, before the tag is pushed:
+
+| Gate | Source | State |
+| --- | --- | --- |
+| Current-candidate release acceptance | T-0186 | Open |
+| Reproducible runtime image matrix with fresh scans | T-0187 | Open |
+| Active GitOps update and recovery acceptance | T-0189 | Open |
+| Knowledge provider security gate | [Security gate backlog](../development-plans/features/knowledge-provider-execution/security-gate-backlog.md) | Blocked for production activation |
+| Security-owner review of the retirement design | [#98](https://github.com/microsoft/kognition/issues/98) | No sign-off on record |
+
+## Decisions the owners must make
+
+1. **The `latest` tag.** The workflow tags every image `latest` as well as the version.
+   Decide whether a preview should move `latest`.
+2. **Publication.** Pushing to GHCR is an external publication and needs explicit approval.
+3. **Whether the gates above block a preview** or are published as limits.
+
+## How to rehearse
+
+Dispatch the workflow from the branch to release; the default is a dry run:
+
+```bash
+gh workflow run release.yml --ref <branch> -f tag=0.0.0-dryrun.1
+```
+
+A dry run passes only when every image builds for both platforms, the chart lint,
+render and regression suites pass, and the packaged charts are attached to the run.
