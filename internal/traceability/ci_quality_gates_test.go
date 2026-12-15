@@ -185,6 +185,84 @@ func TestCISecurityScannerPinsReviewedVersion(test *testing.T) {
 	test.Fatal("required repository security scanner missing")
 }
 
+type dispatchTrigger struct {
+	Dispatch struct {
+		Inputs map[string]struct {
+			Default interface{} `json:"default"`
+		} `json:"inputs"`
+	} `json:"workflow_dispatch"`
+}
+
+// A manual dispatch is a dry run unless it says otherwise, and in a dry run nothing may log in to a registry or
+// push: a dispatch that published (the `latest` tag included) was the only way to try the workflow before.
+func TestReleaseDispatchIsADryRunThatNeverPublishes(test *testing.T) {
+	root, err := findRepoRoot()
+	if err != nil {
+		test.Fatal(err)
+	}
+	contents, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "release.yml"))
+	if err != nil {
+		test.Fatal(err)
+	}
+	var workflow struct {
+		// YAML reads the unquoted key `on` as the boolean true, which sigs.k8s.io/yaml spells "true".
+		On   dispatchTrigger `json:"on"`
+		True dispatchTrigger `json:"true"`
+		Jobs map[string]struct {
+			Steps []struct {
+				Name string            `json:"name"`
+				If   string            `json:"if"`
+				Uses string            `json:"uses"`
+				With map[string]string `json:"with"`
+				Run  string            `json:"run"`
+			} `json:"steps"`
+		} `json:"jobs"`
+	}
+	if err := yaml.Unmarshal(contents, &workflow); err != nil {
+		test.Fatal(err)
+	}
+	inputs := workflow.On.Dispatch.Inputs
+	if len(inputs) == 0 {
+		inputs = workflow.True.Dispatch.Inputs
+	}
+	if dryRun, ok := inputs["dry_run"]; !ok || dryRun.Default != true {
+		test.Fatalf("dry_run input = %+v, want one that defaults to true", dryRun)
+	}
+	const dry = "needs.resolve-tag.outputs.dry_run"
+	checked := 0
+	for name, job := range workflow.Jobs {
+		for _, step := range job.Steps {
+			label := name + " / " + step.Name + step.Uses
+			switch {
+			case strings.HasPrefix(step.Uses, "docker/login-action"),
+				strings.Contains(step.Run, "helm push"), strings.Contains(step.Run, "helm registry login"):
+				checked++
+				if !strings.Contains(step.If, dry) || !strings.Contains(step.If, "!= 'true'") {
+					test.Errorf("%s logs in or pushes but is not skipped in a dry run (if: %q)", label, step.If)
+				}
+			case strings.HasPrefix(step.Uses, "docker/build-push-action"):
+				checked++
+				for _, key := range []string{"push", "provenance", "sbom"} {
+					if !strings.Contains(step.With[key], dry) {
+						test.Errorf("%s: %s = %q does not depend on the dry run", label, key, step.With[key])
+					}
+				}
+				if !strings.Contains(step.With["outputs"], "cacheonly") {
+					test.Errorf("%s: a dry run must not export the image (outputs = %q)", label, step.With["outputs"])
+				}
+			case strings.Contains(step.Name, "Verify exact"):
+				checked++
+				if !strings.Contains(step.If, dry) {
+					test.Errorf("%s needs a pushed digest but is not skipped in a dry run", label)
+				}
+			}
+		}
+	}
+	if checked < 10 {
+		test.Fatalf("only %d publishing steps were found; the test no longer sees the workflow", checked)
+	}
+}
+
 func TestReleasePublishesChartImagesAndRuntimeProfiles(test *testing.T) {
 	root, err := findRepoRoot()
 	if err != nil {
@@ -308,7 +386,10 @@ func TestReleasePublishesChartImagesAndRuntimeProfiles(test *testing.T) {
 					}
 				}
 			}
-			if step.With["provenance"] != "true" || step.With["sbom"] != "true" || step.With["push"] != "true" {
+			// Provenance, SBOM and push are all on whenever the workflow publishes; a dry run turns them
+			// off together, and TestReleaseDispatchIsADryRunThatNeverPublishes holds that.
+			const publishing = "${{ needs.resolve-tag.outputs.dry_run != 'true' }}"
+			if step.With["provenance"] != publishing || step.With["sbom"] != publishing || step.With["push"] != publishing {
 				test.Errorf("%s weakened publication attestation", jobName)
 			}
 			if jobName == "runtime-agent-image" &&
