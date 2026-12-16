@@ -172,6 +172,10 @@ func Verify(ctx context.Context, admin client.Client, manifest Manifest) error {
 	return nil
 }
 
+// ErrControllerShutdownPending reports a controller Deployment that is stopped (zero replicas) but whose status has not
+// settled yet. It is transient, unlike a controller that is meant to run, and a caller that waits may retry it.
+var ErrControllerShutdownPending = errors.New("controller has not completed shutdown")
+
 func VerifyDrained(ctx context.Context, admin client.Client, manifest Manifest) error {
 	if manifest.Namespace == "" || manifest.Controller == "" || manifest.Controller == "default" || manifest.Deployment == "" || len(manifest.Namespaces) == 0 {
 		return errors.New("explicit controller identity and dedicated workload namespaces are required")
@@ -191,8 +195,14 @@ func VerifyDrained(ctx context.Context, admin client.Client, manifest Manifest) 
 		return err
 	}
 	if deployment.Name != "" {
-		if deployment.DeletionTimestamp != nil || deployment.Spec.Replicas == nil || *deployment.Spec.Replicas != 0 || deployment.Status.Replicas != 0 || deployment.Status.UpdatedReplicas != 0 || deployment.Status.ReadyReplicas != 0 || deployment.Status.AvailableReplicas != 0 || deployment.Status.ObservedGeneration != deployment.Generation {
+		// A controller that is meant to run, a Deployment that is going away, or a status ahead of its spec is a
+		// refusal. A stopped controller whose status has not caught up (it was just created, or its pods are still
+		// draining) is only pending, so a caller that waits can tell the two apart.
+		if deployment.DeletionTimestamp != nil || deployment.Spec.Replicas == nil || *deployment.Spec.Replicas != 0 || deployment.Status.ObservedGeneration > deployment.Generation {
 			return errors.New("controller has not completed shutdown")
+		}
+		if deployment.Status.Replicas != 0 || deployment.Status.UpdatedReplicas != 0 || deployment.Status.ReadyReplicas != 0 || deployment.Status.AvailableReplicas != 0 || deployment.Status.ObservedGeneration != deployment.Generation {
+			return ErrControllerShutdownPending
 		}
 	}
 	bindings := &rbacv1.RoleBindingList{}

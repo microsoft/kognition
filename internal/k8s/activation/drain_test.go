@@ -338,21 +338,31 @@ func TestVerifyDrainedControllerSnapshot(test *testing.T) {
 }
 
 func TestVerifyDrainedControllerShutdown(test *testing.T) {
-	for name, mutate := range map[string]func(*appsv1.Deployment){
-		"omitted-desired": func(deployment *appsv1.Deployment) { deployment.Spec.Replicas = nil },
-		"active-desired":  func(deployment *appsv1.Deployment) { deployment.Spec.Replicas = ptr.To(int32(1)) },
-		"current":         func(deployment *appsv1.Deployment) { deployment.Status.Replicas = 1 },
-		"updated":         func(deployment *appsv1.Deployment) { deployment.Status.UpdatedReplicas = 1 },
-		"ready":           func(deployment *appsv1.Deployment) { deployment.Status.ReadyReplicas = 1 },
-		"available":       func(deployment *appsv1.Deployment) { deployment.Status.AvailableReplicas = 1 },
-		"stale": func(deployment *appsv1.Deployment) {
-			deployment.Generation = 2
-			deployment.Status.ObservedGeneration = 1
-		},
-		"future": func(deployment *appsv1.Deployment) {
+	for name, scenario := range map[string]struct {
+		mutate  func(*appsv1.Deployment)
+		pending bool
+	}{
+		// A controller that is meant to run, or a Deployment that is going away, is a refusal.
+		"omitted-desired": {func(deployment *appsv1.Deployment) { deployment.Spec.Replicas = nil }, false},
+		"active-desired":  {func(deployment *appsv1.Deployment) { deployment.Spec.Replicas = ptr.To(int32(1)) }, false},
+		"future": {func(deployment *appsv1.Deployment) {
 			deployment.Generation = 1
 			deployment.Status.ObservedGeneration = 2
-		},
+		}, false},
+		// A stopped controller whose status has not caught up (just created, or pods still draining) is only
+		// pending: the bootstrap wait must be able to tell it from the cases above.
+		"current":   {func(deployment *appsv1.Deployment) { deployment.Status.Replicas = 1 }, true},
+		"updated":   {func(deployment *appsv1.Deployment) { deployment.Status.UpdatedReplicas = 1 }, true},
+		"ready":     {func(deployment *appsv1.Deployment) { deployment.Status.ReadyReplicas = 1 }, true},
+		"available": {func(deployment *appsv1.Deployment) { deployment.Status.AvailableReplicas = 1 }, true},
+		"stale": {func(deployment *appsv1.Deployment) {
+			deployment.Generation = 2
+			deployment.Status.ObservedGeneration = 1
+		}, true},
+		"not-yet-observed": {func(deployment *appsv1.Deployment) {
+			deployment.Generation = 1
+			deployment.Status.ObservedGeneration = 0
+		}, true},
 	} {
 		test.Run(name, func(test *testing.T) {
 			manifest, admin := fixture(test)
@@ -361,12 +371,16 @@ func TestVerifyDrainedControllerShutdown(test *testing.T) {
 					return err
 				}
 				if key.Name == "controller" {
-					mutate(object.(*appsv1.Deployment))
+					scenario.mutate(object.(*appsv1.Deployment))
 				}
 				return nil
 			}})
-			if err := VerifyDrained(context.Background(), wrapped, manifest); err == nil || !strings.Contains(err.Error(), "has not completed shutdown") {
+			err := VerifyDrained(context.Background(), wrapped, manifest)
+			if err == nil || !strings.Contains(err.Error(), "has not completed shutdown") {
 				test.Fatalf("accepted incomplete shutdown: %v", err)
+			}
+			if got := errors.Is(err, ErrControllerShutdownPending); got != scenario.pending {
+				test.Fatalf("errors.Is(err, ErrControllerShutdownPending) = %v, want %v: %v", got, scenario.pending, err)
 			}
 		})
 	}
