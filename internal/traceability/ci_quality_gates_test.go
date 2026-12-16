@@ -154,6 +154,65 @@ func TestWorkflowActionsArePinnedToFullLengthCommitSHAs(test *testing.T) {
 	}
 }
 
+// An unauthenticated pull from Docker Hub is rate limited per runner address, and a shared runner pool shares that
+// budget: service containers are pulled before any step runs, so when the limit is hit the whole job fails without
+// executing a test. A service or job container therefore names its registry and a digest, which also makes the image
+// the tests run against reproducible and checks the bytes whatever mirror served them.
+func TestWorkflowContainerImagesArePinnedAndAvoidAnonymousDockerHub(test *testing.T) {
+	root, err := findRepoRoot()
+	if err != nil {
+		test.Fatal(err)
+	}
+	files, err := filepath.Glob(filepath.Join(root, ".github", "workflows", "*.y*ml"))
+	if err != nil || len(files) == 0 {
+		test.Fatalf("no workflows found: %v", err)
+	}
+	pinned := regexp.MustCompile(`^([a-z0-9-]+(\.[a-z0-9-]+)+|localhost)(:[0-9]+)?/[a-z0-9._/-]+(:[A-Za-z0-9_.-]+)?@sha256:[0-9a-f]{64}$`)
+	dockerHub := []string{"docker.io/", "index.docker.io/", "registry-1.docker.io/"}
+	for _, file := range files {
+		contents, err := os.ReadFile(file)
+		if err != nil {
+			test.Fatal(err)
+		}
+		var workflow struct {
+			Jobs map[string]struct {
+				Container interface{} `json:"container"`
+				Services  map[string]struct {
+					Image string `json:"image"`
+				} `json:"services"`
+			} `json:"jobs"`
+		}
+		if err := yaml.Unmarshal(contents, &workflow); err != nil {
+			test.Fatalf("%s: %v", filepath.Base(file), err)
+		}
+		for name, job := range workflow.Jobs {
+			images := map[string]string{}
+			for service, definition := range job.Services {
+				images["service "+service] = definition.Image
+			}
+			switch container := job.Container.(type) {
+			case string:
+				images["container"] = container
+			case map[string]interface{}:
+				image, _ := container["image"].(string)
+				images["container"] = image
+			}
+			for what, image := range images {
+				if strings.Contains(image, "${{") {
+					continue
+				}
+				anonymous := false
+				for _, prefix := range dockerHub {
+					anonymous = anonymous || strings.HasPrefix(image, prefix)
+				}
+				if anonymous || !pinned.MatchString(image) {
+					test.Errorf("%s job %s %s uses %q; name a registry other than anonymous Docker Hub and pin a sha256 digest", filepath.Base(file), name, what, image)
+				}
+			}
+		}
+	}
+}
+
 func TestCISecurityScannerPinsReviewedVersion(test *testing.T) {
 	root, err := findRepoRoot()
 	if err != nil {

@@ -5,7 +5,7 @@ site artifact, using generated dependency provenance and emitted-file hashes.
 The broader installed build-tool inventory still has five unresolved components
 in Linux CI. Windows has the three JavaScript-package gaps listed below; Linux
 additionally installs two libvips shared-library packages without their native legal texts.
-The manifest supplies authenticated original text for 77 exact package versions
+The manifest supplies authenticated original text for 60 exact package versions
 across eight files. It does not establish that the dependency tree is fully cleared.
 
 ## Provenance
@@ -14,13 +14,19 @@ across eight files. It does not establish that the dependency tree is fully clea
   its SHA-256 digest, and an immutable upstream commit URL.
 - Release tags were resolved to full commit IDs. Source package manifests and
   published package metadata identify the corresponding versions and repositories.
-- Metadata-only published file listings confirmed that all 77 covered variants
+- Metadata-only published file listings confirmed that all 60 covered variants
   omit standalone license texts. No native binaries were downloaded.
 - Coverage includes locked Linux, macOS, Windows, Android, FreeBSD, OpenHarmony,
   and WebAssembly variants in the affected native package families, plus their
   missing-text WebAssembly runtime versions.
 - Shared files were byte-identical at each recorded release commit. Original
   copyright lines, whitespace, and complete legal text remain unchanged.
+- Rolldown 1.5.1 is covered by release commit `c2591e1ce0bcc1ec828fbdbbba338429e0c7b2c7`
+  (the commit of tag `v1.5.1`). Its `LICENSE` is byte-identical to the one recorded
+  for earlier releases, and the published manifests of all sixteen locked binding
+  variants name the same repository, version and MIT license. Fifteen variants ship
+  no legal file and are covered. `@rolldown/binding-wasm32-wasi@1.5.1` ships its
+  own `LICENSE`, so it needs no entry.
 - `boolbase@1.0.0` uses the author's 2015 license-addition commit
   `be0bcd8a4e917a0a5895e95b523fbbed05a64871`. Its package manifest still declares
   version `1.0.0`; its `index.js` Git blob is identical to the initial published
