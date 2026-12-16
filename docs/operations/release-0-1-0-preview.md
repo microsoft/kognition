@@ -54,8 +54,9 @@ marked as one and is not the latest release.
 Images carry build provenance and an SBOM. Each image is tagged with the release version.
 **Only a final release moves `latest`**, and only forward: a prerelease such as
 `0.1.0-rc.1`, or a final release older than one that already exists (a `0.1.1` backport
-after `0.2.0`), is reached by its own tag only. A real publish runs only from `main` or
-from a version tag, and publishes never overlap.
+after `0.2.0`), is reached by its own tag only. A prerelease is marked as one by its tag,
+so the backport is a normal release that is not the latest. A real publish runs only from
+`main` or from a version tag, and publishes queue one behind another.
 
 A manual dispatch of the workflow is a **dry run by default**: it builds every image
 without pushing, packages the charts, builds the archives and keeps the assembled release
@@ -122,11 +123,17 @@ These are tracked in `BACKLOG.md`. Decided 2026-12-15:
 
 ## If a publishing run fails
 
-Use "Re-run failed jobs": every upload overwrites its own artifact, and the images and
-charts are pushed again under the same tag. The GitHub Release is created last, as a
-draft that is made public only after every asset is attached. If the release step
-failed, delete the leftover draft (and the release, if it was published) before
-re-running the `release` job; the tag stays.
+**Re-run all jobs**, not "Re-run failed jobs". A retried job keeps the outputs of the jobs
+that succeeded, including the decision whether this release may move `latest`, and that
+decision can be stale if a newer release shipped in between. A real publish therefore
+refuses to continue in a later attempt unless `resolve-tag` ran again in it. A full re-run
+pushes the images and charts again under the same tag and replaces its own artifacts.
+
+The GitHub Release is created last, as a draft that is made public only after every asset
+is attached. If the release step failed, delete the leftover draft (and the release, if it
+was published) before re-running; the tag stays. A publish also refuses a tag that already
+exists on a different commit than the one being built, so a release cannot attach this
+build to other source.
 
 ## How to rehearse
 

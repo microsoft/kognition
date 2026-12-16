@@ -35,10 +35,12 @@ env:
 permissions:
   contents: read
 
-# Publishes are serialised and never cancelled: two final tags racing must not let the older one win `latest`.
+# Publishes are serialised and never cancelled: two final tags racing must not let the older one win `latest`. By
+# default only one run may wait and a newer one replaces it, so every pending publish is queued instead.
 # A dry run gets a group of its own, so dry runs can run side by side.
 concurrency:
   group: ${{ (github.event_name == 'push' || github.event.inputs.dry_run == 'false') && 'release-publish' || format('release-dry-{0}', github.run_id) }}
+  queue: max
   cancel-in-progress: false
 
 jobs:
@@ -50,6 +52,7 @@ jobs:
       tag: ${{ steps.t.outputs.tag }}
       dry_run: ${{ steps.t.outputs.dry_run }}
       latest: ${{ steps.t.outputs.latest }}
+      attempt: ${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - id: t
@@ -79,6 +82,16 @@ jobs:
           # Only a final release that is not older than an existing one moves `latest`. Listing the tags must succeed:
           # guessing "none exist" could move `latest` backwards.
           existing="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --paginate --jq '.[].ref')"
+          # The images, charts and archives are built from this commit. A release goes on the tag v$tag, and
+          # `gh release create --target` is ignored when that tag exists, so a tag that points elsewhere would
+          # attach this build to different source.
+          if [[ "$dry_run" != true ]] && grep -qx "refs/tags/v$tag" <<< "$existing"; then
+            tagged="$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/v$tag" --jq .sha)"
+            if [[ "$tagged" != "$GITHUB_SHA" ]]; then
+              echo "v$tag already points to $tagged, but this run builds $GITHUB_SHA" >&2
+              exit 1
+            fi
+          fi
           latest="$(bash .github/scripts/release-latest.sh "$tag" $existing)"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "dry_run=$dry_run" >> "$GITHUB_OUTPUT"
@@ -143,6 +156,17 @@ jobs:
             repository: kognition-ctl
             target: ctl
     steps:
+      - name: Refuse a reused release decision
+        if: needs.resolve-tag.outputs.dry_run != 'true'
+        env:
+          ATTEMPT: ${{ needs.resolve-tag.outputs.attempt }}
+          CURRENT: ${{ github.run_attempt }}
+        run: |
+          # "Re-run failed jobs" keeps resolve-tag's outputs, so `latest` could be a decision made before a newer release.
+          if [[ "$ATTEMPT" != "$CURRENT" ]]; then
+            echo "resolve-tag ran in attempt $ATTEMPT and this is attempt $CURRENT: its decision about latest may be stale. Re-run all jobs." >&2
+            exit 1
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
@@ -185,6 +209,17 @@ jobs:
             repository: kognition-agent-runtime-autogen
             profile: autogen
     steps:
+      - name: Refuse a reused release decision
+        if: needs.resolve-tag.outputs.dry_run != 'true'
+        env:
+          ATTEMPT: ${{ needs.resolve-tag.outputs.attempt }}
+          CURRENT: ${{ github.run_attempt }}
+        run: |
+          # "Re-run failed jobs" keeps resolve-tag's outputs, so `latest` could be a decision made before a newer release.
+          if [[ "$ATTEMPT" != "$CURRENT" ]]; then
+            echo "resolve-tag ran in attempt $ATTEMPT and this is attempt $CURRENT: its decision about latest may be stale. Re-run all jobs." >&2
+            exit 1
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
@@ -233,6 +268,17 @@ jobs:
       contents: read
       packages: write
     steps:
+      - name: Refuse a reused release decision
+        if: needs.resolve-tag.outputs.dry_run != 'true'
+        env:
+          ATTEMPT: ${{ needs.resolve-tag.outputs.attempt }}
+          CURRENT: ${{ github.run_attempt }}
+        run: |
+          # "Re-run failed jobs" keeps resolve-tag's outputs, so `latest` could be a decision made before a newer release.
+          if [[ "$ATTEMPT" != "$CURRENT" ]]; then
+            echo "resolve-tag ran in attempt $ATTEMPT and this is attempt $CURRENT: its decision about latest may be stale. Re-run all jobs." >&2
+            exit 1
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
@@ -403,6 +449,17 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - name: Refuse a reused release decision
+        if: needs.resolve-tag.outputs.dry_run != 'true'
+        env:
+          ATTEMPT: ${{ needs.resolve-tag.outputs.attempt }}
+          CURRENT: ${{ github.run_attempt }}
+        run: |
+          # "Re-run failed jobs" keeps resolve-tag's outputs, so `latest` could be a decision made before a newer release.
+          if [[ "$ATTEMPT" != "$CURRENT" ]]; then
+            echo "resolve-tag ran in attempt $ATTEMPT and this is attempt $CURRENT: its decision about latest may be stale. Re-run all jobs." >&2
+            exit 1
+          fi
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: binaries-*
@@ -441,10 +498,16 @@ jobs:
           LATEST: ${{ needs.resolve-tag.outputs.latest }}
         run: |
           set -euo pipefail
+          # A prerelease is marked by the tag's suffix; being the latest release is a separate question (a final
+          # backport, 0.1.1 after 0.2.0, is neither).
+          flags=()
+          if [[ "$TAG" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
           if [[ "$LATEST" == true ]]; then
-            flags=(--latest)
+            flags+=(--latest)
           else
-            flags=(--prerelease --latest=false)
+            flags+=(--latest=false)
           fi
           cat > notes.md <<EOF
           Kognition $TAG. The APIs are v1alpha1 and can change incompatibly in a later release.

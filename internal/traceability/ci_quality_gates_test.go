@@ -586,7 +586,7 @@ func TestReleaseAttachesDownloadableBinaries(test *testing.T) {
 	checksums, attest, create := -1, -1, -1
 	for index, step := range release.Steps {
 		switch {
-		case strings.Contains(step.Run, "gh release create"):
+		case runsGHRelease(step.Run, "create"):
 			create = index
 		case strings.Contains(step.Run, "sha256sum --"):
 			checksums = index
@@ -600,16 +600,16 @@ func TestReleaseAttachesDownloadableBinaries(test *testing.T) {
 	for name, job := range workflow.Jobs {
 		for _, step := range job.Steps {
 			if strings.HasPrefix(step.Uses, "actions/upload-artifact@") && step.With["overwrite"] != "true" {
-				// "Re-run failed jobs" repeats a job inside the same run, and a v4 artifact name can be used once per run.
+				// A re-run repeats jobs inside the same run, and a v4 artifact name can be used once per run.
 				test.Errorf("%s / %s must overwrite, or a re-run of a failed job cannot upload again", name, step.Name)
 			}
-			if strings.Contains(step.Run, "gh release") || strings.HasPrefix(step.Uses, "actions/attest-build-provenance@") {
+			if runsGHRelease(step.Run, "") || strings.HasPrefix(step.Uses, "actions/attest-build-provenance@") {
 				publications++
 				if name != "release" || step.If != publishing {
 					test.Errorf("%s / %s publishes but is not confined to a real release (if: %q)", name, step.Name, step.If)
 				}
 			}
-			if strings.Contains(step.Run, "gh release create") {
+			if runsGHRelease(step.Run, "create") {
 				for _, want := range []string{"--prerelease", "--latest=false", `"$LATEST"`, "SHA256SUMS"} {
 					if !strings.Contains(step.Run, want) {
 						test.Errorf("the release step lacks %q", want)
