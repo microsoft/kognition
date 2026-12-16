@@ -1,0 +1,129 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+
+name: Image scan
+
+# Scans every image the release publishes, as built from the current source, for vulnerabilities. The source scan in
+# ci.yml reads manifests and ignores unfixed findings; this one reads the installed packages of the built image, and
+# it is unsuppressed: no ignore file. A fixable HIGH or CRITICAL finding fails it; every finding of every severity,
+# fixed or not, is kept as a JSON report. Only linux/amd64 is built and scanned; the arm64 images are not. Dependencies
+# age, so it also runs weekly. A base-image advisory that appeared after the last merge can fail an unrelated pull
+# request that touches these paths, so do not make this a required check without a wrapper job that always reports.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * 1"
+  pull_request:
+    paths:
+      - Dockerfile
+      - go.mod
+      - go.sum
+      - runtime/**
+      - .github/workflows/image-scan.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-scan-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: migrate, kind: go, target: migrate}
+          - {name: apiserver, kind: go, target: apiserver}
+          - {name: controller, kind: go, target: controller}
+          - {name: ctl, kind: go, target: ctl}
+          - {name: k8s-controller, kind: go, target: k8s-controller}
+          - {name: memory-service, kind: go, target: memory-service}
+          - {name: memory-policy-gateway, kind: go, target: memory-policy-gateway}
+          - {name: tool-gateway, kind: go, target: tool-gateway}
+          - {name: model-gateway, kind: go, target: model-gateway}
+          - {name: agent-communication-gateway, kind: go, target: agent-communication-gateway}
+          - {name: intent-gateway, kind: go, target: intent-gateway}
+          - {name: knowledge-gateway, kind: go, target: knowledge-gateway}
+          - {name: action-server, kind: go, target: action-server}
+          - {name: knowledge-azuresearch, kind: go, target: knowledge-azuresearch}
+          - {name: knowledge-pgvector, kind: go, target: knowledge-pgvector}
+          - {name: workload-identity-proxy, kind: go, target: workload-identity-proxy}
+          - {name: runtime-native, kind: runtime, profile: native}
+          - {name: runtime-autogen, kind: runtime, profile: autogen}
+          - {name: kb-ingester, kind: ingester}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - name: Build a control-plane image
+        if: matrix.kind == 'go'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: Dockerfile
+          target: ${{ matrix.target }}
+          platforms: linux/amd64
+          load: true
+          push: false
+          provenance: false
+          tags: kogscan/${{ matrix.name }}:ci
+      - name: Build a runtime image
+        if: matrix.kind == 'runtime'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: runtime/agent/Dockerfile
+          build-args: |
+            KOGNITION_RUNTIME_PROFILE=${{ matrix.profile }}
+            KOGNITION_NOTICE_STRICT=true
+          platforms: linux/amd64
+          load: true
+          push: false
+          provenance: false
+          tags: kogscan/${{ matrix.name }}:ci
+      - name: Build the ingester image
+        if: matrix.kind == 'ingester'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: runtime/ingester/Dockerfile
+          build-args: KOGNITION_NOTICE_STRICT=true
+          platforms: linux/amd64
+          load: true
+          push: false
+          provenance: false
+          tags: kogscan/${{ matrix.name }}:ci
+      - name: Report every finding
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        with:
+          version: v0.74.0
+          scan-type: image
+          image-ref: kogscan/${{ matrix.name }}:ci
+          scanners: vuln
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: false
+          format: json
+          output: trivy-${{ matrix.name }}.json
+          exit-code: "0"
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: image-scan-${{ matrix.name }}
+          path: trivy-${{ matrix.name }}.json
+          retention-days: 30
+          if-no-files-found: warn
+      - name: Fail on fixable HIGH and CRITICAL findings
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        with:
+          version: v0.74.0
+          scan-type: image
+          image-ref: kogscan/${{ matrix.name }}:ci
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          format: table
+          exit-code: "1"
