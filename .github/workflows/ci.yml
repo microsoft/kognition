@@ -150,7 +150,10 @@ jobs:
     needs: proto
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        # The digest is the pgvector image the chart ships (PostgreSQL 16). It is pulled through Google's public
+        # Docker Hub mirror because anonymous pulls from Docker Hub are rate limited per runner address and a
+        # service container fails the whole job before any step runs. The digest is checked whatever served it.
+        image: mirror.gcr.io/pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
         env:
           POSTGRES_USER: kognition
           POSTGRES_PASSWORD: kognition
@@ -191,7 +194,8 @@ jobs:
     needs: proto
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        # See the test job: the shipped pgvector digest through a public mirror, not an anonymous Docker Hub pull.
+        image: mirror.gcr.io/pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
         env:
           POSTGRES_USER: kognition
           POSTGRES_PASSWORD: kognition
