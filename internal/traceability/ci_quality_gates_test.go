@@ -263,6 +263,69 @@ func TestReleaseDispatchIsADryRunThatNeverPublishes(test *testing.T) {
 	}
 }
 
+// `latest` is what an unpinned pull resolves to, so only a final release may move it: a prerelease such as 0.1.0-rc.1
+// must not. Every build step must gate each `latest` tag on the resolve-tag output, and that output must be false
+// for any tag with a prerelease part.
+func TestOnlyAFinalReleaseMovesLatest(test *testing.T) {
+	root, err := findRepoRoot()
+	if err != nil {
+		test.Fatal(err)
+	}
+	contents, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "release.yml"))
+	if err != nil {
+		test.Fatal(err)
+	}
+	var workflow struct {
+		Jobs map[string]struct {
+			Outputs map[string]string `json:"outputs"`
+			Steps   []struct {
+				ID   string            `json:"id"`
+				Uses string            `json:"uses"`
+				With map[string]string `json:"with"`
+				Run  string            `json:"run"`
+			} `json:"steps"`
+		} `json:"jobs"`
+	}
+	if err := yaml.Unmarshal(contents, &workflow); err != nil {
+		test.Fatal(err)
+	}
+	resolve := workflow.Jobs["resolve-tag"]
+	if resolve.Outputs["latest"] != "${{ steps.t.outputs.latest }}" {
+		test.Errorf("resolve-tag must expose a latest output, has %q", resolve.Outputs["latest"])
+	}
+	for _, step := range resolve.Steps {
+		if step.ID != "t" {
+			continue
+		}
+		for _, want := range []string{`latest=false`, `"$tag" != *-*`, `latest=true`, `"latest=$latest" >> "$GITHUB_OUTPUT"`} {
+			if !strings.Contains(step.Run, want) {
+				test.Errorf("resolve-tag does not compute latest from the prerelease part (missing %q)", want)
+			}
+		}
+	}
+	const gate = "needs.resolve-tag.outputs.latest == 'true'"
+	checked := 0
+	for name, job := range workflow.Jobs {
+		for _, step := range job.Steps {
+			if !strings.HasPrefix(step.Uses, "docker/build-push-action@") {
+				continue
+			}
+			for _, line := range strings.Split(step.With["tags"], "\n") {
+				if !strings.Contains(line, ":latest") {
+					continue
+				}
+				checked++
+				if !strings.Contains(line, gate) {
+					test.Errorf("%s: a latest tag is not gated on a final release: %q", name, strings.TrimSpace(line))
+				}
+			}
+		}
+	}
+	if checked < 5 {
+		test.Fatalf("only %d latest tags were found; the test no longer sees the workflow", checked)
+	}
+}
+
 // The tag becomes a Docker tag and a Helm chart version. Helm rejects what is not SemVer, but only after the images
 // were pushed and `latest` moved, so the first job must reject every non-SemVer tag.
 func TestReleaseTagMustBeStrictSemVer(test *testing.T) {
@@ -510,10 +573,15 @@ func TestReleasePublishesChartImagesAndRuntimeProfiles(test *testing.T) {
 			}
 			found = true
 			for _, repository := range []string{"repository", "name"} {
-				for _, tag := range []string{"${{ needs.resolve-tag.outputs.tag }}", "latest"} {
-					if !strings.Contains(step.With["tags"], "/${{ matrix."+repository+" }}:"+tag) {
-						test.Errorf("%s omits %s tag for %s", jobName, tag, repository)
-					}
+				if !strings.Contains(step.With["tags"], "/${{ matrix."+repository+" }}:${{ needs.resolve-tag.outputs.tag }}") {
+					test.Errorf("%s omits the version tag for %s", jobName, repository)
+				}
+				latest := false
+				for _, line := range strings.Split(step.With["tags"], "\n") {
+					latest = latest || (strings.Contains(line, ":latest") && strings.Contains(line, "matrix."+repository))
+				}
+				if !latest {
+					test.Errorf("%s omits the latest tag for %s", jobName, repository)
 				}
 			}
 			// Provenance, SBOM and push are all on whenever the workflow publishes; a dry run turns them

@@ -40,6 +40,7 @@ jobs:
     outputs:
       tag: ${{ steps.t.outputs.tag }}
       dry_run: ${{ steps.t.outputs.dry_run }}
+      latest: ${{ steps.t.outputs.latest }}
     steps:
       - id: t
         env:
@@ -58,8 +59,14 @@ jobs:
             echo "tag '$tag' is not a semantic version" >&2
             exit 1
           fi
+          # Only a final release moves `latest`; a prerelease (0.1.0-rc.1) is reached by its own tag only.
+          latest=false
+          if [[ "$tag" != *-* ]]; then
+            latest=true
+          fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "dry_run=$dry_run" >> "$GITHUB_OUTPUT"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
 
   images:
     needs: resolve-tag
@@ -141,9 +148,9 @@ jobs:
           sbom: ${{ needs.resolve-tag.outputs.dry_run != 'true' }}
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ matrix.repository }}:${{ needs.resolve-tag.outputs.tag }}
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ matrix.repository }}:latest
+            ${{ needs.resolve-tag.outputs.latest == 'true' && format('{0}/{1}/{2}:latest', env.REGISTRY, env.IMAGE_NAMESPACE, matrix.repository) || '' }}
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ matrix.name }}:${{ needs.resolve-tag.outputs.tag }}
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ matrix.name }}:latest
+            ${{ needs.resolve-tag.outputs.latest == 'true' && format('{0}/{1}/{2}:latest', env.REGISTRY, env.IMAGE_NAMESPACE, matrix.name) || '' }}
 
   runtime-agent-image:
     needs: resolve-tag
@@ -186,9 +193,9 @@ jobs:
           sbom: ${{ needs.resolve-tag.outputs.dry_run != 'true' }}
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ matrix.repository }}:${{ needs.resolve-tag.outputs.tag }}
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ matrix.repository }}:latest
+            ${{ needs.resolve-tag.outputs.latest == 'true' && format('{0}/{1}/{2}:latest', env.REGISTRY, env.IMAGE_NAMESPACE, matrix.repository) || '' }}
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ matrix.name }}:${{ needs.resolve-tag.outputs.tag }}
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ matrix.name }}:latest
+            ${{ needs.resolve-tag.outputs.latest == 'true' && format('{0}/{1}/{2}:latest', env.REGISTRY, env.IMAGE_NAMESPACE, matrix.name) || '' }}
       - name: Verify exact runtime image platforms
         if: needs.resolve-tag.outputs.dry_run != 'true'
         env:
@@ -232,7 +239,7 @@ jobs:
           sbom: ${{ needs.resolve-tag.outputs.dry_run != 'true' }}
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/kognition-kb-ingester:${{ needs.resolve-tag.outputs.tag }}
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/kognition-kb-ingester:latest
+            ${{ needs.resolve-tag.outputs.latest == 'true' && format('{0}/{1}/kognition-kb-ingester:latest', env.REGISTRY, env.IMAGE_NAMESPACE) || '' }}
       - name: Verify exact ingester image platforms
         if: needs.resolve-tag.outputs.dry_run != 'true'
         env:

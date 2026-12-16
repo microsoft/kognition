@@ -44,10 +44,16 @@ Published by the `release` workflow on a `v*.*.*` tag, to `ghcr.io/microsoft`:
   and provider images), for `linux/amd64` and `linux/arm64`;
 - the three Helm charts, as OCI artifacts under `charts/`.
 
-Images carry build provenance and an SBOM. A manual dispatch of the workflow is a **dry
+Images carry build provenance and an SBOM. Each image is tagged with the release version.
+**Only a final release moves `latest`**: a prerelease such as `0.1.0-rc.1` is reached
+by its own tag only. A manual dispatch of the workflow is a **dry
 run by default**: it builds every image without pushing, packages the charts and keeps
 them as a workflow artifact for seven days. Publishing requires a tag push or an explicit
 `dry_run: false`.
+
+The release is a set of packages that users download and install, not a running
+service: it is qualified by installing from the published packages, not by operating a
+hosted instance.
 
 ## Known limits
 
@@ -62,23 +68,22 @@ them as a workflow artifact for seven days. Publishing requires a tag push or an
 
 ## Open gates
 
-These are tracked in `BACKLOG.md` and must be closed, or explicitly accepted by the
-owners, before the tag is pushed:
+These are tracked in `BACKLOG.md`. Decided 2026-12-15:
 
-| Gate | Source | State |
-| --- | --- | --- |
-| Current-candidate release acceptance | T-0186 | Open |
-| Reproducible runtime image matrix with fresh scans | T-0187 | Open |
-| Active GitOps update and recovery acceptance | T-0189 | Open |
-| Knowledge provider security gate | [Security gate backlog](../development-plans/features/knowledge-provider-execution/security-gate-backlog.md) | Blocked for production activation |
-| Security-owner review of the retirement design | [#98](https://github.com/microsoft/kognition/issues/98) | No sign-off on record |
+| Gate | Source | Decision | State |
+| --- | --- | --- | --- |
+| Current-candidate release acceptance | T-0186 | Must close before the tag | Open |
+| Reproducible runtime image matrix with fresh scans | T-0187 | Must close before the tag | Open |
+| Active GitOps update and recovery acceptance | T-0189 | Ships as a stated limit | Open |
+| Knowledge provider security gate | [Security gate backlog](../development-plans/features/knowledge-provider-execution/security-gate-backlog.md) | Blocks the knowledge-provider features: they are not part of the supported preview until it closes | Blocked for production activation |
+| Security-owner review of the retirement design | [#98](https://github.com/microsoft/kognition/issues/98) | Ships as a stated limit | No sign-off on record |
 
-## Decisions the owners must make
+## Decisions
 
-1. **The `latest` tag.** The workflow tags every image `latest` as well as the version.
-   Decide whether a preview should move `latest`.
-2. **Publication.** Pushing to GHCR is an external publication and needs explicit approval.
-3. **Whether the gates above block a preview** or are published as limits.
+1. **The `latest` tag.** Only a final release moves it (decided 2026-12-15).
+2. **Publication.** Pushing to GHCR is an external publication and needs explicit
+   approval each time, including for a release candidate.
+3. **Gates.** As in the table above.
 
 ## How to rehearse
 
