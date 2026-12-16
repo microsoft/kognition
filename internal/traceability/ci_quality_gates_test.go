@@ -33,8 +33,8 @@ func TestReleaseGoToolchainIncludesSecurityFixes(test *testing.T) {
 				pattern = `(?m)^go ([0-9]+\.[0-9]+\.[0-9]+)$`
 			}
 			match := regexp.MustCompile(pattern).FindStringSubmatch(string(body))
-			if len(match) != 2 || !version.IsValid("go"+match[1]) || version.Compare("go"+match[1], "go1.26.11") < 0 {
-				test.Fatal("release toolchain must include the Go 1.26.11 security fixes")
+			if len(match) != 2 || !version.IsValid("go"+match[1]) || version.Compare("go"+match[1], "go1.26.12") < 0 {
+				test.Fatal("release toolchain must include the Go 1.26.12 security fixes (the five fixable standard-library HIGH advisories CVE-2026-97044, -97047, -97048, -97049 and -97053)")
 			}
 		})
 	}

@@ -1,6 +1,6 @@
 module github.com/kognition-ai/kognition
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/Azure/azure-sdk-for-go/sdk/azcore v1.20.0
