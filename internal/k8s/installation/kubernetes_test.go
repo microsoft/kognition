@@ -505,6 +505,72 @@ func TestBootstrapReadinessRetriesOnlyWhileDrained(test *testing.T) {
 	}
 }
 
+func TestBootstrapReadinessWaitsForAStoppedControllerToSettle(test *testing.T) {
+	// Right after the chart is installed the controller Deployment is already stopped (zero replicas), but its status
+	// has not been observed yet. That is not an unsafe state, so the wait must outlast it.
+	settling := fmt.Errorf("deployment kognition-k8s-controller: %w", activation.ErrControllerShutdownPending)
+	drains := 0
+	err := waitForBootstrap(context.Background(), time.Millisecond, time.Second, func(context.Context) error {
+		drains++
+		if drains < 3 {
+			return settling
+		}
+		return nil
+	}, func(context.Context) error { return nil })
+	if err != nil || drains != 3 {
+		test.Fatalf("a controller that was still settling failed the bootstrap: drains=%d, %v", drains, err)
+	}
+
+	// A controller that never settles still fails, with the cause preserved.
+	err = waitForBootstrap(context.Background(), time.Millisecond, 20*time.Millisecond, func(context.Context) error {
+		return settling
+	}, func(context.Context) error { return nil })
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, activation.ErrControllerShutdownPending) {
+		test.Fatalf("a controller that never settled was not reported with its cause: %v", err)
+	}
+
+	// Anything else the drained check reports is still fatal immediately.
+	unsafe := errors.New("controller running")
+	attempts := 0
+	err = waitForBootstrap(context.Background(), time.Millisecond, time.Second, func(context.Context) error {
+		attempts++
+		return unsafe
+	}, func(context.Context) error { return nil })
+	if !errors.Is(err, unsafe) || attempts != 1 {
+		test.Fatalf("an unsafe state was retried: attempts=%d, %v", attempts, err)
+	}
+
+	// A refusal that follows a settling read must not be reported as one: the earlier, transient condition says
+	// nothing about why the bootstrap stopped.
+	attempts = 0
+	err = waitForBootstrap(context.Background(), time.Millisecond, time.Second, func(context.Context) error {
+		attempts++
+		if attempts == 1 {
+			return settling
+		}
+		return unsafe
+	}, func(context.Context) error { return nil })
+	if !errors.Is(err, unsafe) || errors.Is(err, activation.ErrControllerShutdownPending) || attempts != 2 {
+		test.Fatalf("a refusal after a settling read carried the stale pending cause: attempts=%d, %v", attempts, err)
+	}
+}
+
+func TestBootstrapReadinessKeepsPendingCauseWhenTheDeadlineInterruptsADrainRead(test *testing.T) {
+	settling := fmt.Errorf("deployment kognition-k8s-controller: %w", activation.ErrControllerShutdownPending)
+	attempts := 0
+	err := waitForBootstrap(context.Background(), time.Millisecond, 30*time.Millisecond, func(ctx context.Context) error {
+		attempts++
+		if attempts == 1 {
+			return settling
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}, func(context.Context) error { return nil })
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, activation.ErrControllerShutdownPending) {
+		test.Fatalf("a read cut short by the deadline dropped the shutdown cause: attempts=%d, %v", attempts, err)
+	}
+}
+
 func TestBootstrapReadinessPreservesTerminationCause(test *testing.T) {
 	for _, scenario := range []string{"timeout", "canceled"} {
 		test.Run(scenario, func(test *testing.T) {

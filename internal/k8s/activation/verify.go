@@ -172,6 +172,10 @@ func Verify(ctx context.Context, admin client.Client, manifest Manifest) error {
 	return nil
 }
 
+// ErrControllerShutdownPending reports a controller Deployment that is stopped (zero replicas) but whose status has not
+// settled yet. It is transient, unlike a controller that is meant to run, and a caller that waits may retry it.
+var ErrControllerShutdownPending = errors.New("controller has not completed shutdown")
+
 func VerifyDrained(ctx context.Context, admin client.Client, manifest Manifest) error {
 	if manifest.Namespace == "" || manifest.Controller == "" || manifest.Controller == "default" || manifest.Deployment == "" || len(manifest.Namespaces) == 0 {
 		return errors.New("explicit controller identity and dedicated workload namespaces are required")
@@ -190,10 +194,15 @@ func VerifyDrained(ctx context.Context, admin client.Client, manifest Manifest) 
 	if err := admin.Get(ctx, client.ObjectKey{Namespace: manifest.Namespace, Name: manifest.Deployment}, deployment); err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
+	settling := false
 	if deployment.Name != "" {
-		if deployment.DeletionTimestamp != nil || deployment.Spec.Replicas == nil || *deployment.Spec.Replicas != 0 || deployment.Status.Replicas != 0 || deployment.Status.UpdatedReplicas != 0 || deployment.Status.ReadyReplicas != 0 || deployment.Status.AvailableReplicas != 0 || deployment.Status.ObservedGeneration != deployment.Generation {
+		// A controller that is meant to run, a Deployment that is going away, or a status ahead of its spec is a
+		// refusal. A stopped controller whose status has not caught up (it was just created, or its pods are still
+		// draining) is only pending, so a caller that waits can tell the two apart.
+		if deployment.DeletionTimestamp != nil || deployment.Spec.Replicas == nil || *deployment.Spec.Replicas != 0 || deployment.Status.ObservedGeneration > deployment.Generation {
 			return errors.New("controller has not completed shutdown")
 		}
+		settling = deployment.Status.Replicas != 0 || deployment.Status.UpdatedReplicas != 0 || deployment.Status.ReadyReplicas != 0 || deployment.Status.AvailableReplicas != 0 || deployment.Status.ObservedGeneration != deployment.Generation
 	}
 	bindings := &rbacv1.RoleBindingList{}
 	if err := admin.List(ctx, bindings); err != nil {
@@ -222,6 +231,11 @@ func VerifyDrained(ctx context.Context, admin client.Client, manifest Manifest) 
 		if !safeSharedRole(role) {
 			return fmt.Errorf("unexpected shared controller grant %s: role rules exceed discovery and self-access review", binding.Name)
 		}
+	}
+	// Grants are checked first so a controller that never settles cannot hide one that must be revoked. Pods are
+	// still draining while the status settles, so they are left to a later read.
+	if settling {
+		return ErrControllerShutdownPending
 	}
 	pods := &corev1.PodList{}
 	if err := admin.List(ctx, pods); err != nil {
@@ -288,7 +302,13 @@ func VerifyDrained(ctx context.Context, admin client.Client, manifest Manifest) 
 								stoppedStatus = false
 							}
 						}
-						if owner != nil && owner.APIVersion == "apps/v1" && owner.Kind == "Deployment" && owner.Name == deployment.Name && owner.UID == deployment.UID && replicasErr == nil && currentErr == nil && observedErr == nil && found && currentFound && observedFound && replicas == 0 && current == 0 && stoppedStatus && object.GetGeneration() > 0 && observed == object.GetGeneration() {
+						// The API omits status.observedGeneration until the ReplicaSet controller first reports it, which can
+						// happen after the Deployment is already observed. An unobserved, stopped ReplicaSet owned by the
+						// stopped Deployment is pending; it only passes once its status has settled.
+						if owner != nil && owner.APIVersion == "apps/v1" && owner.Kind == "Deployment" && owner.Name == deployment.Name && owner.UID == deployment.UID && replicasErr == nil && currentErr == nil && observedErr == nil && found && currentFound && replicas == 0 && current == 0 && stoppedStatus && object.GetGeneration() > 0 && observed <= object.GetGeneration() {
+							if !observedFound || observed != object.GetGeneration() {
+								settling = true
+							}
 							continue
 						}
 					}
@@ -299,6 +319,9 @@ func VerifyDrained(ctx context.Context, admin client.Client, manifest Manifest) 
 				return errors.New("controller Deployment disappeared during drain verification")
 			}
 		}
+	}
+	if settling {
+		return ErrControllerShutdownPending
 	}
 	return nil
 }
