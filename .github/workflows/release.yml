@@ -3,10 +3,12 @@
 
 name: Release
 
-# Publishes container images and Helm charts on tag push (v*.*.*).
-# Manual dispatch is also supported, and it is a dry run by default: it builds every image for both
-# architectures and lints, tests and packages the charts, but pushes nothing and logs in to no registry.
-# Pass dry_run=false to publish from a dispatch.
+# Publishes, on a tag push (v*.*.*): the container images and Helm charts (to GHCR), and a GitHub Release with the
+# kognitionctl and kognition-install archives for six platforms, the chart packages and SHA256SUMS, attested.
+# Manual dispatch is also supported, and it is a dry run by default: it builds every image for both architectures,
+# lints, tests and packages the charts and builds the archives, but pushes, tags and releases nothing and logs in to no
+# registry (the assembled release assets are kept as a workflow artifact). Pass dry_run=false to publish from a
+# dispatch; a real publish is refused from any ref other than main or a version tag.
 #
 # T-0186: control-plane images (apiserver, controller-manager, k8s-controller, memory-service, ctl)
 # T-0187: runtime adapter image (runtime-agent, Python)
@@ -33,21 +35,34 @@ env:
 permissions:
   contents: read
 
+# Publishes are serialised and never cancelled: two final tags racing must not let the older one win `latest`. By
+# default only one run may wait and a newer one replaces it, so every pending publish is queued instead.
+# A dry run gets a group of its own, so dry runs can run side by side.
+concurrency:
+  group: ${{ (github.event_name == 'push' || github.event.inputs.dry_run == 'false') && 'release-publish' || format('release-dry-{0}', github.run_id) }}
+  queue: max
+  cancel-in-progress: false
+
 jobs:
   resolve-tag:
     runs-on: ubuntu-latest
-    permissions: {}
+    permissions:
+      contents: read
     outputs:
       tag: ${{ steps.t.outputs.tag }}
       dry_run: ${{ steps.t.outputs.dry_run }}
       latest: ${{ steps.t.outputs.latest }}
+      attempt: ${{ github.run_attempt }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - id: t
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_TAG: ${{ github.event.inputs.tag }}
           INPUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
             tag="$INPUT_TAG"
             dry_run="${INPUT_DRY_RUN:-true}"
@@ -59,11 +74,25 @@ jobs:
             echo "tag '$tag' is not a semantic version" >&2
             exit 1
           fi
-          # Only a final release moves `latest`; a prerelease (0.1.0-rc.1) is reached by its own tag only.
-          latest=false
-          if [[ "$tag" != *-* ]]; then
-            latest=true
+          # Images, charts, a git tag and a release come out of a real publish, so it comes from main or a version tag.
+          if [[ "$dry_run" != true && "$GITHUB_REF" != refs/heads/main && "$GITHUB_REF" != refs/tags/v* ]]; then
+            echo "a real publish runs from main or from a version tag, not from $GITHUB_REF" >&2
+            exit 1
           fi
+          # Only a final release that is not older than an existing one moves `latest`. Listing the tags must succeed:
+          # guessing "none exist" could move `latest` backwards.
+          existing="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --paginate --jq '.[].ref')"
+          # The images, charts and archives are built from this commit. A release goes on the tag v$tag, and
+          # `gh release create --target` is ignored when that tag exists, so a tag that points elsewhere would
+          # attach this build to different source.
+          if [[ "$dry_run" != true ]] && grep -qx "refs/tags/v$tag" <<< "$existing"; then
+            tagged="$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/v$tag" --jq .sha)"
+            if [[ "$tagged" != "$GITHUB_SHA" ]]; then
+              echo "v$tag already points to $tagged, but this run builds $GITHUB_SHA" >&2
+              exit 1
+            fi
+          fi
+          latest="$(bash .github/scripts/release-latest.sh "$tag" $existing)"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "dry_run=$dry_run" >> "$GITHUB_OUTPUT"
           echo "latest=$latest" >> "$GITHUB_OUTPUT"
@@ -127,6 +156,17 @@ jobs:
             repository: kognition-ctl
             target: ctl
     steps:
+      - name: Refuse a reused release decision
+        if: needs.resolve-tag.outputs.dry_run != 'true'
+        env:
+          ATTEMPT: ${{ needs.resolve-tag.outputs.attempt }}
+          CURRENT: ${{ github.run_attempt }}
+        run: |
+          # "Re-run failed jobs" keeps resolve-tag's outputs, so `latest` could be a decision made before a newer release.
+          if [[ "$ATTEMPT" != "$CURRENT" ]]; then
+            echo "resolve-tag ran in attempt $ATTEMPT and this is attempt $CURRENT: its decision about latest may be stale. Re-run all jobs." >&2
+            exit 1
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
@@ -169,6 +209,17 @@ jobs:
             repository: kognition-agent-runtime-autogen
             profile: autogen
     steps:
+      - name: Refuse a reused release decision
+        if: needs.resolve-tag.outputs.dry_run != 'true'
+        env:
+          ATTEMPT: ${{ needs.resolve-tag.outputs.attempt }}
+          CURRENT: ${{ github.run_attempt }}
+        run: |
+          # "Re-run failed jobs" keeps resolve-tag's outputs, so `latest` could be a decision made before a newer release.
+          if [[ "$ATTEMPT" != "$CURRENT" ]]; then
+            echo "resolve-tag ran in attempt $ATTEMPT and this is attempt $CURRENT: its decision about latest may be stale. Re-run all jobs." >&2
+            exit 1
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
@@ -217,6 +268,17 @@ jobs:
       contents: read
       packages: write
     steps:
+      - name: Refuse a reused release decision
+        if: needs.resolve-tag.outputs.dry_run != 'true'
+        env:
+          ATTEMPT: ${{ needs.resolve-tag.outputs.attempt }}
+          CURRENT: ${{ github.run_attempt }}
+        run: |
+          # "Re-run failed jobs" keeps resolve-tag's outputs, so `latest` could be a decision made before a newer release.
+          if [[ "$ATTEMPT" != "$CURRENT" ]]; then
+            echo "resolve-tag ran in attempt $ATTEMPT and this is attempt $CURRENT: its decision about latest may be stale. Re-run all jobs." >&2
+            exit 1
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
@@ -300,13 +362,13 @@ jobs:
             --app-version ${{ needs.resolve-tag.outputs.tag }} \
             --destination .out
           python3 tools/distribution_notices.py archives .out/*.tgz
-      - name: Keep the packaged charts of a dry run
-        if: needs.resolve-tag.outputs.dry_run == 'true'
+      - name: Keep the packaged charts for the release
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: charts-${{ needs.resolve-tag.outputs.tag }}
           path: .out/*.tgz
           include-hidden-files: "true"
+          overwrite: "true"
           retention-days: 7
           if-no-files-found: error
       - name: Login to GHCR
@@ -323,3 +385,143 @@ jobs:
             oci://${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/charts
           helm push .out/kognition-knowledge-pgvector-${{ needs.resolve-tag.outputs.tag }}.tgz \
             oci://${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/charts
+
+  # The command-line tools, for users who download rather than pull an image. Pure Go, so each platform is one runner.
+  binaries:
+    needs: resolve-tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [linux, darwin, windows]
+        goarch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - name: Build and package
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+          VERSION: ${{ needs.resolve-tag.outputs.tag }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          extension=""
+          if [[ "$GOOS" == windows ]]; then extension=".exe"; fi
+          name="kognition-${VERSION}-${GOOS}-${GOARCH}"
+          epoch="$(git log -1 --format=%ct)"
+          date="$(git log -1 --format=%cd --date=format:%Y-%m-%d)"
+          package=github.com/kognition-ai/kognition/cmd/kognitionctl/cmd
+          mkdir -p "dist/$name"
+          go build -trimpath -ldflags "-s -w -X $package.version=$VERSION -X $package.gitCommit=$COMMIT -X $package.buildDate=$date" \
+            -o "dist/$name/kognitionctl$extension" ./cmd/kognitionctl
+          go build -trimpath -ldflags "-s -w -X main.version=$VERSION" \
+            -o "dist/$name/kognition-install$extension" ./tools/kognition-install
+          cp LICENSE.TXT NOTICE PRIVACY "dist/$name/"
+          find "dist/$name" -exec touch -d "@$epoch" {} +
+          cd dist
+          if [[ "$GOOS" == windows ]]; then
+            zip -qrX "$name.zip" "$name"
+          else
+            tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$epoch" -cf - "$name" | gzip -n > "$name.tar.gz"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: binaries-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          overwrite: "true"
+          retention-days: 7
+          if-no-files-found: error
+
+  # Last, so that a GitHub Release exists only when every image, chart and archive was built and published.
+  release:
+    needs: [resolve-tag, images, runtime-agent-image, runtime-ingester-image, helm-chart, binaries]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Refuse a reused release decision
+        if: needs.resolve-tag.outputs.dry_run != 'true'
+        env:
+          ATTEMPT: ${{ needs.resolve-tag.outputs.attempt }}
+          CURRENT: ${{ github.run_attempt }}
+        run: |
+          # "Re-run failed jobs" keeps resolve-tag's outputs, so `latest` could be a decision made before a newer release.
+          if [[ "$ATTEMPT" != "$CURRENT" ]]; then
+            echo "resolve-tag ran in attempt $ATTEMPT and this is attempt $CURRENT: its decision about latest may be stale. Re-run all jobs." >&2
+            exit 1
+          fi
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: binaries-*
+          path: assets
+          merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: charts-${{ needs.resolve-tag.outputs.tag }}
+          path: assets
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          cd assets
+          sha256sum -- * > ../SHA256SUMS
+          mv ../SHA256SUMS SHA256SUMS
+          cat SHA256SUMS
+      - name: Keep the release assets of a dry run
+        if: needs.resolve-tag.outputs.dry_run == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-assets-${{ needs.resolve-tag.outputs.tag }}
+          path: assets/*
+          overwrite: "true"
+          retention-days: 7
+          if-no-files-found: error
+      - name: Attest the release assets
+        if: needs.resolve-tag.outputs.dry_run != 'true'
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: assets/*
+      - name: Create the GitHub Release
+        if: needs.resolve-tag.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+          LATEST: ${{ needs.resolve-tag.outputs.latest }}
+        run: |
+          set -euo pipefail
+          # A prerelease is marked by the tag's suffix; being the latest release is a separate question (a final
+          # backport, 0.1.1 after 0.2.0, is neither).
+          flags=()
+          if [[ "$TAG" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          if [[ "$LATEST" == true ]]; then
+            flags+=(--latest)
+          else
+            flags+=(--latest=false)
+          fi
+          cat > notes.md <<EOF
+          Kognition $TAG. The APIs are v1alpha1 and can change incompatibly in a later release.
+
+          Supported targets, known limits and open gates: docs/operations/release-0-1-0-preview.md at this tag.
+
+          Each archive holds kognitionctl and kognition-install. Verify a download with
+          \`sha256sum --check --ignore-missing SHA256SUMS\` and
+          \`gh attestation verify <file> --repo $GITHUB_REPOSITORY\`.
+          Container images and Helm charts are published under ghcr.io/${GITHUB_REPOSITORY_OWNER}.
+          EOF
+          # A draft is made public only after every asset is attached, so a failed upload leaves a draft to delete,
+          # never a half-published release.
+          gh release create "v$TAG" assets/* \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Kognition $TAG" --notes-file notes.md --generate-notes --draft "${flags[@]}"
+          gh release edit "v$TAG" --repo "$GITHUB_REPOSITORY" --draft=false "${flags[@]}"

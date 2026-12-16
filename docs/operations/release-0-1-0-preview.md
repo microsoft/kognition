@@ -15,12 +15,15 @@ Nothing here is a production certification.
 
 ## Supported targets
 
-| Target | Status | What backs it |
+These are the targets the preview is meant for. The last column says what has actually
+been run; a target is only as verified as that column says.
+
+| Target | What backs it | What has been run |
 | --- | --- | --- |
-| kind (local Kubernetes) | Supported | The `access-e2e`, `access-e2e-chart` and `action-api-e2e` workflows install the chart on a disposable kind cluster and exercise human access and the aggregated action API. |
-| AKS | Supported | [AKS setup](../getting-started/aks.md). The reviewed Cilium network profile is pinned in [Testing](../testing.md). The last AKS run used images from the aggregated action API slice 11, not this release. |
-| Standalone (Compose) | Supported | [Compose setup and recovery limits](../standalone-compose.md). |
-| EKS, GKE and other conformant clusters | **Not tested** | Expected to work through the generic Helm profile; see the caveats below. Nothing has been run on them. |
+| kind (local Kubernetes) | The `access-e2e`, `access-e2e-chart` and `action-api-e2e` workflows install the chart on a disposable kind cluster and exercise human access and the aggregated action API. | Nightly in CI, and on pushes to `main` that touch the code they cover. |
+| AKS | [AKS setup](../getting-started/aks.md). The reviewed Cilium network profile is pinned in [Testing](../testing.md). | Run manually, on images from the aggregated action API slice 11. **Not** run on the release images, and not in CI. |
+| Standalone (Compose) | [Compose setup and recovery limits](../standalone-compose.md), which describes it as a local development deployment. | **Nothing in CI starts it.** It is documented, not tested. |
+| EKS, GKE and other conformant clusters | Expected to work through the generic Helm profile; see the caveats below. | Nothing. |
 
 ### Caveats for clusters that were not tested
 
@@ -44,24 +47,57 @@ Published by the `release` workflow on a `v*.*.*` tag, to `ghcr.io/microsoft`:
   and provider images), for `linux/amd64` and `linux/arm64`;
 - the three Helm charts, as OCI artifacts under `charts/`.
 
+It also creates a **GitHub Release** with the downloads below, after everything else was
+published, so no release page exists for a build that failed part-way. A prerelease is
+marked as one and is not the latest release.
+
 Images carry build provenance and an SBOM. Each image is tagged with the release version.
-**Only a final release moves `latest`**: a prerelease such as `0.1.0-rc.1` is reached
-by its own tag only. A manual dispatch of the workflow is a **dry
-run by default**: it builds every image without pushing, packages the charts and keeps
-them as a workflow artifact for seven days. Publishing requires a tag push or an explicit
-`dry_run: false`.
+**Only a final release moves `latest`**, and only forward: a prerelease such as
+`0.1.0-rc.1`, or a final release older than one that already exists (a `0.1.1` backport
+after `0.2.0`), is reached by its own tag only. A prerelease is marked as one by its tag,
+so the backport is a normal release that is not the latest. A real publish runs only from
+`main` or from a version tag, and publishes queue one behind another.
+
+A manual dispatch of the workflow is a **dry run by default**: it builds every image
+without pushing, packages the charts, builds the archives and keeps the assembled release
+assets, `SHA256SUMS` included, as a workflow artifact for seven days. Publishing requires
+a tag push or an explicit `dry_run: false`.
 
 The release is a set of packages that users download and install, not a running
 service: it is qualified by installing from the published packages, not by operating a
 hosted instance.
+
+## Downloads
+
+The GitHub Release attaches, for each of `linux`, `darwin` and `windows` on `amd64` and
+`arm64`, one archive (`.tar.gz`, `.zip` on Windows) named
+`kognition-<version>-<os>-<arch>`. Each holds `kognitionctl` and `kognition-install`
+and the `LICENSE.TXT`, `NOTICE` and `PRIVACY` files that the images carry. The three Helm
+charts are attached as `.tgz`, and `SHA256SUMS` lists every file.
+
+```bash
+sha256sum --check --ignore-missing SHA256SUMS
+gh attestation verify kognition-<version>-linux-amd64.tar.gz --repo microsoft/kognition
+kognitionctl version
+kognition-install version
+```
+
+The binaries are statically linked and built with `-trimpath`, so they carry no
+build-machine paths. A build from source reports `dev`. `kubectl-kognition` is not
+attached; use `kognitionctl`.
+
+`NOTICE` preserves the legal texts of the Go dependencies. As for the images, its own
+statement stands that completeness is not certified and that distribution-specific
+review is needed before external publication.
 
 ## Known limits
 
 | Area | Limit |
 | --- | --- |
 | API stability | `v1alpha1`; breaking changes are allowed. |
-| Signatures | Release images and charts are not signed. Provenance and SBOM are attached to the images. [Artifact signing](../artifact-signing.md) covers Tool and Model artifacts only. |
-| Release notes and binaries | None. `kognitionctl` is distributed as an image and built from source. |
+| Signatures | Release images and charts are not signed. Provenance and SBOM are attached to the images, and the downloads have a GitHub build-provenance attestation. [Artifact signing](../artifact-signing.md) covers Tool and Model artifacts only. |
+| Release notes | Generated from the merged pull requests only. |
+| Installers | No package-manager packages (Homebrew, winget, krew) and no `kubectl-kognition` download. |
 | Uninstall | A full uninstall needs `kognitionctl retire-runtime-approvals`. Tombstones are held 90 days and block namespace and CRD deletion otherwise. See [Bootstrapping](../bootstrapping.md). |
 | Human access control | The remaining EPIC-0025 stories (US-0122, US-0123 and US-0124), rotation of the action server's CA and an enforced NetworkPolicy for the action server are open. See [Action API operations](action-api.md). |
 | Scale and upgrades | No scale qualification and no tested upgrade path between releases. |
@@ -85,13 +121,30 @@ These are tracked in `BACKLOG.md`. Decided 2026-12-15:
    approval each time, including for a release candidate.
 3. **Gates.** As in the table above.
 
+## If a publishing run fails
+
+**Re-run all jobs**, not "Re-run failed jobs". A retried job keeps the outputs of the jobs
+that succeeded, including the decision whether this release may move `latest`, and that
+decision can be stale if a newer release shipped in between. A real publish therefore
+refuses to continue in a later attempt unless `resolve-tag` ran again in it. A full re-run
+pushes the images and charts again under the same tag and replaces its own artifacts.
+
+The GitHub Release is created last, as a draft that is made public only after every asset
+is attached. If the release step failed, delete the leftover draft (and the release, if it
+was published) before re-running; the tag stays. A publish also refuses a tag that already
+exists on a different commit than the one being built, so a release cannot attach this
+build to other source.
+
 ## How to rehearse
 
-Dispatch the workflow from the branch to release; the default is a dry run:
+Dispatch the workflow from the branch you want to try; the default is a dry run, and a
+dry run may run from any branch:
 
 ```bash
 gh workflow run release.yml --ref <branch> -f tag=0.0.0-dryrun.1
 ```
 
-A dry run passes only when every image builds for both platforms, the chart lint,
-render and regression suites pass, and the packaged charts are attached to the run.
+A dry run passes only when every image builds for both platforms, the chart lint, render
+and regression suites pass, the archives build, and the `release-assets-<tag>` artifact
+holds the archives, the chart packages and `SHA256SUMS`. It cannot exercise the
+attestation or the GitHub Release themselves.
