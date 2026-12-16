@@ -28,6 +28,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+// version is stamped by the release workflow (-ldflags "-X main.version=<release>"); a source build reports dev.
+var version = "dev"
+
 func main() { os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)) }
 
 func helmEnvironment(environment []string, path, digest string) []string {
@@ -47,6 +50,14 @@ func run(arguments []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(arguments) == 0 {
 		_, _ = fmt.Fprintln(stderr, "use fresh --help for a new installation; use bootstrap or recover --plan <reviewed.json> --writers-frozen for an existing installation")
 		return 2
+	}
+	if arguments[0] == "version" || arguments[0] == "--version" {
+		if len(arguments) != 1 {
+			_, _ = fmt.Fprintln(stderr, "version takes no arguments")
+			return 2
+		}
+		_, _ = fmt.Fprintf(stdout, "kognition-install version %s\n", version)
+		return 0
 	}
 	if arguments[0] == "fresh" {
 		return runFresh(arguments[1:], stdout, stderr)

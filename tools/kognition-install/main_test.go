@@ -18,6 +18,25 @@ func TestHelmEnvironmentCannotOverrideTarget(test *testing.T) {
 	}
 }
 
+func TestVersionReportsTheStampedRelease(test *testing.T) {
+	previous := version
+	defer func() { version = previous }()
+	version = "0.1.0-rc.1"
+	for _, arguments := range [][]string{{"version"}, {"--version"}} {
+		var stdout, stderr bytes.Buffer
+		if code := run(arguments, bytes.NewReader(nil), &stdout, &stderr); code != 0 || stderr.Len() != 0 {
+			test.Fatalf("%v: exit=%d stderr=%s", arguments, code, stderr.String())
+		}
+		if got := stdout.String(); got != "kognition-install version 0.1.0-rc.1\n" {
+			test.Fatalf("%v: stdout = %q", arguments, got)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"version", "extra"}, bytes.NewReader(nil), &stdout, &stderr); code != 2 || stdout.Len() != 0 {
+		test.Fatalf("version takes no arguments: exit=%d stdout=%s", code, stdout.String())
+	}
+}
+
 func TestInvalidInvocationHasNoEffects(test *testing.T) {
 	for _, arguments := range [][]string{
 		nil, {"activate"}, {"bootstrap"}, {"bootstrap", "--plan", "absent"},
