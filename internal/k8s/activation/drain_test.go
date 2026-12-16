@@ -172,12 +172,13 @@ func TestVerifyDrainedStoppedReplicaSet(test *testing.T) {
 		name    string
 		mutate  func(*unstructured.Unstructured, *appsv1.Deployment)
 		allowed bool
+		pending bool
 	}{
 		{name: "stopped-owned", allowed: true},
 		{name: "wrong-uid", mutate: func(producer *unstructured.Unstructured, deployment *appsv1.Deployment) {
 			deployment.UID = "replacement"
 		}},
-		{name: "stale-generation", mutate: func(producer *unstructured.Unstructured, deployment *appsv1.Deployment) { producer.SetGeneration(4) }},
+		{name: "stale-generation", pending: true, mutate: func(producer *unstructured.Unstructured, deployment *appsv1.Deployment) { producer.SetGeneration(4) }},
 		{name: "omitted-replicas", mutate: func(producer *unstructured.Unstructured, deployment *appsv1.Deployment) {
 			unstructured.RemoveNestedField(producer.Object, "spec", "replicas")
 		}},
@@ -190,8 +191,12 @@ func TestVerifyDrainedStoppedReplicaSet(test *testing.T) {
 		{name: "malformed-current", mutate: func(producer *unstructured.Unstructured, deployment *appsv1.Deployment) {
 			producer.Object["status"].(map[string]interface{})["replicas"] = "zero"
 		}},
-		{name: "missing-observed", mutate: func(producer *unstructured.Unstructured, deployment *appsv1.Deployment) {
+		// The ReplicaSet controller may not have reported its generation yet; that is only pending.
+		{name: "missing-observed", pending: true, mutate: func(producer *unstructured.Unstructured, deployment *appsv1.Deployment) {
 			unstructured.RemoveNestedField(producer.Object, "status", "observedGeneration")
+		}},
+		{name: "stale-observed", pending: true, mutate: func(producer *unstructured.Unstructured, deployment *appsv1.Deployment) {
+			producer.Object["status"].(map[string]interface{})["observedGeneration"] = int64(2)
 		}},
 		{name: "missing-current", mutate: func(producer *unstructured.Unstructured, deployment *appsv1.Deployment) {
 			unstructured.RemoveNestedField(producer.Object, "status", "replicas")
@@ -279,6 +284,9 @@ func TestVerifyDrainedStoppedReplicaSet(test *testing.T) {
 			err := VerifyDrained(context.Background(), wrapped, manifest)
 			if scenario.allowed && err != nil || !scenario.allowed && err == nil {
 				test.Fatalf("allowed=%t, got %v", scenario.allowed, err)
+			}
+			if got := errors.Is(err, ErrControllerShutdownPending); got != scenario.pending {
+				test.Fatalf("errors.Is(err, ErrControllerShutdownPending) = %v, want %v: %v", got, scenario.pending, err)
 			}
 		})
 	}
@@ -383,6 +391,31 @@ func TestVerifyDrainedControllerShutdown(test *testing.T) {
 				test.Fatalf("errors.Is(err, ErrControllerShutdownPending) = %v, want %v: %v", got, scenario.pending, err)
 			}
 		})
+	}
+}
+
+func TestVerifyDrainedPendingShutdownStillChecksGrants(test *testing.T) {
+	settle := func(ctx context.Context, delegate client.WithWatch, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
+		if err := delegate.Get(ctx, key, object, opts...); err != nil {
+			return err
+		}
+		if deployment, ok := object.(*appsv1.Deployment); ok && key.Name == "controller" {
+			deployment.Status.Replicas = 1
+		}
+		return nil
+	}
+	// A grant that must be revoked is reported even while the status is still settling.
+	manifest, admin := fixture(test, &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "legacy", Namespace: "outside"}, Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Name: "controller", Namespace: "control"}}})
+	err := VerifyDrained(context.Background(), interceptor.NewClient(admin.(client.WithWatch), interceptor.Funcs{Get: settle}), manifest)
+	if err == nil || errors.Is(err, ErrControllerShutdownPending) || !strings.Contains(err.Error(), "revoke controller RoleBinding outside/legacy") {
+		test.Fatalf("a grant was hidden by a pending shutdown: %v", err)
+	}
+
+	// Pods that are still draining do not abort the wait.
+	manifest, admin = fixture(test, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "draining", Namespace: "control"}, Spec: corev1.PodSpec{ServiceAccountName: "controller"}})
+	err = VerifyDrained(context.Background(), interceptor.NewClient(admin.(client.WithWatch), interceptor.Funcs{Get: settle}), manifest)
+	if !errors.Is(err, ErrControllerShutdownPending) {
+		test.Fatalf("a draining Pod aborted the wait: %v", err)
 	}
 }
 

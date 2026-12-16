@@ -837,12 +837,15 @@ func waitForBootstrap(ctx context.Context, interval, timeout time.Duration, drai
 	err := wait.PollUntilContextTimeout(ctx, interval, timeout, true, func(ctx context.Context) (bool, error) {
 		if err := drained(ctx); err != nil {
 			// A stopped controller whose status is still settling is retried; anything else is unsafe, and the
-			// earlier transient read is not part of why it stopped.
+			// earlier transient read is not part of why it stopped. A read cut short by the poll's own deadline or
+			// cancellation established nothing, so the last diagnostic stays.
 			if errors.Is(err, activation.ErrControllerShutdownPending) {
 				last = err
 				return false, nil
 			}
-			last = nil
+			if ctx.Err() == nil || !(errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+				last = nil
+			}
 			return false, err
 		}
 		last = verify(ctx)

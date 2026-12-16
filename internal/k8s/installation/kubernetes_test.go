@@ -555,6 +555,22 @@ func TestBootstrapReadinessWaitsForAStoppedControllerToSettle(test *testing.T) {
 	}
 }
 
+func TestBootstrapReadinessKeepsPendingCauseWhenTheDeadlineInterruptsADrainRead(test *testing.T) {
+	settling := fmt.Errorf("deployment kognition-k8s-controller: %w", activation.ErrControllerShutdownPending)
+	attempts := 0
+	err := waitForBootstrap(context.Background(), time.Millisecond, 30*time.Millisecond, func(ctx context.Context) error {
+		attempts++
+		if attempts == 1 {
+			return settling
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}, func(context.Context) error { return nil })
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, activation.ErrControllerShutdownPending) {
+		test.Fatalf("a read cut short by the deadline dropped the shutdown cause: attempts=%d, %v", attempts, err)
+	}
+}
+
 func TestBootstrapReadinessPreservesTerminationCause(test *testing.T) {
 	for _, scenario := range []string{"timeout", "canceled"} {
 		test.Run(scenario, func(test *testing.T) {
