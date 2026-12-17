@@ -22,7 +22,7 @@ been run; a target is only as verified as that column says.
 | --- | --- | --- |
 | kind (local Kubernetes) | The `access-e2e`, `access-e2e-chart` and `action-api-e2e` workflows install the chart on a disposable kind cluster and exercise human access and the aggregated action API. | Nightly in CI, and on pushes to `main` that touch the code they cover. |
 | AKS | [AKS setup](../getting-started/aks.md). The reviewed Cilium network profile is pinned in [Testing](../testing.md). | Run manually. Most recently on 2026-12-17: a fresh install from the published `0.1.0-rc.1` packages (chart, controller and images from `ghcr.io/microsoft`, the downloaded `kognition-install`) with the governed sample bundle, 39 Agents and 4 KnowledgeBases Ready, no pod outside Running or Completed. See [Release candidate 0.1.0-rc.1](#release-candidate-010-rc1). Not in CI. |
-| Rancher Desktop (k3s) | The generic [Kubernetes setup](../getting-started/kubernetes.md) with the fresh installer, after installing Cilium and cert-manager. | Run manually on 2026-12-17 with the same published packages, sample bundle and result as AKS; third-party images came from a local registry. Not in CI. |
+| Rancher Desktop (k3s) | The generic [Kubernetes setup](../getting-started/kubernetes.md) with the fresh installer, after installing Cilium and cert-manager. | Run manually on 2026-12-17 with the same published packages and sample bundle as AKS; third-party images came from a local registry. 39 Agents and 4 KnowledgeBases Ready, **but the evaluation sample failed** on judge-step timeouts (see [Release candidate 0.1.0-rc.1](#release-candidate-010-rc1)). Not in CI. |
 | Standalone (Compose) | [Compose setup and recovery limits](../standalone-compose.md), which describes it as a local development deployment. | **Nothing in CI starts it.** It is documented, not tested. |
 | EKS, GKE and other conformant clusters | Expected to work through the generic Helm profile; see the caveats below. | Nothing. |
 
@@ -109,7 +109,7 @@ These are tracked in `BACKLOG.md`. Decided 2026-12-15:
 
 | Gate | Source | Decision | State |
 | --- | --- | --- | --- |
-| Current-candidate release acceptance | T-0186 | Must close before the tag | Open until the release owner accepts the evidence. The published `0.1.0-rc.1` packages installed and ran the governed samples on AKS and Rancher Desktop on 2026-12-17, and installed on a disposable kind cluster (see [Release candidate 0.1.0-rc.1](#release-candidate-010-rc1)). Not covered: the skipped collaboration and external-agent samples, CI, and the unattended repeatability of the sample run |
+| Current-candidate release acceptance | T-0186 | Must close before the tag | Open until the release owner accepts the evidence. The published `0.1.0-rc.1` packages installed and ran the governed samples on AKS, and installed with the samples applied on Rancher Desktop, where the evaluation sample failed on model-call timeouts. They also installed on a disposable kind cluster (see [Release candidate 0.1.0-rc.1](#release-candidate-010-rc1)). Not covered: the skipped collaboration and external-agent samples, CI, and the unattended repeatability of the sample run |
 | Reproducible runtime image matrix with fresh scans | T-0187 | Must close before the tag | Open. The `image-scan` workflow passed for all 19 images on `linux/amd64`, unsuppressed, on `main` at `b1191498` on 2026-12-16 ([run 49945642327](https://github.com/microsoft/kognition/actions/runs/49945642327)), and for all 19 on both `linux/amd64` and `linux/arm64` (38 jobs, arm64 on native runners) on `main` at `b8270475` on 2026-12-17 ([run 50100907883](https://github.com/microsoft/kognition/actions/runs/50100907883)); the Go images build with Go 1.26.12. The published `0.1.0-rc.1` images are multi-platform with provenance and an SBOM, checked on `kognition-apiserver` only. Still needed: recorded installed versions and image-owned test results, and the SBOM and provenance of every published image |
 | Active GitOps update and recovery acceptance | T-0189 | Ships as a stated limit | Open |
 | Knowledge provider security gate | [Security gate backlog](../development-plans/features/knowledge-provider-execution/security-gate-backlog.md) | Blocks the knowledge-provider features: they are not part of the supported preview until it closes | Blocked for production activation |
@@ -189,18 +189,30 @@ What was checked on the published packages:
   controller and runtime images pinned by digest and every other Kognition image at
   `0.1.0-rc.1`, all from `ghcr.io/microsoft`. The pgvector knowledge provider chart came from
   GHCR too. Third-party images (PostgreSQL with pgvector and the sample fixtures) came from a
-  private registry on AKS and a local one on Rancher Desktop. The sample bundle then installed
-  with 39 of 39 Agents and 4 of 4 KnowledgeBases Ready and 13 Workflows applied (Workflows carry
-  no Ready condition), and no pod outside Running or Completed. The collaboration and
-  external-agent samples were skipped because those capabilities are not enabled.
-- Rancher Desktop needed several sample installs. Model calls stalled or failed there four times:
-  an `AgentInstance` hit its 30 second session timeout twice, a five-agent `WorkflowRun` step
-  hit its 5 minute timeout, and a later run failed with a 401 from the model provider. All of
-  these came while the sample bundle was still being installed on a node that was running about
-  40 agent pods, and they cleared on a retry; a separate verification run completed all five
-  steps with real model output. The cause is not established: the evidence points at load or the
-  model provider, not at the packages, but it was not isolated. AKS installed the samples on the
-  first attempt.
+  private registry on AKS and a local one on Rancher Desktop.
+- On both clusters the sample bundle installed with 39 of 39 Agents and 4 of 4 KnowledgeBases
+  Ready, 13 Workflows applied (Workflows carry no Ready condition) and no pod outside Running or
+  Completed. The collaboration and external-agent samples were skipped because those
+  capabilities are not enabled. A scan of every namespaced `kognition.dev` kind found no failed
+  resource on AKS. It found **failed resources on Rancher Desktop**, listed next.
+- **The evaluation sample fails on Rancher Desktop.** It failed in both installs there (the
+  first also failed `hello-agent-quality-manual`; the second failed `hello-agent-quality-g1`):
+  the judge steps (`hello-agent-judge`, one session at a time, so
+  concurrent jobs got `409 Conflict`) hit `SessionTimeoutExceeded` at 30 seconds, and the
+  Evaluation, its EvaluationRun and the AgentJobs ended `Failed`. On AKS the same sample passed,
+  each case taking 11 to 13 seconds; on Rancher Desktop the cases took 10 to 22 seconds. The
+  cause is not established: model latency from a local machine is the likeliest, but it was not
+  measured. The installed state on Rancher Desktop therefore has a failed Evaluation.
+- Earlier on Rancher Desktop, while the bundle was first being installed, model calls also
+  stalled or failed: an `AgentInstance` hit its 30 second timeout twice, a five-agent
+  `WorkflowRun` step hit its 5 minute timeout, and a later run failed with a 401 from the model
+  provider. Each cleared on a retry, and a separate verification run completed all five steps
+  with real model output.
+- **The sample installer did not report the failed Evaluation.** `make samples-full-install`
+  said "no terminal failed resources" because its health check covers a fixed list of kinds that
+  carry the bundle label, and it does not include `evaluations` or `evaluationruns`; the
+  AgentJobs the evaluation controller creates are not labelled. Treat that message as covering
+  that list only.
 
 Known leftovers: the failed first publish created unprefixed packages in `ghcr.io/microsoft`
 (`apiserver`, `ctl`, `migrate`, `controller-manager` and 13 others). Nothing refers to them and
