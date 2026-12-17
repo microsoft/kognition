@@ -154,6 +154,8 @@ Last rehearsed on 2026-12-16 from `main` at `b1191498`
 ([run 49919120119](https://github.com/microsoft/kognition/actions/runs/49919120119)):
 every job passed. The six archives and three chart packages in the artifact matched
 their nine `SHA256SUMS` entries. The Windows and Linux `amd64` archives hold
-`kognitionctl`, `kognition-install` and the three legal files, and the Windows `amd64`
-binaries reported version `0.1.0` and that commit. Only those two archives were opened and
-only that binary was executed; the other four archives were checked by checksum alone.
+`kognitionctl`, `kognition-install` and the three legal files. Only the two binaries in
+the Windows `amd64` archive were executed: `kognitionctl.exe` reported version `0.1.0`
+and that commit, and `kognition-install.exe` reported version `0.1.0` (the release stamps
+it with a version only, so it prints no commit). The other four archives were checked by
+checksum alone.
