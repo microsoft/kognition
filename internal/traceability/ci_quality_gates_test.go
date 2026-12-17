@@ -364,6 +364,8 @@ func TestOnlyAFinalReleaseMovesLatest(test *testing.T) {
 		}
 		for _, want := range []string{
 			`existing="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --paginate --jq '.[].ref')"`,
+			// The API rejects a "tags/<name>" ref with 422; only the full ref or the bare name resolves.
+			`tagged="$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/v$tag" --jq .sha)"`,
 			`latest="$(bash .github/scripts/release-latest.sh "$tag" $existing)"`,
 			`"latest=$latest" >> "$GITHUB_OUTPUT"`,
 		} {
