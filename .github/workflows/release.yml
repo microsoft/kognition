@@ -189,8 +189,6 @@ jobs:
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ matrix.repository }}:${{ needs.resolve-tag.outputs.tag }}
             ${{ needs.resolve-tag.outputs.latest == 'true' && format('{0}/{1}/{2}:latest', env.REGISTRY, env.IMAGE_NAMESPACE, matrix.repository) || '' }}
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ matrix.name }}:${{ needs.resolve-tag.outputs.tag }}
-            ${{ needs.resolve-tag.outputs.latest == 'true' && format('{0}/{1}/{2}:latest', env.REGISTRY, env.IMAGE_NAMESPACE, matrix.name) || '' }}
 
   runtime-agent-image:
     needs: resolve-tag
@@ -245,8 +243,6 @@ jobs:
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ matrix.repository }}:${{ needs.resolve-tag.outputs.tag }}
             ${{ needs.resolve-tag.outputs.latest == 'true' && format('{0}/{1}/{2}:latest', env.REGISTRY, env.IMAGE_NAMESPACE, matrix.repository) || '' }}
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ matrix.name }}:${{ needs.resolve-tag.outputs.tag }}
-            ${{ needs.resolve-tag.outputs.latest == 'true' && format('{0}/{1}/{2}:latest', env.REGISTRY, env.IMAGE_NAMESPACE, matrix.name) || '' }}
       - name: Verify exact runtime image platforms
         if: needs.resolve-tag.outputs.dry_run != 'true'
         env:
