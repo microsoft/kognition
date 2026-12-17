@@ -15,8 +15,11 @@ import (
 
 type scanWorkflow struct {
 	Jobs map[string]struct {
+		RunsOn   string `json:"runs-on"`
 		Strategy struct {
 			Matrix struct {
+				Name    []string            `json:"name"`
+				Arch    []string            `json:"arch"`
 				Include []map[string]string `json:"include"`
 			} `json:"matrix"`
 		} `json:"strategy"`
@@ -139,6 +142,63 @@ func TestImageScanCoversEveryReleaseImageUnsuppressed(test *testing.T) {
 		if !strings.Contains(string(raw), "\n  "+trigger) {
 			test.Errorf("image-scan.yml no longer has the %s trigger", strings.TrimSuffix(trigger, ":"))
 		}
+	}
+}
+
+// The release publishes linux/amd64 and linux/arm64, and a vulnerability that exists in only one of them is still a
+// vulnerability in a published image, so every image is built and scanned for both. Each platform is built on a runner
+// of its own architecture, so the scan reads what the release would run and not an emulated approximation.
+func TestImageScanCoversBothReleasePlatformsOnNativeRunners(test *testing.T) {
+	root, err := findRepoRoot()
+	if err != nil {
+		test.Fatal(err)
+	}
+	releaseRaw, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "release.yml"))
+	if err != nil {
+		test.Fatal(err)
+	}
+	for _, platform := range []string{"linux/amd64", "linux/arm64"} {
+		if !strings.Contains(string(releaseRaw), platform) {
+			test.Errorf("release.yml no longer builds %s; revisit the platforms the image scan covers", platform)
+		}
+	}
+
+	job := loadScanWorkflow(test, "image-scan.yml").Jobs["scan"]
+	matrix := job.Strategy.Matrix
+	if got := append([]string(nil), matrix.Arch...); len(got) != 2 || !(got[0] == "amd64" && got[1] == "arm64" || got[0] == "arm64" && got[1] == "amd64") {
+		test.Errorf("the scan matrix must cover exactly amd64 and arm64, got %v", matrix.Arch)
+	}
+	// The images are the cross product of the name axis and the arch axis; the include list only describes each name.
+	axis, described := map[string]bool{}, map[string]bool{}
+	for _, name := range matrix.Name {
+		axis[name] = true
+	}
+	for _, entry := range matrix.Include {
+		described[entry["name"]] = true
+	}
+	if missing, extra := difference(axis, described), difference(described, axis); len(missing) != 0 || len(extra) != 0 {
+		test.Errorf("the name axis and the include list disagree: no description for %v, no axis entry for %v", missing, extra)
+	}
+	if !strings.Contains(job.RunsOn, "matrix.arch") || !strings.Contains(job.RunsOn, "ubuntu-24.04-arm") {
+		test.Errorf("each platform must build on a runner of its own architecture, got runs-on %q", job.RunsOn)
+	}
+	builds := 0
+	for _, step := range job.Steps {
+		if strings.HasPrefix(step.Uses, "docker/build-push-action@") {
+			builds++
+			if step.With["platforms"] != "linux/${{ matrix.arch }}" {
+				test.Errorf("%s builds %q, want the platform of the matrix architecture", step.Name, step.With["platforms"])
+			}
+		}
+		if strings.HasPrefix(step.Uses, "actions/upload-artifact@") && !strings.Contains(step.With["name"], "matrix.arch") {
+			test.Errorf("the report artifact %q would collide between architectures", step.With["name"])
+		}
+		if strings.HasPrefix(step.Uses, "aquasecurity/trivy-action@") && step.With["output"] != "" && !strings.Contains(step.With["output"], "matrix.arch") {
+			test.Errorf("the report file %q does not say which architecture it covers", step.With["output"])
+		}
+	}
+	if builds != 3 {
+		test.Errorf("want one build step per image kind, found %d", builds)
 	}
 }
 

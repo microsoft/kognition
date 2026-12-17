@@ -6,9 +6,10 @@ name: Image scan
 # Scans every image the release publishes, as built from the current source, for vulnerabilities. The source scan in
 # ci.yml reads manifests and ignores unfixed findings; this one reads the installed packages of the built image, and
 # it is unsuppressed: no ignore file. A fixable HIGH or CRITICAL finding fails it; every finding of every severity,
-# fixed or not, is kept as a JSON report. Only linux/amd64 is built and scanned; the arm64 images are not. Dependencies
-# age, so it also runs weekly. A base-image advisory that appeared after the last merge can fail an unrelated pull
-# request that touches these paths, so do not make this a required check without a wrapper job that always reports.
+# fixed or not, is kept as a JSON report. Every image is built and scanned for linux/amd64 and for linux/arm64, the two
+# platforms the release publishes, each on a runner of its own architecture. Dependencies age, so it also runs weekly.
+# A base-image advisory that appeared after the last merge can fail an unrelated pull request that touches these
+# paths, so do not make this a required check without a wrapper job that always reports.
 on:
   workflow_dispatch:
   schedule:
@@ -30,11 +31,32 @@ concurrency:
 
 jobs:
   scan:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
+        arch: [amd64, arm64]
+        name:
+          - migrate
+          - apiserver
+          - controller
+          - ctl
+          - k8s-controller
+          - memory-service
+          - memory-policy-gateway
+          - tool-gateway
+          - model-gateway
+          - agent-communication-gateway
+          - intent-gateway
+          - knowledge-gateway
+          - action-server
+          - knowledge-azuresearch
+          - knowledge-pgvector
+          - workload-identity-proxy
+          - runtime-native
+          - runtime-autogen
+          - kb-ingester
         include:
           - {name: migrate, kind: go, target: migrate}
           - {name: apiserver, kind: go, target: apiserver}
@@ -65,7 +87,7 @@ jobs:
           context: .
           file: Dockerfile
           target: ${{ matrix.target }}
-          platforms: linux/amd64
+          platforms: linux/${{ matrix.arch }}
           load: true
           push: false
           provenance: false
@@ -79,7 +101,7 @@ jobs:
           build-args: |
             KOGNITION_RUNTIME_PROFILE=${{ matrix.profile }}
             KOGNITION_NOTICE_STRICT=true
-          platforms: linux/amd64
+          platforms: linux/${{ matrix.arch }}
           load: true
           push: false
           provenance: false
@@ -91,7 +113,7 @@ jobs:
           context: .
           file: runtime/ingester/Dockerfile
           build-args: KOGNITION_NOTICE_STRICT=true
-          platforms: linux/amd64
+          platforms: linux/${{ matrix.arch }}
           load: true
           push: false
           provenance: false
@@ -106,14 +128,14 @@ jobs:
           severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
           ignore-unfixed: false
           format: json
-          output: trivy-${{ matrix.name }}.json
+          output: trivy-${{ matrix.name }}-${{ matrix.arch }}.json
           exit-code: "0"
       - name: Keep the report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: image-scan-${{ matrix.name }}
-          path: trivy-${{ matrix.name }}.json
+          name: image-scan-${{ matrix.name }}-${{ matrix.arch }}
+          path: trivy-${{ matrix.name }}-${{ matrix.arch }}.json
           retention-days: 30
           if-no-files-found: warn
       - name: Fail on fixable HIGH and CRITICAL findings
