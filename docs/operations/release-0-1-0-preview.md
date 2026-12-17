@@ -109,8 +109,8 @@ These are tracked in `BACKLOG.md`. Decided 2026-12-15:
 
 | Gate | Source | Decision | State |
 | --- | --- | --- | --- |
-| Current-candidate release acceptance | T-0186 | Must close before the tag | Open. The current candidate installed and ran the governed samples on AKS and Rancher Desktop on 2026-12-16 (see the targets table). Still needed: the same install from the published packages, which needs a published release candidate |
-| Reproducible runtime image matrix with fresh scans | T-0187 | Must close before the tag | Open. The `image-scan` workflow passed for all 19 images on `linux/amd64`, unsuppressed, on `main` at `b1191498` on 2026-12-16 ([run 49945642327](https://github.com/microsoft/kognition/actions/runs/49945642327)), and for all 19 on both `linux/amd64` and `linux/arm64` (38 jobs, arm64 on native runners) on `main` at `b8270475` on 2026-12-17 ([run 50100907883](https://github.com/microsoft/kognition/actions/runs/50100907883)); the Go images build with Go 1.26.12. Still needed: recorded installed versions and image-owned test results, and the SBOM and provenance of the published images |
+| Current-candidate release acceptance | T-0186 | Must close before the tag | Open. The current candidate installed and ran the governed samples on AKS and Rancher Desktop on 2026-12-16 (see the targets table). The published `0.1.0-rc.1` packages installed on a disposable kind cluster with Cilium on 2026-12-17 (see [Release candidate 0.1.0-rc.1](#release-candidate-010-rc1)). Still needed: the governed samples, AKS and Rancher Desktop on the published packages |
+| Reproducible runtime image matrix with fresh scans | T-0187 | Must close before the tag | Open. The `image-scan` workflow passed for all 19 images on `linux/amd64`, unsuppressed, on `main` at `b1191498` on 2026-12-16 ([run 49945642327](https://github.com/microsoft/kognition/actions/runs/49945642327)), and for all 19 on both `linux/amd64` and `linux/arm64` (38 jobs, arm64 on native runners) on `main` at `b8270475` on 2026-12-17 ([run 50100907883](https://github.com/microsoft/kognition/actions/runs/50100907883)); the Go images build with Go 1.26.12. The published `0.1.0-rc.1` images are multi-platform with provenance and an SBOM, checked on `kognition-apiserver` only. Still needed: recorded installed versions and image-owned test results, and the SBOM and provenance of every published image |
 | Active GitOps update and recovery acceptance | T-0189 | Ships as a stated limit | Open |
 | Knowledge provider security gate | [Security gate backlog](../development-plans/features/knowledge-provider-execution/security-gate-backlog.md) | Blocks the knowledge-provider features: they are not part of the supported preview until it closes | Blocked for production activation |
 | Security-owner review of the retirement design | [#98](https://github.com/microsoft/kognition/issues/98) | Ships as a stated limit | No sign-off on record |
@@ -159,3 +159,33 @@ the Windows `amd64` archive were executed: `kognitionctl.exe` reported version `
 and that commit, and `kognition-install.exe` reported version `0.1.0` (the release stamps
 it with a version only, so it prints no commit). The other four archives were checked by
 checksum alone.
+
+## Release candidate 0.1.0-rc.1
+
+Published on 2026-12-17 from `main` at `2745d668`, as a prerelease that is not the latest
+release ([run 50118701204](https://github.com/microsoft/kognition/actions/runs/50118701204),
+second attempt; the first attempt failed to tag a chart on GHCR, which the full re-run
+cleared). Two defects surfaced only by real publishing runs and were fixed before it:
+the tag guard queried the commit with a ref the API rejects (#148), and the workflow also
+pushed every image under a second, unprefixed name that collided with an existing
+`tool-gateway` package (#149).
+
+What was checked on the published packages:
+
+- 28 of 28 jobs passed. The GitHub Release is a public prerelease with the six archives,
+  three chart packages and `SHA256SUMS`; the latest release did not change.
+- All nine files match `SHA256SUMS`, and `gh attestation verify` accepts the Linux
+  `amd64` archive. The Windows `amd64` binaries run: `kognitionctl` reports `0.1.0-rc.1`, the
+  commit and Go 1.26.12; `kognition-install` reports `0.1.0-rc.1`.
+- The `kognition` chart pulled from `ghcr.io/microsoft/charts` is byte-identical to the
+  release asset. The images carry only the version tag and no `latest`. `kognition-apiserver`
+  is a `linux/amd64` and `linux/arm64` index with provenance and an SBOM.
+- On a disposable kind cluster with Cilium 1.20.2 and cert-manager 1.21.3, the downloaded
+  `kognition-install fresh` installed the chart pulled from GHCR with images from
+  `ghcr.io/microsoft`. The admission and migration checks passed and every pod was Running
+  or Completed. No samples, providers or model calls were run, and AKS and Rancher Desktop
+  were not reinstalled from these packages.
+
+Known leftovers: the failed first publish created unprefixed packages in `ghcr.io/microsoft`
+(`apiserver`, `ctl`, `migrate`, `controller-manager` and 13 others). Nothing refers to them and
+removing them needs package delete access that the release owner did not have.
