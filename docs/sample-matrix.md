@@ -269,6 +269,9 @@ All shown fields are required.
 - External Azure Blob, the second-platform umbrella, recovery fixture and
   conflicting standalone autonomy Agent retain their existing bundle exclusions.
   Offline tests do not establish deployed retrieval or full-bundle readiness.
+- The local collaboration team has exact-Agent ModelGrants for
+  `wfteam-analyst`, `wfteam-reviewer` and `wfteam-writer`; no wildcard model grant
+  is needed for the parallel collaboration demo.
 
 ### Provider Reindex Demo Exclusions
 
