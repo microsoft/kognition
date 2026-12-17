@@ -86,7 +86,7 @@ jobs:
           # `gh release create --target` is ignored when that tag exists, so a tag that points elsewhere would
           # attach this build to different source.
           if [[ "$dry_run" != true ]] && grep -qx "refs/tags/v$tag" <<< "$existing"; then
-            tagged="$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/v$tag" --jq .sha)"
+            tagged="$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/v$tag" --jq .sha)"
             if [[ "$tagged" != "$GITHUB_SHA" ]]; then
               echo "v$tag already points to $tagged, but this run builds $GITHUB_SHA" >&2
               exit 1
