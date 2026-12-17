@@ -21,7 +21,8 @@ been run; a target is only as verified as that column says.
 | Target | What backs it | What has been run |
 | --- | --- | --- |
 | kind (local Kubernetes) | The `access-e2e`, `access-e2e-chart` and `action-api-e2e` workflows install the chart on a disposable kind cluster and exercise human access and the aggregated action API. | Nightly in CI, and on pushes to `main` that touch the code they cover. |
-| AKS | [AKS setup](../getting-started/aks.md). The reviewed Cilium network profile is pinned in [Testing](../testing.md). | Run manually, on images from the aggregated action API slice 11. **Not** run on the release images, and not in CI. |
+| AKS | [AKS setup](../getting-started/aks.md). The reviewed Cilium network profile is pinned in [Testing](../testing.md). | Run manually. Most recently on 2026-12-16: a fresh install of the current candidate with the governed sample bundle, 39 Agents and 4 KnowledgeBases Ready. The container images were built from source that differs from `main` at `b1191498` only in docs, website, tests, CI and the installer tool itself (one review-fix commit older). **Not** run on images published by the release workflow, and not in CI. |
+| Rancher Desktop (k3s) | The generic [Kubernetes setup](../getting-started/kubernetes.md) with the fresh installer, after installing Cilium and cert-manager. | Run manually on 2026-12-16 with the same candidate, sample bundle and result as AKS, from a local image registry. **Not** run on published images, and not in CI. |
 | Standalone (Compose) | [Compose setup and recovery limits](../standalone-compose.md), which describes it as a local development deployment. | **Nothing in CI starts it.** It is documented, not tested. |
 | EKS, GKE and other conformant clusters | Expected to work through the generic Helm profile; see the caveats below. | Nothing. |
 
@@ -108,8 +109,8 @@ These are tracked in `BACKLOG.md`. Decided 2026-12-15:
 
 | Gate | Source | Decision | State |
 | --- | --- | --- | --- |
-| Current-candidate release acceptance | T-0186 | Must close before the tag | Open |
-| Reproducible runtime image matrix with fresh scans | T-0187 | Must close before the tag | Open |
+| Current-candidate release acceptance | T-0186 | Must close before the tag | Open. The current candidate installed and ran the governed samples on AKS and Rancher Desktop on 2026-12-16 (see the targets table). Still needed: the same install from the published packages, which needs a published release candidate |
+| Reproducible runtime image matrix with fresh scans | T-0187 | Must close before the tag | Open. The `image-scan` workflow passed for all 19 images on `linux/amd64`, unsuppressed, on `main` at `b1191498` on 2026-12-16 ([run 49945642327](https://github.com/microsoft/kognition/actions/runs/49945642327)); the Go images build with Go 1.26.12. Still needed: scans of `linux/arm64`, recorded installed versions and image-owned test results, and the SBOM and provenance of the published images |
 | Active GitOps update and recovery acceptance | T-0189 | Ships as a stated limit | Open |
 | Knowledge provider security gate | [Security gate backlog](../development-plans/features/knowledge-provider-execution/security-gate-backlog.md) | Blocks the knowledge-provider features: they are not part of the supported preview until it closes | Blocked for production activation |
 | Security-owner review of the retirement design | [#98](https://github.com/microsoft/kognition/issues/98) | Ships as a stated limit | No sign-off on record |
@@ -148,3 +149,11 @@ A dry run passes only when every image builds for both platforms, the chart lint
 and regression suites pass, the archives build, and the `release-assets-<tag>` artifact
 holds the archives, the chart packages and `SHA256SUMS`. It cannot exercise the
 attestation or the GitHub Release themselves.
+
+Last rehearsed on 2026-12-16 from `main` at `b1191498`
+([run 49919120119](https://github.com/microsoft/kognition/actions/runs/49919120119)):
+every job passed. The six archives and three chart packages in the artifact matched
+their nine `SHA256SUMS` entries. The Windows and Linux `amd64` archives hold
+`kognitionctl`, `kognition-install` and the three legal files, and the Windows `amd64`
+binaries reported version `0.1.0` and that commit. Only those two archives were opened and
+only that binary was executed; the other four archives were checked by checksum alone.
