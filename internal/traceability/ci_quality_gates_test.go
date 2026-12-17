@@ -323,6 +323,51 @@ func TestReleaseDispatchIsADryRunThatNeverPublishes(test *testing.T) {
 	}
 }
 
+// Every pushed image tag lives under the chart's repository name (kognition-<x>). A second, unprefixed name would claim
+// a generic package such as ghcr.io/microsoft/tool-gateway, which can already exist with another owner and then fails
+// the whole publish with permission_denied.
+func TestReleaseImagesAreOnlyPushedUnderTheirKognitionRepository(test *testing.T) {
+	root, err := findRepoRoot()
+	if err != nil {
+		test.Fatal(err)
+	}
+	contents, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "release.yml"))
+	if err != nil {
+		test.Fatal(err)
+	}
+	var workflow struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				Uses string            `json:"uses"`
+				With map[string]string `json:"with"`
+			} `json:"steps"`
+		} `json:"jobs"`
+	}
+	if err := yaml.Unmarshal(contents, &workflow); err != nil {
+		test.Fatal(err)
+	}
+	checked := 0
+	for name, job := range workflow.Jobs {
+		for _, step := range job.Steps {
+			if !strings.HasPrefix(step.Uses, "docker/build-push-action@") || step.With["push"] == "" {
+				continue
+			}
+			for _, line := range strings.Split(step.With["tags"], "\n") {
+				if strings.TrimSpace(line) == "" {
+					continue
+				}
+				checked++
+				if strings.Contains(line, "matrix.name") {
+					test.Errorf("%s pushes an unprefixed image name: %q", name, strings.TrimSpace(line))
+				}
+			}
+		}
+	}
+	if checked < 4 {
+		test.Fatalf("only %d image tags were found; the test no longer sees the workflow", checked)
+	}
+}
+
 // `latest` is what an unpinned pull resolves to, so only a final release may move it: a prerelease such as 0.1.0-rc.1
 // must not. Every build step must gate each `latest` tag on the resolve-tag output, and that output must be false
 // for any tag with a prerelease part.
@@ -395,7 +440,7 @@ func TestOnlyAFinalReleaseMovesLatest(test *testing.T) {
 			}
 		}
 	}
-	if checked < 5 {
+	if checked < 3 {
 		test.Fatalf("only %d latest tags were found; the test no longer sees the workflow", checked)
 	}
 }
@@ -806,17 +851,16 @@ func TestReleasePublishesChartImagesAndRuntimeProfiles(test *testing.T) {
 				continue
 			}
 			found = true
-			for _, repository := range []string{"repository", "name"} {
-				if !strings.Contains(step.With["tags"], "/${{ matrix."+repository+" }}:${{ needs.resolve-tag.outputs.tag }}") {
-					test.Errorf("%s omits the version tag for %s", jobName, repository)
-				}
-				latest := false
-				for _, line := range strings.Split(step.With["tags"], "\n") {
-					latest = latest || (strings.Contains(line, ":latest") && strings.Contains(line, "matrix."+repository))
-				}
-				if !latest {
-					test.Errorf("%s omits the latest tag for %s", jobName, repository)
-				}
+			// The unprefixed alias is forbidden by TestReleaseImagesAreOnlyPushedUnderTheirKognitionRepository.
+			if !strings.Contains(step.With["tags"], "/${{ matrix.repository }}:${{ needs.resolve-tag.outputs.tag }}") {
+				test.Errorf("%s omits the version tag", jobName)
+			}
+			latest := false
+			for _, line := range strings.Split(step.With["tags"], "\n") {
+				latest = latest || (strings.Contains(line, ":latest") && strings.Contains(line, "matrix.repository"))
+			}
+			if !latest {
+				test.Errorf("%s omits the latest tag", jobName)
 			}
 			// Provenance, SBOM and push are all on whenever the workflow publishes; a dry run turns them
 			// off together, and TestReleaseDispatchIsADryRunThatNeverPublishes holds that.
