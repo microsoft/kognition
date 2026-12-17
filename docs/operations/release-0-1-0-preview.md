@@ -21,8 +21,8 @@ been run; a target is only as verified as that column says.
 | Target | What backs it | What has been run |
 | --- | --- | --- |
 | kind (local Kubernetes) | The `access-e2e`, `access-e2e-chart` and `action-api-e2e` workflows install the chart on a disposable kind cluster and exercise human access and the aggregated action API. | Nightly in CI, and on pushes to `main` that touch the code they cover. |
-| AKS | [AKS setup](../getting-started/aks.md). The reviewed Cilium network profile is pinned in [Testing](../testing.md). | Run manually. Most recently on 2026-12-16: a fresh install of the current candidate with the governed sample bundle, 39 Agents and 4 KnowledgeBases Ready. The container images were built from source that differs from `main` at `b1191498` only in docs, website, tests, CI and the installer tool itself (one review-fix commit older). **Not** run on images published by the release workflow, and not in CI. |
-| Rancher Desktop (k3s) | The generic [Kubernetes setup](../getting-started/kubernetes.md) with the fresh installer, after installing Cilium and cert-manager. | Run manually on 2026-12-16 with the same candidate, sample bundle and result as AKS, from a local image registry. **Not** run on published images, and not in CI. |
+| AKS | [AKS setup](../getting-started/aks.md). The reviewed Cilium network profile is pinned in [Testing](../testing.md). | Run manually. Most recently on 2026-12-17: a fresh install from the published `0.1.0-rc.1` packages (chart, controller and images from `ghcr.io/microsoft`, the downloaded `kognition-install`) with the governed sample bundle, 39 Agents and 4 KnowledgeBases Ready, no pod outside Running or Completed. See [Release candidate 0.1.0-rc.1](#release-candidate-010-rc1). Not in CI. |
+| Rancher Desktop (k3s) | The generic [Kubernetes setup](../getting-started/kubernetes.md) with the fresh installer, after installing Cilium and cert-manager. | Run manually on 2026-12-17 with the same published packages, sample bundle and result as AKS; third-party images came from a local registry. Not in CI. |
 | Standalone (Compose) | [Compose setup and recovery limits](../standalone-compose.md), which describes it as a local development deployment. | **Nothing in CI starts it.** It is documented, not tested. |
 | EKS, GKE and other conformant clusters | Expected to work through the generic Helm profile; see the caveats below. | Nothing. |
 
@@ -109,7 +109,7 @@ These are tracked in `BACKLOG.md`. Decided 2026-12-15:
 
 | Gate | Source | Decision | State |
 | --- | --- | --- | --- |
-| Current-candidate release acceptance | T-0186 | Must close before the tag | Open. The current candidate installed and ran the governed samples on AKS and Rancher Desktop on 2026-12-16 (see the targets table). The published `0.1.0-rc.1` packages installed on a disposable kind cluster with Cilium on 2026-12-17 (see [Release candidate 0.1.0-rc.1](#release-candidate-010-rc1)). Still needed: the governed samples, AKS and Rancher Desktop on the published packages |
+| Current-candidate release acceptance | T-0186 | Must close before the tag | Open until the release owner accepts the evidence. The published `0.1.0-rc.1` packages installed and ran the governed samples on AKS and Rancher Desktop on 2026-12-17, and installed on a disposable kind cluster (see [Release candidate 0.1.0-rc.1](#release-candidate-010-rc1)). Not covered: the skipped collaboration and external-agent samples, CI, and the unattended repeatability of the sample run |
 | Reproducible runtime image matrix with fresh scans | T-0187 | Must close before the tag | Open. The `image-scan` workflow passed for all 19 images on `linux/amd64`, unsuppressed, on `main` at `b1191498` on 2026-12-16 ([run 49945642327](https://github.com/microsoft/kognition/actions/runs/49945642327)), and for all 19 on both `linux/amd64` and `linux/arm64` (38 jobs, arm64 on native runners) on `main` at `b8270475` on 2026-12-17 ([run 50100907883](https://github.com/microsoft/kognition/actions/runs/50100907883)); the Go images build with Go 1.26.12. The published `0.1.0-rc.1` images are multi-platform with provenance and an SBOM, checked on `kognition-apiserver` only. Still needed: recorded installed versions and image-owned test results, and the SBOM and provenance of every published image |
 | Active GitOps update and recovery acceptance | T-0189 | Ships as a stated limit | Open |
 | Knowledge provider security gate | [Security gate backlog](../development-plans/features/knowledge-provider-execution/security-gate-backlog.md) | Blocks the knowledge-provider features: they are not part of the supported preview until it closes | Blocked for production activation |
@@ -183,8 +183,24 @@ What was checked on the published packages:
 - On a disposable kind cluster with Cilium 1.20.2 and cert-manager 1.21.3, the downloaded
   `kognition-install fresh` installed the chart pulled from GHCR with images from
   `ghcr.io/microsoft`. The admission and migration checks passed and every pod was Running
-  or Completed. No samples, providers or model calls were run, and AKS and Rancher Desktop
-  were not reinstalled from these packages.
+  or Completed.
+- On AKS and on Rancher Desktop, after the wipe in [Bootstrapping](../bootstrapping.md#8-uninstall),
+  the downloaded `kognition-install fresh` installed the chart pulled from GHCR with the
+  controller and runtime images pinned by digest and every other Kognition image at
+  `0.1.0-rc.1`, all from `ghcr.io/microsoft`. The pgvector knowledge provider chart came from
+  GHCR too. Third-party images (PostgreSQL with pgvector and the sample fixtures) came from a
+  private registry on AKS and a local one on Rancher Desktop. The sample bundle then installed
+  with 39 of 39 Agents and 4 of 4 KnowledgeBases Ready and 13 Workflows applied (Workflows carry
+  no Ready condition), and no pod outside Running or Completed. The collaboration and
+  external-agent samples were skipped because those capabilities are not enabled.
+- Rancher Desktop needed several sample installs. Model calls stalled or failed there four times:
+  an `AgentInstance` hit its 30 second session timeout twice, a five-agent `WorkflowRun` step
+  hit its 5 minute timeout, and a later run failed with a 401 from the model provider. All of
+  these came while the sample bundle was still being installed on a node that was running about
+  40 agent pods, and they cleared on a retry; a separate verification run completed all five
+  steps with real model output. The cause is not established: the evidence points at load or the
+  model provider, not at the packages, but it was not isolated. AKS installed the samples on the
+  first attempt.
 
 Known leftovers: the failed first publish created unprefixed packages in `ghcr.io/microsoft`
 (`apiserver`, `ctl`, `migrate`, `controller-manager` and 13 others). Nothing refers to them and
