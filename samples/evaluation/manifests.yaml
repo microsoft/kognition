@@ -55,7 +55,9 @@ spec:
       Return only JSON with score, passed, and reason fields.
   runtime:
     class: default
-    timeout: 30s
+    # The judge runs one session at a time and the Evaluation starts one judge job per case, so each job waits for
+    # the ones before it. 30s only covered a fast model path; 120s matches the Evaluation's latency_ms budget.
+    timeout: 120s
     maxTokens: 1024
 ---
 kind: ModelGrant
