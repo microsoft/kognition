@@ -575,6 +575,90 @@ func TestReleaseChartJobGatesOnItsOwnTests(test *testing.T) {
 	}
 }
 
+// Pushing a chart to GHCR can fail transiently (the first 0.1.0-rc.1 publish failed with "failed to perform Tag on
+// destination ... not found" and only a full re-run fixed it), and a failed push stops the whole release. The step
+// retries each push a few times, and still fails when a push keeps failing. The step's shell is run with a stand-in helm.
+func TestReleaseChartPushRetriesTransientFailures(test *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		test.Skip("bash is not available")
+	}
+	root, err := findRepoRoot()
+	if err != nil {
+		test.Fatal(err)
+	}
+	contents, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "release.yml"))
+	if err != nil {
+		test.Fatal(err)
+	}
+	var workflow struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				Name string `json:"name"`
+				Run  string `json:"run"`
+			} `json:"steps"`
+		} `json:"jobs"`
+	}
+	if err := yaml.Unmarshal(contents, &workflow); err != nil {
+		test.Fatal(err)
+	}
+	script := ""
+	for _, step := range workflow.Jobs["helm-chart"].Steps {
+		if step.Name == "Push charts as OCI artifacts" {
+			script = strings.NewReplacer(
+				"${{ needs.resolve-tag.outputs.tag }}", "0.1.0-rc.1",
+				"${{ env.REGISTRY }}", "ghcr.io",
+				"${{ env.IMAGE_NAMESPACE }}", "microsoft",
+			).Replace(step.Run)
+		}
+	}
+	if script == "" || strings.Contains(script, "${{") {
+		test.Fatalf("the chart push step is missing or has expressions this test does not resolve:\n%s", script)
+	}
+	run := func(failing string, failures int) (string, error) {
+		prelude := fmt.Sprintf(`LOG=$(mktemp)
+trap 'cat "$LOG"' EXIT
+sleep() { :; }
+helm() {
+  echo "$*" >> "$LOG"
+  case "$*" in
+    *%s*) if [ "$(grep -c -F -- "$*" "$LOG")" -le %d ]; then echo "simulated push failure" >&2; return 1; fi ;;
+  esac
+  return 0
+}
+`, failing, failures)
+		command := exec.Command(bash, "-e", "-s")
+		command.Stdin = strings.NewReader(prelude + script)
+		output, err := command.CombinedOutput()
+		return string(output), err
+	}
+	attempts := func(output, chart string) int {
+		return strings.Count(output, "push .out/"+chart+"-0.1.0-rc.1.tgz oci://ghcr.io/microsoft/charts\n")
+	}
+	charts := []string{"kognition", "kognition-knowledge-azuresearch", "kognition-knowledge-pgvector"}
+
+	output, err := run("kognition-knowledge-azuresearch", 1)
+	if err != nil {
+		test.Fatalf("a push that fails once must not fail the release: %v\n%s", err, output)
+	}
+	for _, chart := range charts {
+		if attempts(output, chart) < 1 {
+			test.Errorf("%s was never pushed:\n%s", chart, output)
+		}
+	}
+	if attempts(output, "kognition-knowledge-azuresearch") != 2 {
+		test.Errorf("the failed push was attempted %d times, want 2:\n%s", attempts(output, "kognition-knowledge-azuresearch"), output)
+	}
+
+	output, err = run("kognition-knowledge-pgvector", 1000)
+	if err == nil {
+		test.Fatalf("a push that never succeeds must fail the release:\n%s", output)
+	}
+	if got := attempts(output, "kognition-knowledge-pgvector"); got < 2 || got > 5 {
+		test.Errorf("a failing push was attempted %d times, want a few (2 to 5):\n%s", got, output)
+	}
+}
+
 // Users download and install the release, so it carries the CLIs and the charts as well as the images. Whatever the
 // workflow stamps into a binary must exist (a -X on a missing variable is silently ignored), and the GitHub Release
 // and the attestation are publications: they must not happen in a dry run, and must come last.
@@ -904,7 +988,7 @@ func TestReleasePublishesChartImagesAndRuntimeProfiles(test *testing.T) {
 		chartCommands.WriteByte('\n')
 	}
 	for _, chart := range []string{"kognition", "kognition-knowledge-azuresearch", "kognition-knowledge-pgvector"} {
-		for _, command := range []string{"helm lint deploy/helm/" + chart, "deploy/helm/" + chart + " > /dev/null", "helm package deploy/helm/" + chart + " \\", "helm push .out/" + chart + "-${{ needs.resolve-tag.outputs.tag }}.tgz"} {
+		for _, command := range []string{"helm lint deploy/helm/" + chart, "deploy/helm/" + chart + " > /dev/null", "helm package deploy/helm/" + chart + " \\", "push_chart .out/" + chart + "-${{ needs.resolve-tag.outputs.tag }}.tgz"} {
 			if !strings.Contains(chartCommands.String(), command) {
 				test.Errorf("release chart %s omits %s", chart, command)
 			}
