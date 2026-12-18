@@ -681,37 +681,47 @@ func (s *StoreAdapter) normalizedThroughInternal(kind string, obj client.Object)
 	return normalized
 }
 
+// wrongObjectTypeError reports an object of the wrong Go type for its kind. It names only the two types: the object
+// itself can hold references (SecretRef key names and paths) that must not reach an error, and from there a log.
+func wrongObjectTypeError(want string, obj any) error {
+	got := "<nil>"
+	if objType := reflect.TypeOf(obj); objType != nil {
+		got = objType.String()
+	}
+	return fmt.Errorf("expected %s, got %s", want, got)
+}
+
 // marshalToInternal converts a K8s runtime object to internal JSON via the convert layer.
 func (s *StoreAdapter) marshalToInternal(kind string, obj client.Object) ([]byte, error) {
 	switch kind {
 	case "Agent":
 		resource, ok := obj.(*k8s.Agent)
 		if !ok || resource == nil {
-			return nil, fmt.Errorf("expected *k8s.Agent, got %T", obj)
+			return nil, wrongObjectTypeError("*k8s.Agent", obj)
 		}
 		return json.Marshal(convert.AgentFromK8s(resource))
 	case "AgentInstance":
 		resource, ok := obj.(*k8s.AgentInstance)
 		if !ok || resource == nil {
-			return nil, fmt.Errorf("expected *k8s.AgentInstance, got %T", obj)
+			return nil, wrongObjectTypeError("*k8s.AgentInstance", obj)
 		}
 		return json.Marshal(convert.AgentInstanceFromK8s(resource))
 	case "AgentJob":
 		resource, ok := obj.(*k8s.AgentJob)
 		if !ok || resource == nil {
-			return nil, fmt.Errorf("expected *k8s.AgentJob, got %T", obj)
+			return nil, wrongObjectTypeError("*k8s.AgentJob", obj)
 		}
 		return json.Marshal(convert.AgentJobFromK8s(resource))
 	case "Workflow":
 		resource, ok := obj.(*k8s.Workflow)
 		if !ok || resource == nil {
-			return nil, fmt.Errorf("expected *k8s.Workflow, got %T", obj)
+			return nil, wrongObjectTypeError("*k8s.Workflow", obj)
 		}
 		return json.Marshal(convert.WorkflowFromK8s(resource))
 	case "Tool":
 		resource, ok := obj.(*k8s.Tool)
 		if !ok || resource == nil {
-			return nil, fmt.Errorf("expected *k8s.Tool, got %T", obj)
+			return nil, wrongObjectTypeError("*k8s.Tool", obj)
 		}
 		return json.Marshal(convert.ToolFromK8s(resource))
 	case "ToolGrant":
@@ -719,25 +729,25 @@ func (s *StoreAdapter) marshalToInternal(kind string, obj client.Object) ([]byte
 	case "ToolInvocationRun":
 		resource, ok := obj.(*k8s.ToolInvocationRun)
 		if !ok || resource == nil {
-			return nil, fmt.Errorf("expected *k8s.ToolInvocationRun, got %T", obj)
+			return nil, wrongObjectTypeError("*k8s.ToolInvocationRun", obj)
 		}
 		return json.Marshal(convert.ToolInvocationRunFromK8s(resource))
 	case "ToolClass":
 		resource, ok := obj.(*k8s.ToolClass)
 		if !ok || resource == nil {
-			return nil, fmt.Errorf("expected *k8s.ToolClass, got %T", obj)
+			return nil, wrongObjectTypeError("*k8s.ToolClass", obj)
 		}
 		return json.Marshal(convert.ToolClassFromK8s(resource))
 	case "Model":
 		resource, ok := obj.(*k8s.Model)
 		if !ok || resource == nil {
-			return nil, fmt.Errorf("expected *k8s.Model, got %T", obj)
+			return nil, wrongObjectTypeError("*k8s.Model", obj)
 		}
 		return json.Marshal(convert.ModelFromK8s(resource))
 	case "ModelClass":
 		resource, ok := obj.(*k8s.ModelClass)
 		if !ok || resource == nil {
-			return nil, fmt.Errorf("expected *k8s.ModelClass, got %T", obj)
+			return nil, wrongObjectTypeError("*k8s.ModelClass", obj)
 		}
 		return json.Marshal(convert.ModelClassFromK8s(resource))
 	case "ModelInvocationProfile":
@@ -749,91 +759,91 @@ func (s *StoreAdapter) marshalToInternal(kind string, obj client.Object) ([]byte
 	case "ModelGrant":
 		resource, ok := obj.(*k8s.ModelGrant)
 		if !ok || resource == nil {
-			return nil, fmt.Errorf("expected *k8s.ModelGrant, got %T", obj)
+			return nil, wrongObjectTypeError("*k8s.ModelGrant", obj)
 		}
 		return json.Marshal(convert.ModelGrantFromK8s(resource))
 	case "AutonomyClass":
 		resource, ok := obj.(*k8s.AutonomyClass)
 		if !ok || resource == nil {
-			return nil, fmt.Errorf("expected *k8s.AutonomyClass, got %T", obj)
+			return nil, wrongObjectTypeError("*k8s.AutonomyClass", obj)
 		}
 		return json.Marshal(convert.AutonomyClassFromK8s(resource))
 	case "AutonomyReview":
 		resource, ok := obj.(*k8s.AutonomyReview)
 		if !ok || resource == nil {
-			return nil, fmt.Errorf("expected *k8s.AutonomyReview, got %T", obj)
+			return nil, wrongObjectTypeError("*k8s.AutonomyReview", obj)
 		}
 		return json.Marshal(convert.AutonomyReviewFromK8s(resource))
 	case "TrustProfile":
 		resource, ok := obj.(*k8s.TrustProfile)
 		if !ok || resource == nil {
-			return nil, fmt.Errorf("expected *k8s.TrustProfile, got %T", obj)
+			return nil, wrongObjectTypeError("*k8s.TrustProfile", obj)
 		}
 		return json.Marshal(convert.TrustProfileFromK8s(resource))
 	case "RuntimeApproval":
 		resource, ok := obj.(*k8s.RuntimeApproval)
 		if !ok || resource == nil {
-			return nil, fmt.Errorf("expected *k8s.RuntimeApproval, got %T", obj)
+			return nil, wrongObjectTypeError("*k8s.RuntimeApproval", obj)
 		}
 		return json.Marshal(convert.RuntimeApprovalFromK8s(resource))
 	case "AgentService":
 		resource, ok := obj.(*k8s.AgentService)
 		if !ok || resource == nil {
-			return nil, fmt.Errorf("expected *k8s.AgentService, got %T", obj)
+			return nil, wrongObjectTypeError("*k8s.AgentService", obj)
 		}
 		return json.Marshal(convert.AgentServiceFromK8s(resource))
 	case "IntentGateway":
 		resource, ok := obj.(*k8s.IntentGateway)
 		if !ok || resource == nil {
-			return nil, fmt.Errorf("expected *k8s.IntentGateway, got %T", obj)
+			return nil, wrongObjectTypeError("*k8s.IntentGateway", obj)
 		}
 		return json.Marshal(convert.IntentGatewayFromK8s(resource))
 	case "Prompt":
 		resource, ok := obj.(*k8s.Prompt)
 		if !ok || resource == nil {
-			return nil, fmt.Errorf("expected *k8s.Prompt, got %T", obj)
+			return nil, wrongObjectTypeError("*k8s.Prompt", obj)
 		}
 		return json.Marshal(convert.PromptFromK8s(resource))
 	case "Solution":
 		resource, ok := obj.(*k8s.Solution)
 		if !ok || resource == nil {
-			return nil, fmt.Errorf("expected *k8s.Solution, got %T", obj)
+			return nil, wrongObjectTypeError("*k8s.Solution", obj)
 		}
 		return json.Marshal(convert.SolutionFromK8s(resource))
 	case "CrossNamespaceGrant":
 		resource, ok := obj.(*k8s.CrossNamespaceGrant)
 		if !ok || resource == nil {
-			return nil, fmt.Errorf("expected *k8s.CrossNamespaceGrant, got %T", obj)
+			return nil, wrongObjectTypeError("*k8s.CrossNamespaceGrant", obj)
 		}
 		return json.Marshal(convert.CrossNamespaceGrantFromK8s(resource))
 	case "ModelAutoscaler":
 		resource, ok := obj.(*k8s.ModelAutoscaler)
 		if !ok || resource == nil {
-			return nil, fmt.Errorf("expected *k8s.ModelAutoscaler, got %T", obj)
+			return nil, wrongObjectTypeError("*k8s.ModelAutoscaler", obj)
 		}
 		return json.Marshal(convert.ModelAutoscalerFromK8s(resource))
 	case "AgentAutoscaler":
 		resource, ok := obj.(*k8s.AgentAutoscaler)
 		if !ok || resource == nil {
-			return nil, fmt.Errorf("expected *k8s.AgentAutoscaler, got %T", obj)
+			return nil, wrongObjectTypeError("*k8s.AgentAutoscaler", obj)
 		}
 		return json.Marshal(convert.AgentAutoscalerFromK8s(resource))
 	case "SecretRef":
 		resource, ok := obj.(*k8s.SecretRef)
 		if !ok || resource == nil {
-			return nil, fmt.Errorf("expected *k8s.SecretRef, got %T", obj)
+			return nil, wrongObjectTypeError("*k8s.SecretRef", obj)
 		}
 		return json.Marshal(convert.SecretRefFromK8s(resource))
 	case "MemoryClass":
 		resource, ok := obj.(*k8s.MemoryClass)
 		if !ok || resource == nil {
-			return nil, fmt.Errorf("expected *k8s.MemoryClass, got %T", obj)
+			return nil, wrongObjectTypeError("*k8s.MemoryClass", obj)
 		}
 		return json.Marshal(convert.MemoryClassFromK8s(resource))
 	case "MemoryClaim":
 		resource, ok := obj.(*k8s.MemoryClaim)
 		if !ok || resource == nil {
-			return nil, fmt.Errorf("expected *k8s.MemoryClaim, got %T", obj)
+			return nil, wrongObjectTypeError("*k8s.MemoryClaim", obj)
 		}
 		return json.Marshal(convert.MemoryClaimFromK8s(resource))
 	case "MemoryVolume":
@@ -890,7 +900,7 @@ func (s *StoreAdapter) marshalToInternal(kind string, obj client.Object) ([]byte
 func marshalConverted[T client.Object, U any](obj client.Object, expected string, convertFn func(T) U) ([]byte, error) {
 	resource, ok := obj.(T)
 	if !ok || reflect.ValueOf(resource).IsNil() {
-		return nil, fmt.Errorf("expected %s, got %T", expected, obj)
+		return nil, wrongObjectTypeError(expected, obj)
 	}
 	return json.Marshal(convertFn(resource))
 }
@@ -1008,7 +1018,7 @@ func (s *StoreAdapter) marshalListToInternal(kind string, listObj client.ObjectL
 func marshalConvertedList[L client.ObjectList, K any, I any](listObj client.ObjectList, expected string, itemsFn func(L) []K, convertFn func(*K) *I) ([][]byte, error) {
 	list, ok := listObj.(L)
 	if !ok || reflect.ValueOf(list).IsNil() {
-		return nil, fmt.Errorf("expected %s, got %T", expected, listObj)
+		return nil, wrongObjectTypeError(expected, listObj)
 	}
 	return marshalConvertedItems(itemsFn(list), convertFn)
 }

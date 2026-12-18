@@ -717,6 +717,23 @@ func TestStoreAdapter_MarshalRejectsUnexpectedObjectTypes(t *testing.T) {
 	}
 }
 
+func TestWrongObjectTypeErrorNamesOnlyTheTypes(t *testing.T) {
+	// A SecretRef carries key names and references; none of that may end up in an error, which is logged.
+	object := &k8s.SecretRef{Spec: k8s.SecretRefSpec{SecretKey: "legacy-key-name", Path: "secret/openai"}}
+	err := wrongObjectTypeError("*k8s.Agent", object)
+	if err == nil || err.Error() != fmt.Sprintf("expected *k8s.Agent, got %T", object) {
+		t.Fatalf("error = %v, want the expected and actual type names", err)
+	}
+	for _, leaked := range []string{"legacy-key-name", "secret/openai"} {
+		if strings.Contains(err.Error(), leaked) {
+			t.Fatalf("error %q leaks %q", err, leaked)
+		}
+	}
+	if err := wrongObjectTypeError("*k8s.Agent", nil); err == nil || err.Error() != "expected *k8s.Agent, got <nil>" {
+		t.Fatalf("nil object error = %v", err)
+	}
+}
+
 func TestStoreAdapter_Get_NotFound(t *testing.T) {
 	fc := newFakeClient(t)
 	sa := NewStoreAdapter(fc)
