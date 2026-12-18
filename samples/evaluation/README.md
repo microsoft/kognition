@@ -31,6 +31,13 @@ the judge output does not include an explicit `passed` value. Judge output must
 be JSON with a numeric `score` from 0 to 1 and may include `passed`, `reason`, or
 `message`.
 
+The judge handles one session at a time, and the controller starts one judge job
+per case, so the jobs queue behind each other and the queue time counts toward the
+judge's `runtime.timeout`. The sample sets 120s (matching the Evaluation's
+`latency_ms` budget); with the default 30s the judge jobs timed out on a cluster
+whose model calls took 10 to 20 seconds. Keep the judge timeout above the number of
+cases times the slowest model call.
+
 ## Install
 
 Install all samples:
