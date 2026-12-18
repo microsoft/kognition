@@ -1584,24 +1584,7 @@ function Target-SamplesInstallCore {
         $readinessTimeoutSeconds = Get-AzureSampleReadinessTimeoutSeconds
         $deadline = [DateTime]::UtcNow.AddSeconds($readinessTimeoutSeconds)
         do {
-            $notReady = @()
-            foreach ($kind in @('agents', 'agentinstances', 'agentjobs', 'models', 'knowledgebases', 'knowledgebaseclaims', 'knowledgebaseindexruns', 'memoryclaims', 'memoryvolumes', 'workflows', 'workflowruns', 'agentidentities')) {
-                $resourceJSON = (& kubectl get $kind -A -l "$bundleLabelKey=$bundleLabelValue" -o json 2>$null | Out-String)
-                if ($LASTEXITCODE -ne 0) { throw "Cannot inspect sample bundle readiness for $kind." }
-                $resources = @((($resourceJSON | ConvertFrom-Json).items) | Where-Object { $_.metadata.namespace -in $sampleNamespaces })
-                $failedResources = @($resources | Where-Object { $_.status.phase -in @('Failed', 'Error') })
-                if ($failedResources.Count -gt 0) {
-                    $names = $failedResources | ForEach-Object { "$($_.metadata.namespace)/$($_.metadata.name)=$($_.status.phase)" }
-                    throw "Sample bundle has unhealthy $kind resources: $($names -join ', ')"
-                }
-                if ($readiness.ContainsKey($kind)) {
-                    if ((Get-AzureSampleProfile) -and $kind -in @('agents', 'models', 'knowledgebases', 'knowledgebaseclaims', 'knowledgebaseindexruns') -and $resources.Count -eq 0) {
-                        throw "Governed sample bundle is missing required $kind resources."
-                    }
-                    $pending = @($resources | Where-Object { $_.status.phase -notin $readiness[$kind] })
-                    $notReady += @($pending | ForEach-Object { "$kind/$($_.metadata.namespace)/$($_.metadata.name)=$($_.status.phase)" })
-                }
-            }
+            $notReady = @(Get-AzureSampleBundleNotReady -Namespaces $sampleNamespaces -LabelKey $bundleLabelKey -LabelValue $bundleLabelValue -Readiness $readiness)
             if ($notReady.Count -eq 0) { break }
             [Threading.Tasks.Task]::Delay(1000).GetAwaiter().GetResult()
         } while ([DateTime]::UtcNow -lt $deadline)

@@ -79,6 +79,10 @@ function global:kubectl {
         if ($global:SampleProfileTestFailure -eq 'credentials' -and @($documents | Where-Object { $_.kind -eq 'SecretRef' }).Count -gt 0) { $global:LASTEXITCODE = 1 }
         return
     }
+    if ($command -match '^get (\S+) -A -l kognition\.dev/sample-bundle=compatible -o json$') {
+        $listed = @($global:SampleProfileTestResources[$Matches[1]] | Where-Object { $_ })
+        return (@{ items = $listed } | ConvertTo-Json -Depth 10 -Compress)
+    }
     throw "Unexpected Kubernetes operation: $command"
 }
 function python { $global:LASTEXITCODE = 0 }
@@ -327,6 +331,25 @@ spec:
     $phases = Get-AzureSampleReadinessPhases
     Assert-True ($phases['memoryvolumes'] -contains 'Released') 'The sample bundle readiness gate accepts the unclaimed MemoryVolume phase.'
     Assert-True ($phases['knowledgebases'] -contains 'Ready' -and $phases['knowledgebases'] -notcontains 'Failed') 'KnowledgeBases must still be Ready.'
+
+    # The gate has no readiness phase for Evaluations, but a failed one must still fail the install: the AgentJobs an
+    # Evaluation creates carry no bundle label, so the Evaluation and EvaluationRun are the only place a failure shows.
+    $sampleResource = { param($name, $phase) @{ metadata = @{ name = $name; namespace = 'kognition-work' }; status = @{ phase = $phase } } }
+    $global:SampleProfileTestResources = @{
+        agents = @(& $sampleResource 'hello-agent' 'Ready'); models = @(& $sampleResource 'gpt-6-luna' 'Ready')
+        knowledgebases = @(& $sampleResource 'docs' 'Ready'); knowledgebaseclaims = @(& $sampleResource 'docs' 'Bound')
+        knowledgebaseindexruns = @(& $sampleResource 'docs' 'Succeeded')
+        evaluations = @(& $sampleResource 'hello-agent-quality' 'Ready'); evaluationruns = @(& $sampleResource 'hello-agent-quality-manual' 'Ready')
+    }
+    $scan = { Get-AzureSampleBundleNotReady -Namespaces @('kognition-work') -LabelKey 'kognition.dev/sample-bundle' -LabelValue 'compatible' }
+    Assert-True (@(& $scan).Count -eq 0) 'A healthy bundle, Evaluations included, has nothing pending.'
+    foreach ($kind in @('evaluations', 'evaluationruns')) {
+        $healthy = $global:SampleProfileTestResources[$kind]
+        $global:SampleProfileTestResources[$kind] = @(& $sampleResource 'hello-agent-quality' 'Failed')
+        Assert-Throws $scan "*unhealthy $kind resources: kognition-work/hello-agent-quality=Failed*"
+        $global:SampleProfileTestResources[$kind] = $healthy
+    }
+    $global:SampleProfileTestResources = @{}
 
     New-Item -ItemType Directory -Path (Join-Path $scratch 'samples') | Out-Null
     Copy-Item (Join-Path $repoRoot 'make.ps1') (Join-Path $scratch 'make.ps1')
