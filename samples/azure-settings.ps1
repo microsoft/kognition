@@ -263,6 +263,36 @@ function Get-AzureSampleReadinessPhases {
     }
 }
 
+function Get-AzureSampleBundleNotReady {
+    param(
+        [Parameter(Mandatory)][string[]]$Namespaces,
+        [Parameter(Mandatory)][string]$LabelKey,
+        [Parameter(Mandatory)][string]$LabelValue,
+        [hashtable]$Readiness = (Get-AzureSampleReadinessPhases)
+    )
+    # Throws on a failed resource and returns the resources that are not ready yet. Kinds without a readiness phase
+    # (Evaluations) are only checked for failure.
+    $notReady = @()
+    foreach ($kind in @('agents', 'agentinstances', 'agentjobs', 'models', 'knowledgebases', 'knowledgebaseclaims', 'knowledgebaseindexruns', 'memoryclaims', 'memoryvolumes', 'workflows', 'workflowruns', 'agentidentities', 'evaluations', 'evaluationruns')) {
+        $resourceJSON = (& kubectl get $kind -A -l "$LabelKey=$LabelValue" -o json 2>$null | Out-String)
+        if ($LASTEXITCODE -ne 0) { throw "Cannot inspect sample bundle readiness for $kind." }
+        $resources = @((($resourceJSON | ConvertFrom-Json).items) | Where-Object { $_.metadata.namespace -in $Namespaces })
+        $failedResources = @($resources | Where-Object { $_.status.phase -in @('Failed', 'Error') })
+        if ($failedResources.Count -gt 0) {
+            $names = $failedResources | ForEach-Object { "$($_.metadata.namespace)/$($_.metadata.name)=$($_.status.phase)" }
+            throw "Sample bundle has unhealthy $kind resources: $($names -join ', ')"
+        }
+        if ($Readiness.ContainsKey($kind)) {
+            if ((Get-AzureSampleProfile) -and $kind -in @('agents', 'models', 'knowledgebases', 'knowledgebaseclaims', 'knowledgebaseindexruns') -and $resources.Count -eq 0) {
+                throw "Governed sample bundle is missing required $kind resources."
+            }
+            $pending = @($resources | Where-Object { $_.status.phase -notin $Readiness[$kind] })
+            $notReady += @($pending | ForEach-Object { "$kind/$($_.metadata.namespace)/$($_.metadata.name)=$($_.status.phase)" })
+        }
+    }
+    return $notReady
+}
+
 function Assert-AzureSampleBackendPrerequisites {
     param([string[]]$Namespaces, [object]$Profile = (Get-AzureSampleProfile))
     if (-not $Profile) { return }
