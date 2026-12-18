@@ -21,8 +21,8 @@ been run; a target is only as verified as that column says.
 | Target | What backs it | What has been run |
 | --- | --- | --- |
 | kind (local Kubernetes) | The `access-e2e`, `access-e2e-chart` and `action-api-e2e` workflows install the chart on a disposable kind cluster and exercise human access and the aggregated action API. | Nightly in CI, and on pushes to `main` that touch the code they cover. |
-| AKS | [AKS setup](../getting-started/aks.md). The reviewed Cilium network profile is pinned in [Testing](../testing.md). | Run manually. Most recently on 2026-12-16: a fresh install of the current candidate with the governed sample bundle, 39 Agents and 4 KnowledgeBases Ready. The container images were built from source that differs from `main` at `b1191498` only in docs, website, tests, CI and the installer tool itself (one review-fix commit older). **Not** run on images published by the release workflow, and not in CI. |
-| Rancher Desktop (k3s) | The generic [Kubernetes setup](../getting-started/kubernetes.md) with the fresh installer, after installing Cilium and cert-manager. | Run manually on 2026-12-16 with the same candidate, sample bundle and result as AKS, from a local image registry. **Not** run on published images, and not in CI. |
+| AKS | [AKS setup](../getting-started/aks.md). The reviewed Cilium network profile is pinned in [Testing](../testing.md). | Run manually. Most recently on 2026-12-17: a fresh install from the published `0.1.0-rc.1` packages (chart, controller and images from `ghcr.io/microsoft`, the downloaded `kognition-install`) with the governed sample bundle, 39 Agents and 4 KnowledgeBases Ready, no pod outside Running or Completed. See [Release candidate 0.1.0-rc.1](#release-candidate-010-rc1). Not in CI. |
+| Rancher Desktop (k3s) | The generic [Kubernetes setup](../getting-started/kubernetes.md) with the fresh installer, after installing Cilium and cert-manager. | Run manually on 2026-12-17 with the same published packages and sample bundle as AKS; third-party images came from a local registry. 39 Agents and 4 KnowledgeBases Ready. The evaluation sample failed on judge-step timeouts with the sample's 30 second judge timeout and passed with 120 seconds (#154; see [Release candidate 0.1.0-rc.1](#release-candidate-010-rc1)). Not in CI. |
 | Standalone (Compose) | [Compose setup and recovery limits](../standalone-compose.md), which describes it as a local development deployment. | **Nothing in CI starts it.** It is documented, not tested. |
 | EKS, GKE and other conformant clusters | Expected to work through the generic Helm profile; see the caveats below. | Nothing. |
 
@@ -109,8 +109,8 @@ These are tracked in `BACKLOG.md`. Decided 2026-12-15:
 
 | Gate | Source | Decision | State |
 | --- | --- | --- | --- |
-| Current-candidate release acceptance | T-0186 | Must close before the tag | Open. The current candidate installed and ran the governed samples on AKS and Rancher Desktop on 2026-12-16 (see the targets table). Still needed: the same install from the published packages, which needs a published release candidate |
-| Reproducible runtime image matrix with fresh scans | T-0187 | Must close before the tag | Open. The `image-scan` workflow passed for all 19 images on `linux/amd64`, unsuppressed, on `main` at `b1191498` on 2026-12-16 ([run 49945642327](https://github.com/microsoft/kognition/actions/runs/49945642327)), and for all 19 on both `linux/amd64` and `linux/arm64` (38 jobs, arm64 on native runners) on `main` at `b8270475` on 2026-12-17 ([run 50100907883](https://github.com/microsoft/kognition/actions/runs/50100907883)); the Go images build with Go 1.26.12. Still needed: recorded installed versions and image-owned test results, and the SBOM and provenance of the published images |
+| Current-candidate release acceptance | T-0186 | Must close before the tag | Open until the release owner accepts the evidence. The published `0.1.0-rc.1` packages installed and ran the governed samples on AKS, and installed with the samples applied on Rancher Desktop, where the evaluation sample needed a longer judge timeout (#154). They also installed on a disposable kind cluster (see [Release candidate 0.1.0-rc.1](#release-candidate-010-rc1)). Not covered: the skipped collaboration and external-agent samples, CI, and the unattended repeatability of the sample run |
+| Reproducible runtime image matrix with fresh scans | T-0187 | Must close before the tag | Open. The `image-scan` workflow passed for all 19 images on `linux/amd64`, unsuppressed, on `main` at `b1191498` on 2026-12-16 ([run 49945642327](https://github.com/microsoft/kognition/actions/runs/49945642327)), and for all 19 on both `linux/amd64` and `linux/arm64` (38 jobs, arm64 on native runners) on `main` at `b8270475` on 2026-12-17 ([run 50100907883](https://github.com/microsoft/kognition/actions/runs/50100907883)); the Go images build with Go 1.26.12. The published `0.1.0-rc.1` images are multi-platform with provenance and an SBOM, checked on `kognition-apiserver` only. Still needed: recorded installed versions and image-owned test results, and the SBOM and provenance of every published image |
 | Active GitOps update and recovery acceptance | T-0189 | Ships as a stated limit | Open |
 | Knowledge provider security gate | [Security gate backlog](../development-plans/features/knowledge-provider-execution/security-gate-backlog.md) | Blocks the knowledge-provider features: they are not part of the supported preview until it closes | Blocked for production activation |
 | Security-owner review of the retirement design | [#98](https://github.com/microsoft/kognition/issues/98) | Ships as a stated limit | No sign-off on record |
@@ -159,3 +159,65 @@ the Windows `amd64` archive were executed: `kognitionctl.exe` reported version `
 and that commit, and `kognition-install.exe` reported version `0.1.0` (the release stamps
 it with a version only, so it prints no commit). The other four archives were checked by
 checksum alone.
+
+## Release candidate 0.1.0-rc.1
+
+Published on 2026-12-17 from `main` at `2745d668`, as a prerelease that is not the latest
+release ([run 50118701204](https://github.com/microsoft/kognition/actions/runs/50118701204),
+second attempt; the first attempt failed to tag a chart on GHCR, which the full re-run
+cleared, and #155 now retries a failed chart push). Two defects surfaced only by real
+publishing runs and were fixed before it:
+the tag guard queried the commit with a ref the API rejects (#148), and the workflow also
+pushed every image under a second, unprefixed name that collided with an existing
+`tool-gateway` package (#149).
+
+What was checked on the published packages:
+
+- 28 of 28 jobs passed. The GitHub Release is a public prerelease with the six archives,
+  three chart packages and `SHA256SUMS`; the latest release did not change.
+- All nine files match `SHA256SUMS`, and `gh attestation verify` accepts the Linux
+  `amd64` archive. The Windows `amd64` binaries run: `kognitionctl` reports `0.1.0-rc.1`, the
+  commit and Go 1.26.12; `kognition-install` reports `0.1.0-rc.1`.
+- The `kognition` chart pulled from `ghcr.io/microsoft/charts` is byte-identical to the
+  release asset. The images carry only the version tag and no `latest`. `kognition-apiserver`
+  is a `linux/amd64` and `linux/arm64` index with provenance and an SBOM.
+- On a disposable kind cluster with Cilium 1.20.2 and cert-manager 1.21.3, the downloaded
+  `kognition-install fresh` installed the chart pulled from GHCR with images from
+  `ghcr.io/microsoft`. The admission and migration checks passed and every pod was Running
+  or Completed.
+- On AKS and on Rancher Desktop, after the wipe in [Bootstrapping](../bootstrapping.md#8-uninstall),
+  the downloaded `kognition-install fresh` installed the chart pulled from GHCR with the
+  controller and runtime images pinned by digest and every other Kognition image at
+  `0.1.0-rc.1`, all from `ghcr.io/microsoft`. The pgvector knowledge provider chart came from
+  GHCR too. Third-party images (PostgreSQL with pgvector and the sample fixtures) came from a
+  private registry on AKS and a local one on Rancher Desktop.
+- On both clusters the sample bundle installed with 39 of 39 Agents and 4 of 4 KnowledgeBases
+  Ready, 13 Workflows applied (Workflows carry no Ready condition) and no pod outside Running or
+  Completed. The collaboration and external-agent samples were skipped because those
+  capabilities are not enabled. A scan of every namespaced `kognition.dev` kind found no failed
+  resource on AKS. It found **failed resources on Rancher Desktop**, listed next.
+- **The evaluation sample failed on Rancher Desktop, and the cause is the judge's timeout.** It
+  failed in both installs there (the first also failed `hello-agent-quality-manual`; the second
+  failed `hello-agent-quality-g1`). The judge (`hello-agent-judge`) handles one session at a time
+  and the Evaluation starts one judge job per case, so the jobs queue (the runtime answered
+  `409 Conflict`) and the wait counts toward the judge's 30 second `runtime.timeout`; the judge
+  sessions hit `SessionTimeoutExceeded`, and the Evaluation, its EvaluationRun and the AgentJobs
+  ended `Failed`. On AKS the same sample passed, each case taking 11 to 13 seconds; on Rancher
+  Desktop the cases took 10 to 22 seconds. With the judge's timeout raised to 120 seconds on the
+  live cluster, the Evaluation and both EvaluationRuns were recreated and passed 3 of 3 cases
+  each, with no failed instance or job. The sample change is #154. The target `hello-agent` keeps
+  its 30 second timeout; its slowest case took 22 seconds there.
+- Earlier on Rancher Desktop, while the bundle was first being installed, model calls also
+  stalled or failed: an `AgentInstance` hit its 30 second timeout twice, a five-agent
+  `WorkflowRun` step hit its 5 minute timeout, and a later run failed with a 401 from the model
+  provider. Each cleared on a retry, and a separate verification run completed all five steps
+  with real model output. These were not isolated.
+- **The sample installer did not report the failed Evaluation.** `make samples-full-install`
+  said "no terminal failed resources" because its health check covers a fixed list of kinds that
+  carry the bundle label, and it does not include `evaluations` or `evaluationruns`; the
+  AgentJobs the evaluation controller creates are not labelled. #153 adds both kinds. Until it
+  merges, treat that message as covering the old list only.
+
+Known leftovers: the failed first publish created unprefixed packages in `ghcr.io/microsoft`
+(`apiserver`, `ctl`, `migrate`, `controller-manager` and 13 others). Nothing refers to them and
+removing them needs package delete access that the release owner did not have.
