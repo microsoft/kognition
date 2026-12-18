@@ -375,12 +375,21 @@ jobs:
       - name: Push charts as OCI artifacts
         if: needs.resolve-tag.outputs.dry_run != 'true'
         run: |
-          helm push .out/kognition-${{ needs.resolve-tag.outputs.tag }}.tgz \
-            oci://${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/charts
-          helm push .out/kognition-knowledge-azuresearch-${{ needs.resolve-tag.outputs.tag }}.tgz \
-            oci://${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/charts
-          helm push .out/kognition-knowledge-pgvector-${{ needs.resolve-tag.outputs.tag }}.tgz \
-            oci://${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/charts
+          # A push to GHCR can fail transiently ("failed to perform Tag on destination ... not found"); retry before
+          # failing the release.
+          push_chart() {
+            for attempt in 1 2 3; do
+              if helm push "$1" oci://${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/charts; then
+                return 0
+              fi
+              echo "helm push of $1 failed (attempt $attempt of 3)" >&2
+              sleep $((attempt * 15))
+            done
+            return 1
+          }
+          push_chart .out/kognition-${{ needs.resolve-tag.outputs.tag }}.tgz
+          push_chart .out/kognition-knowledge-azuresearch-${{ needs.resolve-tag.outputs.tag }}.tgz
+          push_chart .out/kognition-knowledge-pgvector-${{ needs.resolve-tag.outputs.tag }}.tgz
 
   # The command-line tools, for users who download rather than pull an image. Pure Go, so each platform is one runner.
   binaries:
