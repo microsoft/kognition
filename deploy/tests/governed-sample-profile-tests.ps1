@@ -123,6 +123,15 @@ try {
     Assert-True ((Get-AzureSampleReadinessTimeoutSeconds) -eq 900) 'Governed readiness uses the explicitly reviewed 15-minute indexing budget.'
     Assert-True ((Get-AzureSampleReadinessTimeoutSeconds -Profile $null) -eq 300) 'Unprofiled readiness preserves the legacy five-minute budget.'
 
+    $sampleGrants = @(ConvertFrom-Yaml -Yaml (Get-Content -LiteralPath (Join-Path $repoRoot 'samples\model-grants.yaml') -Raw) -AllDocuments)
+    foreach ($agent in @('wfteam-analyst', 'wfteam-reviewer', 'wfteam-writer')) {
+        $matchingGrants = @($sampleGrants | Where-Object {
+            $_.kind -eq 'ModelGrant' -and $_.metadata.namespace -eq 'default' -and
+            $_.spec.agentRef.name -eq $agent -and $_.spec.modelRef.name -eq 'gpt-6-luna'
+        })
+        Assert-True ($matchingGrants.Count -eq 1) "The collaboration sample requires one exact-Agent model grant for $agent."
+    }
+
     foreach ($case in @(
         { param($p) $p.schemaVersion = 2 },
         { param($p) $p.namespaceMap.Remove('default') },
