@@ -10889,6 +10889,30 @@
               ],
               "type": "string"
             },
+            "outputContract": {
+              "description": "Check the published WorkflowRun output without affecting execution.",
+              "properties": {
+                "format": {
+                  "enum": [
+                    "JSON"
+                  ],
+                  "type": "string"
+                },
+                "requiredFields": {
+                  "description": "Exact top-level keys. Null values count as present.",
+                  "items": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "format"
+              ],
+              "type": "object"
+            },
             "parameters": {
               "additionalProperties": {
                 "type": "string"
@@ -11452,6 +11476,31 @@
                 "Retain"
               ],
               "type": "string"
+            },
+            "outputContract": {
+              "description": "Check the published WorkflowRun output without affecting execution.",
+              "properties": {
+                "format": {
+                  "enum": [
+                    "JSON"
+                  ],
+                  "type": "string"
+                },
+                "requiredFields": {
+                  "description": "Exact top-level keys. Null values count as present.",
+                  "items": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 64,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "format"
+              ],
+              "type": "object"
             },
             "parameters": {
               "additionalProperties": {
