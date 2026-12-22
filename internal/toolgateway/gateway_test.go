@@ -358,6 +358,54 @@ func testRequest() Request {
 	return Request{Namespace: "team-a", Principal: "planner", SubjectKind: "AgentInstance", SubjectName: "planner-r1", ToolName: "crm-update", ToolResourceVersion: 7, Input: map[string]any{"ticket": "42"}}
 }
 
+type cancellationAwareReceipts struct {
+	store.ToolInvocationReceiptStore
+}
+
+func (s cancellationAwareReceipts) CompleteToolInvocation(ctx context.Context, receipt store.ToolInvocationReceipt) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 5*time.Second {
+		return errors.New("unbounded settlement")
+	}
+	return s.ToolInvocationReceiptStore.CompleteToolInvocation(ctx, receipt)
+}
+
+func TestToolResultReplaysAfterCallerDisconnect(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	executor := &gatewayExecutor{before: cancel, output: map[string]any{"updated": true}}
+	ledger := &gatewayLedger{}
+	g := testGateway(t, &gatewayAuthorizer{}, &gatewayQuota{}, executor, ledger, 7)
+	g.receipts = cancellationAwareReceipts{g.receipts}
+	req := testRequest()
+	req.InvocationID = "settle-once"
+	_, first := g.Invoke(ctx, req)
+	restarted := testGateway(t, &gatewayAuthorizer{}, &gatewayQuota{}, executor, ledger, 7)
+	restarted.receipts = g.receipts
+	replay, err := restarted.Invoke(context.Background(), req)
+	if first != nil || err != nil || replay.Output["updated"] != true || executor.calls != 1 || len(ledger.completions) != 1 {
+		t.Fatalf("first=%v replay=%v output=%v calls=%d completions=%d", first, err, replay.Output, executor.calls, len(ledger.completions))
+	}
+}
+
+func TestInterruptedToolExecutionStaysUnconfirmed(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	executor := &gatewayExecutor{before: cancel, err: context.Canceled}
+	ledger := &gatewayLedger{}
+	g := testGateway(t, &gatewayAuthorizer{}, &gatewayQuota{}, executor, ledger, 7)
+	g.receipts = cancellationAwareReceipts{g.receipts}
+	req := testRequest()
+	req.InvocationID = "interrupted"
+	first, err := g.Invoke(ctx, req)
+	_, replayErr := g.Invoke(context.Background(), req)
+	if !errors.Is(err, context.Canceled) || first.ErrorCode != "ToolOutcomeUnconfirmed" || !errors.Is(replayErr, ErrToolInvocationInProgress) || executor.calls != 1 || len(ledger.completions) != 0 {
+		t.Fatalf("err=%v code=%q replay=%v calls=%d completions=%d", err, first.ErrorCode, replayErr, executor.calls, len(ledger.completions))
+	}
+}
+
 func TestGatewayStopsRetriesWhenCallerEnds(t *testing.T) {
 	for _, tc := range []struct {
 		name string

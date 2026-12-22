@@ -225,8 +225,9 @@ go test .\internal\traceability -run HostedStudio
 .\make.ps1 e2e-kubernetes-memory NAMESPACE=kognition-system RELEASE=kognition
 
 # Offline: caller cancellation and deadline exhaustion stop retries, release the
-# concurrency slot and do not count as transient tool failures.
-go test .\internal\toolgateway -run TestGatewayStopsRetriesWhenCallerEnds
+# concurrency slot and do not count as transient tool failures. A result that
+# arrived before the caller left still replays; an interrupted call stays claimed.
+go test .\internal\toolgateway -run "TestGatewayStopsRetriesWhenCallerEnds|TestToolResultReplaysAfterCallerDisconnect|TestInterruptedToolExecutionStaysUnconfirmed"
 
 # Deployed Tool Gateway session exchange, exact invocation, replay-safe receipt, durable ledger, and revocation.
 # Requires the Tool Sandbox sample from .\make.ps1 samples-install.
