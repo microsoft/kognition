@@ -92,6 +92,10 @@ type AgentJobStatus struct {
 	// Output is the final output of a successful execution.
 	// +optional
 	Output string `json:"output,omitempty"`
+
+	// CompletionReason is the normalized model finish reason.
+	// +optional
+	CompletionReason string `json:"completionReason,omitempty" yaml:"completionReason,omitempty"`
 }
 
 // +kubebuilder:object:root=true
