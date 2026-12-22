@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -505,7 +506,7 @@ func (s *Server) invoke(writer http.ResponseWriter, request *http.Request, runID
 	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(request.Context()), 5*time.Second)
 	defer cancel()
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, errNoTargetReply) {
 			// Without a reply, keep the claim to prevent a second dispatch.
 			if auditErr := s.recordCommunicationDecision(settleCtx, decisionInput, identity, "failed", "target_failed", "unavailable", false, false); auditErr != nil {
 				s.logger.Error("record unconfirmed communication decision", zap.Error(auditErr))
@@ -515,7 +516,7 @@ func (s *Server) invoke(writer http.ResponseWriter, request *http.Request, runID
 			return
 		}
 		receiptErr := s.completeReceipt(settleCtx, receipt, store.ToolInvocationFailed, nil, err)
-		if auditErr := s.recordCommunicationDecision(settleCtx, decisionInput, identity, "failed", "target_failed", "failed", true, false); auditErr != nil {
+		if auditErr := s.recordCommunicationDecision(settleCtx, decisionInput, identity, "failed", "target_failed", "failed", !errors.Is(err, errTargetNotReached), false); auditErr != nil {
 			s.logger.Error("record failed communication decision", zap.Error(auditErr))
 		}
 		if receiptErr != nil {
@@ -635,6 +636,11 @@ func (s *Server) authorize(ctx context.Context, sourceNamespace, sourceAgent, ta
 	return nil
 }
 
+var (
+	errNoTargetReply    = errors.New("no target response")
+	errTargetNotReached = errors.New("target not reached")
+)
+
 func (s *Server) proxy(ctx context.Context, incoming *http.Request, endpoint, sessionID, message string) error {
 	sessionField := "session_id"
 	if s.standaloneAPI != "" {
@@ -663,7 +669,13 @@ func (s *Server) proxy(ctx context.Context, incoming *http.Request, endpoint, se
 	}
 	response, err := s.client.Do(request)
 	if err != nil {
-		return err
+		var opErr *net.OpError
+		if errors.As(err, &opErr) && opErr.Op == "dial" {
+			// The connection never opened, so nothing was dispatched.
+			return fmt.Errorf("%w: %w", errTargetNotReached, err)
+		}
+		// Any other transport error cannot establish whether the remote effect occurred.
+		return fmt.Errorf("%w: %w", errNoTargetReply, err)
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {

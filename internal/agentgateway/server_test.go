@@ -596,6 +596,70 @@ func TestDelegationReplayAfterDisconnect(t *testing.T) {
 	}
 }
 
+func TestDelegationTransportFailureSettlement(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		refused    bool
+		replayCode int
+		status     string
+		reached    *bool
+	}{
+		{name: "lost reply stays unconfirmed", replayCode: http.StatusConflict, status: "unavailable"},
+		{name: "refused connection never dispatched", refused: true, replayCode: http.StatusBadGateway, status: "failed", reached: new(bool)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, issuer, _, _, _ := delegationGatewayFixture(t, true)
+			audit := &communicationAuditStore{}
+			s.audit = observability.NewCognitiveAuditLog(audit)
+			calls := make(chan struct{}, 2)
+			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, err := io.Copy(io.Discard, r.Body); err != nil {
+					t.Error(err)
+					return
+				}
+				calls <- struct{}{}
+				panic(http.ErrAbortHandler) // Drop the connection after consuming the request.
+			}))
+			defer target.Close()
+			u, err := url.Parse(target.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.client = &http.Client{Transport: rewriteTransport{target: u, base: target.Client().Transport}}
+			wantCalls := 1
+			if tc.refused {
+				target.Close()
+				wantCalls = 0
+			}
+			capability, err := issuer.Issue(runtimeauth.AgentDelegationCapabilityBinding{
+				Namespace: "team-a", AgentName: "planner", AgentIdentityName: "agent-identity-planner", InstanceName: "planner-r1", InstanceUID: "instance-uid", SessionID: "session-1",
+				TargetNamespace: "team-b", TargetAgentService: "review-service", TargetAgent: "reviewer", InvocationID: "delegation-1", MessageDigest: delegationMessageDigest("review this"),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []int{http.StatusBadGateway, tc.replayCode} {
+				w := httptest.NewRecorder()
+				s.ServeHTTP(w, delegationRequest(t, "/v1/agent-services/invoke", capability, `{"target_namespace":"team-b","target_agent_service":"review-service","invocation_id":"delegation-1","message":"review this"}`))
+				if w.Code != want {
+					t.Fatalf("got %d, want %d: %s", w.Code, want, w.Body.String())
+				}
+			}
+			if len(calls) != wantCalls || len(audit.entries) < 2 {
+				t.Fatalf("calls=%d audit=%d", len(calls), len(audit.entries))
+			}
+			var decision observability.TrustDecisionV1
+			if err := json.Unmarshal(audit.entries[1].Details, &decision); err != nil {
+				t.Fatal(err)
+			}
+			reached := decision.Execution.TargetReached
+			if decision.Execution.Status != tc.status || (reached == nil) != (tc.reached == nil) || (reached != nil && *reached != *tc.reached) {
+				t.Fatalf("outcome: %+v", decision.Execution)
+			}
+		})
+	}
+}
+
 func TestServerProxyBoundsTargetInvocation(t *testing.T) {
 	server, _, _, _, _, _ := delegationGatewayFixture(t, true)
 	var deadline time.Time
