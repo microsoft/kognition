@@ -100,9 +100,15 @@ comment and filename changes even when the migration count is unchanged.
 # In-process public API and reconciliation integration suite
 .\make.ps1 integration
 
-# Offline model export integration tests require this pinned YAML module.
-# CI installs it before running the integration suite.
+# Offline model export and sample automation tests require this pinned YAML module.
 Install-Module powershell-yaml -RequiredVersion 0.4.12 -Scope CurrentUser
+
+# CI runs these offline suites in separate processes in the traceability job.
+# They use fixtures and mocks, without Azure credentials, a cluster or model calls.
+foreach ($suite in 'governed-sample-profile', 'azure-sample-settings', 'azure-blob-provisioning') {
+    pwsh -NoProfile -NonInteractive -File ".\deploy\tests\$suite-tests.ps1"
+    if ($LASTEXITCODE -ne 0) { throw "$suite failed with exit code $LASTEXITCODE" }
+}
 
 # Verify the exact identity fixture and its scoped scanner dispositions.
 go run .\tools\securitygate identity-fixture
