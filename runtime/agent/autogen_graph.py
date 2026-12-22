@@ -13,10 +13,11 @@ from autogen_core.models import AssistantMessage, FunctionExecutionResult, Funct
 from autogen_core.tools import BaseTool
 from autogen_ext.models.openai import OpenAIChatCompletionClient
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from openai import DefaultAsyncHttpxClient
 
 from config import AgentConfig
 from memory import build_memory_tools, memory_runtime_capability
-from providers import _model_gateway_base_url, _openai_generation_parameters, model_runtime_session_capability
+from providers import _model_gateway_base_url, _openai_generation_parameters, completion_reason, model_runtime_session_capability
 import runtime_tracing
 from tools import (
     _build_kb_search_tool,
@@ -48,11 +49,51 @@ class GovernedTool(BaseTool):
             raise
 
 
+class CompletionTrackingClient:
+    """Observe each SDK generation before AssistantAgent reduces it to events."""
+
+    def __init__(self, client):
+        self.client = client
+        self.reason = "Unknown"
+        self.gateway_reason = None
+
+    def __getattr__(self, name):
+        return getattr(self.client, name)
+
+    async def capture_choice(self, response):
+        # AssistantAgent uses non-streaming model calls inside run_stream.
+        # AutoGen drops choice extensions and may infer a reason from tool calls.
+        if not response.is_success or "text/event-stream" in response.headers.get("content-type", ""):
+            return
+        await response.aread()
+        try:
+            choice = response.json()["choices"][0]
+        except (ValueError, KeyError, IndexError, TypeError):
+            return
+        if isinstance(choice, dict):
+            self.gateway_reason = completion_reason(choice)
+
+    async def create(self, *args, **kwargs):
+        self.gateway_reason = None
+        result = await self.client.create(*args, **kwargs)
+        self.reason = self.gateway_reason or completion_reason({"finish_reason": getattr(result, "finish_reason", None)})
+        return result
+
+    async def create_stream(self, *args, **kwargs):
+        self.reason = "Unknown"
+        async for chunk in self.client.create_stream(*args, **kwargs):
+            if not isinstance(chunk, str):
+                self.reason = completion_reason({"finish_reason": getattr(chunk, "finish_reason", None)})
+            yield chunk
+
+
 def gateway_model(config, capability):
     if config.model_provider.lower() not in ("openai", "openai-compatible", "foundry"):
         raise ValueError("AutoGen requires a supported Model Gateway provider")
     tool_parameters = {} if config.model_invocation_profile else {"parallel_tool_calls": False}
-    return OpenAIChatCompletionClient(
+    http_client = DefaultAsyncHttpxClient()
+    client = OpenAIChatCompletionClient(
+        http_client=http_client,
         model="kognition-model" if config.model_invocation_profile else config.model_id,
         base_url=_model_gateway_base_url(config.model_gateway_url),
         api_key=capability,
@@ -63,6 +104,9 @@ def gateway_model(config, capability):
         max_retries=0,
         model_info={"vision": False, "function_calling": True, "json_output": False, "family": "unknown", "structured_output": False},
     )
+    tracker = CompletionTrackingClient(client)
+    http_client.event_hooks["response"].append(tracker.capture_choice)
+    return tracker
 
 
 def sdk_history(messages):
@@ -118,6 +162,8 @@ class AutoGenGraph:
         if saved is not None and (not isinstance(saved, dict) or len(json.dumps(saved).encode("utf-8")) > 4 << 20):
             raise ValueError("AutoGen saved state exceeds bounds")
         client = self.model_factory(self.config, capability)
+        if not isinstance(client, CompletionTrackingClient):
+            client = CompletionTrackingClient(client)
         cancellation = CancellationToken()
         result = {**state, "messages": messages, "tool_calls_count": 0, "tool_calls_detail": [], "token_usage": {}}
         pending = {}
@@ -173,6 +219,7 @@ class AutoGenGraph:
                         if len(event.content.encode("utf-8")) > 65536:
                             raise ValueError("AutoGen output exceeds bounds")
                         result["messages"].append(AIMessage(content=event.content))
+                    result["completion_reason"] = client.reason
                     usage = client.total_usage()
                     result["token_usage"] = {"prompt_tokens": usage.prompt_tokens, "completion_tokens": usage.completion_tokens, "total_tokens": usage.prompt_tokens + usage.completion_tokens}
                     if isinstance(event, (TextMessage, ToolCallExecutionEvent)) and "runtime_approval_state" not in result:

@@ -12,7 +12,30 @@ import httpx
 sys.path.insert(0, str(Path(__file__).parent))
 
 from config import AgentConfig, _parse_timeout_seconds  # noqa: E402
+import providers  # noqa: E402
 from providers import _model_gateway_base_url, create_model, model_runtime_session_capability  # noqa: E402
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_gateway_synthetic_stop_preserves_unknown_through_sdk(stream):
+    import json
+
+    def gateway(request):
+        choice = {"index": 0, "finish_reason": "stop", "kognition_completion_reason": "Unknown"}
+        choice["delta" if stream else "message"] = {"role": "assistant", "content": "answer"}
+        payload = {"id": "sample", "model": "sample", "created": 1, "choices": [choice]}
+        if stream:
+            payload["object"] = "chat.completion.chunk"
+            return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                  text=f"data: {json.dumps(payload)}\n\ndata: [DONE]\n\n")
+        return httpx.Response(200, json={**payload, "object": "chat.completion"})
+
+    with httpx.Client(transport=httpx.MockTransport(gateway)) as client:
+        model = providers.GatewayChatOpenAI(model="sample", api_key="test", http_client=client, streaming=stream)
+        response = model.invoke("hello")
+    assert response.content == "answer"
+    assert response.response_metadata["finish_reason"] == "stop"
+    assert providers.completion_reason(response.response_metadata) == "Unknown"
 
 
 def test_model_gateway_base_url_adds_openai_api_prefix():
@@ -63,9 +86,8 @@ def test_openai_api_version_is_selected_by_azure_hostname(monkeypatch, endpoint,
 @pytest.mark.parametrize("profiled", [False, True])
 def test_ollama_tool_requests_use_governed_gateway_and_session_capability(monkeypatch, profiled):
     import json
-    import langchain_openai
 
-    constructor = langchain_openai.ChatOpenAI
+    constructor = providers.GatewayChatOpenAI
     received = {}
 
     def upstream(request):
@@ -91,7 +113,7 @@ def test_ollama_tool_requests_use_governed_gateway_and_session_capability(monkey
             return constructor(http_client=client, **kwargs)
 
         monkeypatch.setattr(with_transport, "model_fields", constructor.model_fields, raising=False)
-        monkeypatch.setattr(langchain_openai, "ChatOpenAI", with_transport)
+        monkeypatch.setattr(providers, "GatewayChatOpenAI", with_transport)
         config = AgentConfig(
             agent_name="local-agent", model_provider="ollama", model_id="qwen2.5:1.5b",
             model_endpoint="http://private-ollama:11434", api_key="test-provider-key",
@@ -172,15 +194,13 @@ def test_provider_uses_generation_parameters_supported_by_deployment(monkeypatch
 
 
 def test_gateway_provider_uses_reasoning_deployment_parameters(monkeypatch):
-    import langchain_openai
-
     received = {}
 
     def constructor(**kwargs):
         received.update(kwargs)
         return object()
 
-    monkeypatch.setattr(langchain_openai, "ChatOpenAI", constructor)
+    monkeypatch.setattr(providers, "GatewayChatOpenAI", constructor)
     config = AgentConfig(
         agent_name="test-agent",
         model_provider="foundry",
@@ -201,8 +221,9 @@ def test_gpt6_tool_request_serializes_through_real_sdk(monkeypatch, gateway, pro
     import json
     import langchain_openai
 
-    constructor_name = "ChatOpenAI" if gateway else "AzureChatOpenAI"
-    constructor = getattr(langchain_openai, constructor_name)
+    module = providers if gateway else langchain_openai
+    constructor_name = "GatewayChatOpenAI" if gateway else "AzureChatOpenAI"
+    constructor = getattr(module, constructor_name)
     received = {}
 
     def upstream(request):
@@ -234,7 +255,7 @@ def test_gpt6_tool_request_serializes_through_real_sdk(monkeypatch, gateway, pro
             return constructor(http_client=client, **kwargs)
 
         monkeypatch.setattr(with_transport, "model_fields", constructor.model_fields, raising=False)
-        monkeypatch.setattr(langchain_openai, constructor_name, with_transport)
+        monkeypatch.setattr(module, constructor_name, with_transport)
         config = AgentConfig(
             agent_name="test-agent",
             model_provider="foundry",
@@ -281,8 +302,6 @@ def test_profile_runtime_preserves_omitted_generation_settings(monkeypatch):
 
 @pytest.mark.parametrize("model", ["production-chat", "gpt-6-luna", "claude-alias"])
 def test_profile_runtime_leaves_provider_decisions_to_gateway(monkeypatch, model):
-    import langchain_openai
-
     received = {}
 
     def constructor(**kwargs):
@@ -290,7 +309,7 @@ def test_profile_runtime_leaves_provider_decisions_to_gateway(monkeypatch, model
         return object()
 
     monkeypatch.setattr(constructor, "model_fields", {"use_responses_api": object()}, raising=False)
-    monkeypatch.setattr(langchain_openai, "ChatOpenAI", constructor)
+    monkeypatch.setattr(providers, "GatewayChatOpenAI", constructor)
     config = AgentConfig(
         agent_name="test-agent", model_id=model, model_provider="openai-compatible",
         model_gateway_url="https://gateway.example", model_invocation_profile=True,

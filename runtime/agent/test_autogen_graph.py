@@ -16,7 +16,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import StructuredTool
 import httpx
 
-from autogen_graph import build_autogen_graph
+from autogen_graph import CompletionTrackingClient, build_autogen_graph
 from config import AgentConfig
 
 MODEL_INFO = {"vision": False, "function_calling": True, "json_output": False, "family": "unknown", "structured_output": False}
@@ -59,6 +59,18 @@ async def test_real_autogen_explicit_tool_contract_disables_implicit_delegation(
     final = [value async for value in graph.astream({"messages": [HumanMessage(content="run the reviewed contract")], "model_session_capability": "model-proof"})][-1]
     assert observed == names
     assert final["messages"][-1].content == "exact reviewed contract"
+
+
+@pytest.mark.asyncio
+async def test_autogen_stream_replaces_previous_completion_reason():
+    client = CompletionTrackingClient(ReplayChatCompletionClient([
+        completion("partial", reason="length"), completion("answer", reason="unknown"),
+    ], model_info=MODEL_INFO))
+    for expected in ("TokenLimit", "Unknown"):
+        chunks = [chunk async for chunk in client.create_stream([])]
+        assert isinstance(chunks[-1], CreateResult)
+        assert client.reason == expected
+    await client.close()
 
 
 @pytest.mark.asyncio
@@ -124,6 +136,7 @@ async def test_real_autogen_tools_use_registered_governed_helper(monkeypatch):
     final = [value async for value in graph.astream({"messages": [HumanMessage(content="question")], "model_session_capability": "model-proof"})][-1]
     assert calls == ["approved input"]
     assert final["messages"][-1].content == "completed"
+    assert final["completion_reason"] == "Stop"
     assert final["tool_calls_count"] == 1
     usage = client.total_usage()
     assert final["token_usage"]["total_tokens"] == usage.prompt_tokens + usage.completion_tokens
@@ -171,6 +184,7 @@ async def test_autogen_approval_barrier_stops_before_reflection(monkeypatch, app
     graph = build_autogen_graph(protected_config(), model_factory=lambda config, capability: client)
     result = await graph.ainvoke({"messages": [HumanMessage(content="invoke")], "model_session_capability": "model-capability"})
     assert calls == ["requested"]
+    assert result["completion_reason"] == "ToolCall"
     assert result["runtime_approval_state"] == approval_state
     assert json.loads(result["messages"][-1].content)["invocation_id"] == "stable-invocation"
     assert client.total_usage().completion_tokens == 3
@@ -323,16 +337,12 @@ async def test_autogen_does_not_retry_unconfirmed_gateway_failure(monkeypatch):
     import autogen_graph
 
     requests = []
-    sdk_client = autogen_graph.OpenAIChatCompletionClient
 
     async def unavailable(request):
         requests.append(request)
         return httpx.Response(502, json={"error": {"message": "provider outcome unconfirmed", "type": "upstream_error"}})
 
-    def factory(**kwargs):
-        return sdk_client(**kwargs, http_client=httpx.AsyncClient(transport=httpx.MockTransport(unavailable)))
-
-    monkeypatch.setattr(autogen_graph, "OpenAIChatCompletionClient", factory)
+    monkeypatch.setattr(autogen_graph, "DefaultAsyncHttpxClient", lambda: httpx.AsyncClient(transport=httpx.MockTransport(unavailable)))
     agent = build_autogen_graph(protected_config(agent_delegation_enabled=False))
     with pytest.raises(RuntimeError, match="AutoGen execution failed"):
         await agent.ainvoke({"messages": [HumanMessage(content="one intentional inference")], "model_session_capability": "scoped-model-proof"})
@@ -348,23 +358,20 @@ def test_real_autogen_http_runtime_forwards_only_model_session_capability(monkey
     requests = []
     observed = threading.Event()
     completed = threading.Event()
-    sdk_client = autogen_graph.OpenAIChatCompletionClient
 
     async def gateway(request):
         requests.append(request)
         observed.set()
         return httpx.Response(200, json={
             "id": "fixture-completion", "object": "chat.completion", "created": 1, "model": "gpt-4o-2024-08-06",
-            "choices": [{"index": 0, "message": {"role": "assistant", "content": "actual SDK HTTP response"}, "finish_reason": "stop"}],
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "actual SDK HTTP response"},
+                         "finish_reason": "stop", "kognition_completion_reason": "TokenLimit" if len(requests) == 1 else "Unknown"}],
             "usage": {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18},
         })
 
-    def factory(**kwargs):
-        return sdk_client(**kwargs, http_client=httpx.AsyncClient(transport=httpx.MockTransport(gateway)))
-
     configuration = {"KOGNITION_NAMESPACE": "tenant", "KOGNITION_AGENT_NAME": "worker", "KOGNITION_MODEL_GATEWAY_URL": "http://127.0.0.1:8093", "KOGNITION_RUNTIME_CLASS": "autogen"}
     config = protected_config(runtime_class="autogen")
-    monkeypatch.setattr(autogen_graph, "OpenAIChatCompletionClient", factory)
+    monkeypatch.setattr(autogen_graph, "DefaultAsyncHttpxClient", lambda: httpx.AsyncClient(transport=httpx.MockTransport(gateway)))
     monkeypatch.setattr(main, "config", config)
     monkeypatch.setattr(main, "external_runtime", True)
     monkeypatch.setattr(main, "loaded_configuration", configuration)
@@ -391,6 +398,7 @@ def test_real_autogen_http_runtime_forwards_only_model_session_capability(monkey
         status = client.get("/status?session_id=http-sdk-session", headers=headers).json()
         assert status["phase"] == "Completed"
         assert status["output"] == "actual SDK HTTP response"
+        assert status["completion_reason"] == "TokenLimit"
         assert status["token_usage"] == {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18}
         completed.clear()
         session = client.post("/sessions", json={"agent_name": "worker", "namespace": "tenant", "runtime_configuration": json.dumps(configuration)}, headers=headers)
@@ -404,6 +412,8 @@ def test_real_autogen_http_runtime_forwards_only_model_session_capability(monkey
         bridge_status = client.get(f"/sessions/{session_id}/status", headers=headers)
         assert bridge_status.status_code == 200
         assert bridge_status.json()["phase"] == "Completed"
+        assert bridge_status.json()["completion_reason"] == "Unknown"
+        assert client.get("/status?session_id=http-sdk-session", headers=headers).json()["completion_reason"] == "TokenLimit"
         checkpoint = client.get(f"/sessions/{session_id}/checkpoint", headers=headers)
         assert checkpoint.status_code == 200
         assert "fresh-bridge-capability" not in checkpoint.text

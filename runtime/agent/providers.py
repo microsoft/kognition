@@ -11,6 +11,7 @@ from contextvars import ContextVar
 from typing import Callable
 from urllib.parse import urlparse, urlunparse
 
+import langchain_openai
 from langchain_core.language_models import BaseChatModel
 
 from config import AgentConfig
@@ -79,6 +80,47 @@ def _openai_generation_parameters(config: AgentConfig) -> dict[str, int | float 
     return {"max_tokens": config.max_tokens, "temperature": config.temperature}
 
 
+def completion_reason(metadata: dict) -> str:
+    # The gateway may synthesize a compatible finish_reason even when the
+    # upstream provider supplied no evidence. Its explicit Unknown wins too.
+    if "kognition_completion_reason" in metadata:
+        reason = metadata["kognition_completion_reason"]
+        return reason if reason in ("Stop", "TokenLimit", "ToolCall", "Filtered") else "Unknown"
+    reason = metadata.get("finish_reason") or metadata.get("stop_reason")
+    details = metadata.get("incomplete_details")
+    if not reason and isinstance(details, dict):
+        reason = details.get("reason")
+    if reason in ("stop", "end_turn", "stop_sequence"):
+        return "Stop"
+    if reason in ("length", "max_tokens", "max_output_tokens", "model_context_window_exceeded"):
+        return "TokenLimit"
+    if reason in ("tool_calls", "function_call", "function_calls", "tool_use"):
+        return "ToolCall"
+    if reason in ("content_filter", "content_filtered", "safety", "guardrail_intervened", "refusal"):
+        return "Filtered"
+    return "Unknown"
+
+
+class GatewayChatOpenAI(langchain_openai.ChatOpenAI):
+    """Preserve gateway choice metadata discarded by LangChain's OpenAI adapter."""
+
+    def _create_chat_result(self, response, generation_info=None):
+        result = super()._create_chat_result(response, generation_info)
+        choices = response["choices"] if isinstance(response, dict) else response.choices
+        for generation, choice in zip(result.generations, choices):
+            fields = choice if isinstance(choice, dict) else choice.model_extra or {}
+            if "kognition_completion_reason" in fields:
+                generation.message.response_metadata["kognition_completion_reason"] = completion_reason(fields)
+        return result
+
+    def _convert_chunk_to_generation_chunk(self, chunk, *args, **kwargs):
+        generation = super()._convert_chunk_to_generation_chunk(chunk, *args, **kwargs)
+        choices = chunk.get("choices") or chunk.get("chunk", {}).get("choices")
+        if generation and choices and "kognition_completion_reason" in choices[0]:
+            generation.message.response_metadata["kognition_completion_reason"] = completion_reason(choices[0])
+        return generation
+
+
 def create_model(config: AgentConfig) -> BaseChatModel:
     """Create a LangChain chat model based on the provider configuration."""
 
@@ -92,12 +134,11 @@ def create_model(config: AgentConfig) -> BaseChatModel:
         capability = _model_session_capability.get()
         if not capability:
             raise ValueError("Model Gateway session capability is required for model inference")
-        from langchain_openai import ChatOpenAI
-        return ChatOpenAI(**{
+        return GatewayChatOpenAI(**{
             "model": "kognition-model" if config.model_invocation_profile else config.model_id,
             "base_url": _model_gateway_base_url(config.model_gateway_url),
             "api_key": capability,
-            **({"use_responses_api": False} if "use_responses_api" in getattr(ChatOpenAI, "model_fields", {}) else {}),
+            **({"use_responses_api": False} if "use_responses_api" in getattr(GatewayChatOpenAI, "model_fields", {}) else {}),
             **_openai_generation_parameters(config),
             "timeout": config.timeout_seconds,
         })
