@@ -115,7 +115,9 @@ func (s *scripted) Observe(_ context.Context, m collaboration.Message) (driver.O
 		for _, r := range m.Results {
 			parts = append(parts, r.Member+"="+r.Result.Text)
 		}
-		return done(collaboration.Operation{Kind: collaboration.OpFinalize, Result: strings.Join(parts, ",")}), nil
+		obs := done(collaboration.Operation{Kind: collaboration.OpFinalize, Result: strings.Join(parts, ",")})
+		obs.CompletionReason = "TokenLimit"
+		return obs, nil
 	case s.failMember:
 		return driver.Observation{Settled: true, Actor: m.Recipient, Status: collaboration.ReportFailed,
 			Failure: "member exploded", TokensUsed: 10, TokensKnown: true}, nil
@@ -234,6 +236,9 @@ func TestAdvanceRunsSupervisorToCompletion(t *testing.T) {
 
 	before := tr.sendCount()
 	again, err := r.Advance(bg, run)
+	if p.CompletionReason != "TokenLimit" || again.CompletionReason != "TokenLimit" {
+		t.Fatalf("writer reason not preserved: initial=%+v replay=%+v", p, again)
+	}
 	if err != nil || !again.Done || !again.Succeeded || again.Output != "a=from-a" {
 		t.Fatalf("terminal replay = %+v, %v", again, err)
 	}

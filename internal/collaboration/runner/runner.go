@@ -144,11 +144,12 @@ func (r *Runner) Stop(ctx context.Context, run controller.WorkflowCollaborationR
 
 func progress(st collaboration.State) controller.WorkflowCollaborationProgress {
 	if st.Phase == collaboration.PhaseSucceeded {
-		out := ""
+		p := controller.WorkflowCollaborationProgress{Done: true, Succeeded: true}
 		if res := st.Result(); res != nil {
-			out = res.Text
+			p.Output = res.Text
+			p.CompletionReason = st.Outcome.CompletionReason
 		}
-		return controller.WorkflowCollaborationProgress{Done: true, Succeeded: true, Output: out}
+		return p
 	}
 	reason := string(st.Phase)
 	if st.Outcome != nil && st.Outcome.Reason != "" {

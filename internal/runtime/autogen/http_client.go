@@ -345,6 +345,7 @@ type HTTPAgentStatus struct {
 	AgentName            string `json:"agent_name"`
 	InstanceUID          string `json:"instance_uid"`
 	Output               string `json:"output"`
+	CompletionReason     string `json:"completion_reason,omitempty"`
 	Error                string `json:"error"`
 	RuntimeApprovalState string `json:"runtime_approval_state"`
 	TokenUsage           *struct {

@@ -1460,6 +1460,7 @@ func (d *K8sDispatcher) queryAgentStatus(ctx context.Context, url string) (intct
 		ToolCalls:            statusResp.ToolCalls,
 		ToolCallsDetail:      toolCallDetailsFromRuntime(statusResp.ToolCallsDetail),
 		Output:               statusResp.Output,
+		CompletionReason:     statusResp.CompletionReason,
 		Error:                statusResp.Error,
 		SPIFFEID:             statusResp.SPIFFEID,
 		RuntimeUptimeSeconds: statusResp.UptimeSeconds,
@@ -1475,14 +1476,15 @@ func (d *K8sDispatcher) queryAgentStatus(ctx context.Context, url string) (intct
 }
 
 type agentStatusResponse struct {
-	Phase           string               `json:"phase"`
-	ToolCalls       int32                `json:"tool_calls"`
-	ToolCallsDetail []map[string]any     `json:"tool_calls_detail,omitempty"`
-	Output          string               `json:"output"`
-	Error           string               `json:"error,omitempty"`
-	SPIFFEID        string               `json:"spiffe_id,omitempty"`
-	TokenUsage      *agentTokenUsageResp `json:"token_usage,omitempty"`
-	UptimeSeconds   float64              `json:"uptime_seconds"`
+	Phase            string               `json:"phase"`
+	ToolCalls        int32                `json:"tool_calls"`
+	ToolCallsDetail  []map[string]any     `json:"tool_calls_detail,omitempty"`
+	Output           string               `json:"output"`
+	CompletionReason string               `json:"completion_reason,omitempty"`
+	Error            string               `json:"error,omitempty"`
+	SPIFFEID         string               `json:"spiffe_id,omitempty"`
+	TokenUsage       *agentTokenUsageResp `json:"token_usage,omitempty"`
+	UptimeSeconds    float64              `json:"uptime_seconds"`
 }
 
 func toolCallDetailsFromRuntime(details []map[string]any) []v1alpha1.ToolCallDetail {

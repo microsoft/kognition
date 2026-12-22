@@ -326,9 +326,14 @@ func TestParallelManifestWithoutSynthesizer(t *testing.T) {
 		if m.Recipient == "b" {
 			return failed(m)
 		}
-		return report(m, complete("r"))
+		r := report(m, complete("r"))
+		r.CompletionReason = "TokenLimit"
+		return r
 	})
 	wantOutcome(t, st, PhaseSucceeded, "")
+	if st.Outcome.CompletionReason != "" {
+		t.Fatalf("executor join inherited a branch's reason: %+v", st.Outcome)
+	}
 	if !strings.Contains(st.Result().Text, `"state":"Failed"`) || !strings.Contains(st.Result().Text, `"optional":true`) {
 		t.Fatalf("manifest = %s", st.Result().Text)
 	}
