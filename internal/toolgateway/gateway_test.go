@@ -371,7 +371,7 @@ func TestGatewayStopsRetriesWhenCallerEnds(t *testing.T) {
 			defer cancel()
 			executor := &gatewayExecutor{err: &runtime.StructuredToolError{Code: "Busy", Retryable: true}}
 			executor.before = func() {
-				if tc.want == context.Canceled {
+				if errors.Is(tc.want, context.Canceled) {
 					cancel()
 				}
 				<-ctx.Done()
