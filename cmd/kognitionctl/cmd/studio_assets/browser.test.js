@@ -1979,6 +1979,33 @@ test("Workflow Team trace status messages match job phases without hiding dispat
   }
 });
 
+test("Workflow Team separates model token limits from preview clipping", async ({ page }) => {
+  const run = {
+    apiVersion: "kognition.dev/v1alpha1", kind: "WorkflowRun",
+    metadata: { name: "team-limits", namespace: "default" },
+    spec: { workflowRef: { name: "team-workflow" } },
+    status: { phase: "Ready",
+      snapshotSpec: { steps: [{ name: "review", type: "collaboration", collaboration: { strategy: "Parallel" } }] },
+      stepStatuses: [{ name: "review", phase: "Ready", completionReason: "Stop" }] },
+  };
+  await authoringAPI(page, { mode: "kubernetes", records: [run] });
+  await page.route("**/api/workflowruns/team-limits/collaboration?*", route => route.fulfill({
+    json: { steps: [{ step: "review", available: true, strategy: "Parallel", phase: "Succeeded", tasks: [
+      { id: "t1", recipient: "analyst", state: "Succeeded", completionReason: "TokenLimit", result: { text: "short" } },
+      { id: "t2", recipient: "writer", state: "Succeeded", completionReason: "Stop", result: { text: "excerpt", truncated: true } },
+    ], dispatches: [] }] },
+  }));
+  await page.evaluate(() => selectResource("workflowruns", "team-limits", "default"));
+  const card = page.locator(".run-step-card");
+  await expect(card.locator(":scope > .run-step-meta")).toHaveText("Model completion: Stop");
+  await card.locator(".collab-trace > summary").click();
+  const tasks = card.locator(".collab-task");
+  await expect(tasks.first()).toContainText("Model reached its token limit");
+  await expect(tasks.first()).not.toContainText("preview clipped");
+  await expect(tasks.last()).toContainText("Result (preview clipped)");
+  await expect(tasks.last()).not.toContainText("token limit");
+});
+
 test("Workflow Team trace shows bounded corrections without marking running jobs as failed", async ({ page }) => {
   const run = {
     apiVersion: "kognition.dev/v1alpha1", kind: "WorkflowRun",

@@ -5941,6 +5941,16 @@ function renderRunStatus(run, openKeyPrefix, ns) {
   return wrap;
 }
 
+function appendCompletionReason(parent, reason) {
+  if (!reason) return;
+  const note = document.createElement("div");
+  note.className = reason === "TokenLimit" ? "run-step-note pending" : "run-step-meta";
+  note.textContent = reason === "TokenLimit"
+    ? "Model reached its token limit. The answer may be incomplete."
+    : `Model completion: ${reason}`;
+  parent.appendChild(note);
+}
+
 function renderStepCard(step, spec, endTimeMs, openKeyPrefix, runCtx) {
   const card = document.createElement("div");
   card.className = "run-step-card";
@@ -5976,6 +5986,7 @@ function renderStepCard(step, spec, endTimeMs, openKeyPrefix, runCtx) {
     header.appendChild(meta);
   }
   card.appendChild(header);
+  appendCompletionReason(card, step.completionReason);
 
   // TimedOut: explain why up front. The runtime never returned a result within
   // the step's configured timeout window — usually slow LLM, cold pod start,
@@ -6178,10 +6189,11 @@ function fillCollaborationPanel(host, stepName, entry, openKeyPrefix) {
         row.appendChild(why);
       }
     }
+    appendCompletionReason(row, t.completionReason);
     const goalKey = `${openKey}#${t.id}#goal`;
-    row.appendChild(renderCollapsibleBlock(`Goal${t.goal && t.goal.truncated ? " (truncated)" : ""}`, (t.goal && t.goal.text) || "", goalKey));
+    row.appendChild(renderCollapsibleBlock(`Goal${t.goal && t.goal.truncated ? " (preview clipped)" : ""}`, (t.goal && t.goal.text) || "", goalKey));
     if (t.result) {
-      row.appendChild(renderCollapsibleBlock(`Result${t.result.truncated ? " (truncated)" : ""}`, t.result.text || "", `${openKey}#${t.id}#result`));
+      row.appendChild(renderCollapsibleBlock(`Result${t.result.truncated ? " (preview clipped)" : ""}`, t.result.text || "", `${openKey}#${t.id}#result`));
     }
     details.appendChild(row);
   }

@@ -85,17 +85,18 @@ type collabText struct {
 }
 
 type collabTask struct {
-	ID             string      `json:"id"`
-	ParentID       string      `json:"parentId,omitempty"`
-	Requester      string      `json:"requester,omitempty"`
-	Recipient      string      `json:"recipient"`
-	State          string      `json:"state"`
-	Turns          int32       `json:"turns"`
-	PayloadRetries int32       `json:"payloadRetries"`
-	Final          bool        `json:"final,omitempty"`
-	Reason         string      `json:"reason,omitempty"`
-	Goal           collabText  `json:"goal"`
-	Result         *collabText `json:"result,omitempty"`
+	ID               string      `json:"id"`
+	ParentID         string      `json:"parentId,omitempty"`
+	Requester        string      `json:"requester,omitempty"`
+	Recipient        string      `json:"recipient"`
+	State            string      `json:"state"`
+	Turns            int32       `json:"turns"`
+	PayloadRetries   int32       `json:"payloadRetries"`
+	Final            bool        `json:"final,omitempty"`
+	Reason           string      `json:"reason,omitempty"`
+	CompletionReason string      `json:"completionReason,omitempty"`
+	Goal             collabText  `json:"goal"`
+	Result           *collabText `json:"result,omitempty"`
 }
 
 type collabDispatch struct {
@@ -294,6 +295,7 @@ func buildCollabStep(step collabRunStep, st collaboration.State, jobs map[string
 		task := collabTask{
 			ID: t.ID, ParentID: t.ParentID, Requester: t.Requester, Recipient: t.Recipient,
 			State: string(t.State), Turns: t.Turns, PayloadRetries: t.PayloadRetries, Final: t.Final, Reason: t.Reason, Goal: collabExcerpt(t.Goal.Text),
+			CompletionReason: t.CompletionReason,
 		}
 		if t.Result != nil {
 			result := collabExcerpt(t.Result.Text)

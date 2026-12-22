@@ -222,6 +222,29 @@ is red. Dispatch failure reasons remain red even if the AgentJob itself complete
 The trace shows each task's correction count against its configured allowance;
 correction requests are yellow and include the quoted validation diagnostic.
 
+## Model completion reasons
+
+Inspect `status.completionReason` on an AgentInstance or AgentJob and
+`status.stepStatuses[].completionReason` on a WorkflowRun. The workflow logs
+command shows the reason under `MODEL STOP`. Studio shows the step reason and
+individual team results separately. A team with a final writer reports that
+writer's final generation, not a combination of earlier specialist results.
+A join without a model has no generation reason of its own.
+
+| Reason | Interpretation |
+| --- | --- |
+| `Stop` | The provider reported a normal stop. This does not establish answer quality. |
+| `TokenLimit` | The provider reported a generation limit. The answer may be incomplete. |
+| `ToolCall` | The generation requested tool use. A later generation can have a different reason. |
+| `Filtered` | The provider reported filtering. |
+| `Unknown` | No recognized signal was available. Older records may omit the field. |
+
+These values describe the last generation, not cumulative token usage. A short
+answer can hit a model limit. A long answer can stop normally and still have a
+clipped Studio preview. The reason does not change `Ready`, trigger a retry,
+raise budgets or cause additional model calls. Deploy the updated CRDs before
+updating controllers so Kubernetes retains the new optional status fields.
+
 ## External agents
 
 A team member can be a remote agent that Kognition does not run, reached over

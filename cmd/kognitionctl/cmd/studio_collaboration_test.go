@@ -58,7 +58,12 @@ func TestBuildCollabStepSeparatesAnsweringFromIdleMembers(t *testing.T) {
 	step := collabRunStep{name: "prepare-answer", attempt: 1, collaboration: collabTestSpec()}
 	jobs := map[string]*collabJob{"t1.1": {Name: "wfcj-x", Agent: "wfteam-writer", Phase: "Ready", TotalTokens: 1356}}
 
-	got := buildCollabStep(step, collabTestState(), jobs)
+	state := collabTestState()
+	state.Tasks[0].CompletionReason = "TokenLimit"
+	got := buildCollabStep(step, state, jobs)
+	if len(got.Tasks) != 1 || got.Tasks[0].CompletionReason != "TokenLimit" || got.Tasks[0].Result == nil || got.Tasks[0].Result.Truncated {
+		t.Fatalf("short token-limited answer: %+v", got.Tasks)
+	}
 
 	if !got.Available || got.FinalBy != "writer" || got.Counters.Delegations != 0 || got.Limits.MaxDelegations != 2 {
 		t.Fatalf("summary = %+v", got)
