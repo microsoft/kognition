@@ -224,6 +224,10 @@ go test .\internal\traceability -run HostedStudio
 # operation audit latency for get/list/search.
 .\make.ps1 e2e-kubernetes-memory NAMESPACE=kognition-system RELEASE=kognition
 
+# Offline: caller cancellation and deadline exhaustion stop retries, release the
+# concurrency slot and do not count as transient tool failures.
+go test .\internal\toolgateway -run TestGatewayStopsRetriesWhenCallerEnds
+
 # Deployed Tool Gateway session exchange, exact invocation, replay-safe receipt, durable ledger, and revocation.
 # Requires the Tool Sandbox sample from .\make.ps1 samples-install.
 .\make.ps1 e2e-kubernetes-tool NAMESPACE=kognition-system RELEASE=kognition

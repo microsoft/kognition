@@ -358,6 +358,48 @@ func testRequest() Request {
 	return Request{Namespace: "team-a", Principal: "planner", SubjectKind: "AgentInstance", SubjectName: "planner-r1", ToolName: "crm-update", ToolResourceVersion: 7, Input: map[string]any{"ticket": "42"}}
 }
 
+func TestGatewayStopsRetriesWhenCallerEnds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want error
+	}{
+		{"parent deadline", context.DeadlineExceeded},
+		{"cancel during transient failure", context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer cancel()
+			executor := &gatewayExecutor{err: &runtime.StructuredToolError{Code: "Busy", Retryable: true}}
+			executor.before = func() {
+				if tc.want == context.Canceled {
+					cancel()
+				}
+				<-ctx.Done()
+			}
+			g := testGateway(t, &gatewayAuthorizer{}, &gatewayQuota{}, executor, &gatewayLedger{}, 7)
+			policy := &v1alpha1.ToolExecutionPolicy{
+				Idempotent: true, RetryMaxAttempts: 3, Timeout: "10s", MaxConcurrent: 1,
+				CircuitBreaker: &v1alpha1.ToolCircuitBreaker{FailureThreshold: 1, Cooldown: "1m"},
+			}
+			tool := v1alpha1.Tool{
+				ObjectMeta: v1alpha1.ObjectMeta{Name: "crm-update", Namespace: "team-a", ResourceVersion: 7},
+				Spec:       v1alpha1.ToolSpec{ExecutionPolicy: policy},
+			}
+			storeGatewayObject(t, g.store.(*gatewayStore), "Tool", "team-a", "crm-update", tool)
+			_, err := g.Invoke(ctx, testRequest())
+			if !errors.Is(err, tc.want) || executor.calls != 1 {
+				t.Fatalf("calls=%d err=%v, want one call and %v", executor.calls, err, tc.want)
+			}
+			executor.before, executor.err = nil, nil
+			next := testRequest()
+			next.InvocationID = "next"
+			if _, err := g.Invoke(context.Background(), next); err != nil || executor.calls != 2 {
+				t.Fatalf("caller cancellation blocked the next invocation: calls=%d err=%v", executor.calls, err)
+			}
+		})
+	}
+}
+
 func TestGatewayInvokesOnlyAfterDurableAuthorizationRecord(t *testing.T) {
 	authorizer := &gatewayAuthorizer{decision: AuthorizationDecision{GrantRef: "team-a/planner-crm", RoleRefs: []string{"team-a/tool-writer"}, PolicyRefs: []string{"team-a/agent-policy@7"}}}
 	quota := &gatewayQuota{}

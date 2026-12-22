@@ -546,6 +546,9 @@ func (g *Gateway) executeWithResilience(ctx context.Context, tool *v1alpha1.Tool
 
 	var result runtime.ToolExecutionResult
 	for attempt := 1; attempt <= executionAttempts(policy); attempt++ {
+		if err := ctx.Err(); err != nil {
+			return result, errors.Join(err, g.finishResilience(ctx, release, key, policy, false, false))
+		}
 		invokeCtx := ctx
 		cancel := func() {}
 		if timeout := executionTimeout(policy); timeout > 0 {
@@ -559,6 +562,10 @@ func (g *Gateway) executeWithResilience(ctx context.Context, tool *v1alpha1.Tool
 				return result, coordinationErr
 			}
 			return result, nil
+		}
+		// Caller cancellation is not a transient failure of the tool.
+		if parentErr := ctx.Err(); parentErr != nil {
+			return result, errors.Join(parentErr, g.finishResilience(ctx, release, key, policy, false, false))
 		}
 		if timedOut {
 			err = &runtime.StructuredToolError{Code: "ToolGatewayTimeout", Message: fmt.Sprintf("gateway invocation exceeded timeout %s", executionTimeout(policy)), Retryable: true}
