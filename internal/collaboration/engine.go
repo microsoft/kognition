@@ -449,13 +449,14 @@ func (e *Engine) dispatchTurn(st *State, ti int, kind DispatchKind) {
 	case kind == DispatchContinue:
 		for _, id := range t.Children {
 			if !contains(t.Delivered, id) {
-				d.Inputs = append(d.Inputs, id)
 				t.Delivered = append(t.Delivered, id)
 				if ch, ok := st.Task(id); ok && ch.Result != nil {
 					t.Lineage = unionOrigins(t.Lineage, ch.Result.Origins)
 				}
 			}
 		}
+		// A turn can be a fresh agent session, so resend everything received so far.
+		d.Inputs = append(append([]string(nil), t.Inputs...), t.Delivered...)
 		if t.TransferID != "" {
 			d.Note = "TransferRejected"
 			t.TransferID = ""

@@ -212,6 +212,32 @@ func TestSupervisorDelegatesAndFinalizes(t *testing.T) {
 	}
 }
 
+// Each turn can be a fresh agent session, so a continuation carries every result
+// the task has received, not only those that settled since its last turn.
+func TestSupervisorContinuationCarriesEarlierResults(t *testing.T) {
+	e := supervisor(t)
+	st := run(t, e, start(t, e), func(m Message) Event {
+		if m.Recipient != "lead" {
+			return report(m, complete("r-"+m.Recipient))
+		}
+		switch m.Turn {
+		case 1:
+			return report(m, del("d1", "a", "do a"))
+		case 2:
+			return report(m, del("d2", "b", "do b"))
+		}
+		var got []string
+		for _, r := range m.Results {
+			got = append(got, r.Result.Text)
+		}
+		return report(m, finalize(strings.Join(got, "+")))
+	})
+	wantOutcome(t, st, PhaseSucceeded, "")
+	if res := st.Result(); res.Text != "r-a+r-b" {
+		t.Fatalf("final turn saw %q", res.Text)
+	}
+}
+
 func TestSupervisorOnlyCoordinatorMayDelegate(t *testing.T) {
 	e := supervisor(t)
 	st := run(t, e, start(t, e), func(m Message) Event {
