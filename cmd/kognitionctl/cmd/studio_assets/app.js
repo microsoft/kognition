@@ -2972,6 +2972,28 @@ function renderWorkflowBuilder(host) {
     body.appendChild(kvField("Parameters", wf.spec.parameters || {}, (m) => { wf.spec.parameters = Object.keys(m).length ? m : undefined; markDirty(); }));
   }, true));
 
+  host.appendChild(section("Output contract", "Check the final WorkflowRun output without changing execution or retrying.", (body) => {
+    const fields = document.createElement("div");
+    const showFields = () => {
+      fields.replaceChildren();
+      const contract = wf.spec.outputContract;
+      if (contract?.format !== "JSON") return;
+      fields.appendChild(stringListField("Required top-level keys", contract.requiredFields, (names) => {
+        contract.requiredFields = names.length ? names : undefined;
+        markDirty();
+      }, "summary"));
+    };
+    body.appendChild(selectField("Final output check", wf.spec.outputContract?.format || "", [
+      { value: "", label: "None" }, { value: "JSON", label: "JSON object" },
+    ], (format) => {
+      wf.spec.outputContract = format ? { format } : undefined;
+      showFields();
+      markDirty();
+    }));
+    showFields();
+    body.appendChild(fields);
+  }));
+
   host.appendChild(section("Budgets", "Hard limits on workflow execution.", (body) => {
     wf.spec.budgets = wf.spec.budgets || {};
     body.appendChild(fieldGrid([
@@ -3087,6 +3109,14 @@ function validateWorkflowGraph(workflow = state.draft) {
   const problems = [];
   const add = (severity, message, target = {}) => problems.push({ severity, message, ...target });
   const counts = new Map();
+  if (spec.outputContract != null) {
+    const keys = spec.outputContract.requiredFields ?? [];
+    if (spec.outputContract.format !== "JSON") add("error", "Output contract format must be JSON.");
+    if (!Array.isArray(keys) || keys.length > 64 || new Set(keys).size !== keys.length ||
+        keys.some(k => typeof k !== "string" || !k.trim() || [...k].length > 128)) {
+      add("error", "Output contract accepts up to 64 unique, nonblank keys of at most 128 characters each.");
+    }
+  }
 
   for (const step of steps) {
     const name = (step.name || "").trim();
@@ -5932,6 +5962,14 @@ function renderRunStatus(run, openKeyPrefix, ns) {
     wrap.appendChild(list);
   }
 
+  if (status.validation) {
+    const v = status.validation;
+    const note = document.createElement("div");
+    note.className = `run-step-note ${v.status === "Failed" ? "bad" : ""}`;
+    note.textContent = `Output validation: ${v.status} (${v.reason})`;
+    if (v.missingFields?.length) note.textContent += ` · Missing fields: ${JSON.stringify(v.missingFields)}`;
+    wrap.appendChild(note);
+  }
   if (status.output) {
     const outTitle = document.createElement("div"); outTitle.className = "run-field-label"; outTitle.textContent = "Output";
     wrap.appendChild(outTitle);

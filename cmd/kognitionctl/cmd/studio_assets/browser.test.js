@@ -352,6 +352,43 @@ test("Workflow Builder leaves shared Memory unset until configured and clears it
   expect(mutations[0].body.spec.steps[0].agentRef.name).toBe("planner");
 });
 
+test("Workflow output contract is optional and deploys literal JSON keys", async ({ page }) => {
+  const mutations = await authoringAPI(page, { mode: "kubernetes", records: teamAgents });
+  await page.locator("#btn-create").click();
+  await page.locator("#btn-new-workflow").click();
+  await builderField(page, "Name").fill("structured-review");
+  await page.getByRole("button", { name: "+ Agent", exact: true }).first().click();
+  await page.locator("#inspector-body").getByLabel(/^Agent\s*\*?$/).selectOption("analyst");
+  await page.locator("#inspector-close").click();
+  const contract = builderSection(page, "Output contract");
+  await contract.locator("summary").click();
+  const format = contract.getByLabel("Final output check");
+  await expect(format).toHaveValue("");
+  await format.selectOption("JSON");
+  await contract.getByRole("button", { name: "+ add entry" }).click();
+  await contract.getByRole("textbox").fill("summary.title");
+  await page.locator('[data-view="yaml"]').click();
+  await expect(page.locator("#yaml-area")).toHaveValue(/outputContract:[\s\S]*summary\.title/);
+  await page.locator('[data-view="builder"]').click();
+  await page.locator("#btn-deploy").click();
+  await expect.poll(() => mutations.length).toBe(1);
+  expect(mutations[0].body.spec.outputContract).toEqual({ format: "JSON", requiredFields: ["summary.title"] });
+});
+
+test("Workflow output validation failure leaves the Ready run output visible", async ({ page }) => {
+  const run = {
+    apiVersion: "kognition.dev/v1alpha1", kind: "WorkflowRun",
+    metadata: { name: "missing-keys", namespace: "default" }, spec: { workflowRef: { name: "review" } },
+    status: { phase: "Ready", output: '{"score":0}', validation: {
+      status: "Failed", reason: "MissingRequiredFields", missingFields: ["summary"],
+    } },
+  };
+  await authoringAPI(page, { mode: "kubernetes", records: [run] });
+  await page.evaluate(() => selectResource("workflowruns", "missing-keys", "default"));
+  await expect(page.locator(".run-step-note.bad")).toContainText('Output validation: Failed (MissingRequiredFields) · Missing fields: ["summary"]');
+  await expect(page.locator(".run-output")).toHaveText(run.status.output);
+});
+
 const teamAgents = ["analyst", "reviewer", "synthesizer"].map(name => ({
   apiVersion: "kognition.dev/v1alpha1", kind: "Agent", metadata: { name, namespace: "default" }, spec: {},
 }));
