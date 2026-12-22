@@ -387,7 +387,7 @@ function Invoke-AzureSampleCollaborationQualification {
             apiVersion = 'kognition.dev/v1alpha1'; kind = 'WorkflowRun'
             metadata = @{
                 name = $name; namespace = $Namespace
-                labels = @{ 'kognition.dev/sample-bundle' = 'compatible'; 'kognition.dev/sample-qualification' = 'collaboration' }
+                labels = @{ 'kognition.dev/sample-qualification' = 'collaboration' }
             }
             spec = @{
                 workflowRef = @{ name = $demo.workflow }

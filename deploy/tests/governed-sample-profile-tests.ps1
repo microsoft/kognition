@@ -360,6 +360,8 @@ spec:
     Assert-True ($runs.Count -eq 2) 'Qualification creates both team WorkflowRuns.'
     Assert-True (($runs.spec.workflowRef.name -join ',') -eq 'wfdemo-team-parallel,wfdemo-team-supervisor') 'Both team strategies are exercised.'
     Assert-True (@($runs | Where-Object { $_.metadata.namespace -ne 'kognition-work' }).Count -eq 0) 'Team qualification uses the mapped workload namespace.'
+    Assert-True (@($runs | Where-Object { $_.metadata.labels.'kognition.dev/sample-bundle' -eq 'compatible' }).Count -eq 0) 'Qualification runs are excluded from the reusable sample bundle readiness gate.'
+    Assert-True (@($runs | Where-Object { $_.metadata.labels.'kognition.dev/sample-qualification' -eq 'collaboration' }).Count -eq 2) 'Qualification runs retain their own evidence label.'
     foreach ($case in @(
         @{ failure = 'failed'; message = '*Failed*' },
         @{ failure = 'empty'; message = '*output*' },
