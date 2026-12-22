@@ -140,7 +140,7 @@ type Task struct {
 	Result           *Content  `json:"result,omitempty"`
 	Reason           string    `json:"reason,omitempty"`
 	ClientOp         string    `json:"clientOp,omitempty"`
-	CompletionReason string    `json:"completionReason,omitempty"`
+	CompletionReason string    `json:"-"` // Observational only. The AgentJob retains this across restarts.
 
 	// Children are the delegated tasks this task waits for. Delivered lists the
 	// children whose results were already released to this task.
@@ -156,6 +156,9 @@ type Task struct {
 	PayloadRetries int32  `json:"payloadRetries,omitempty"`
 	RetryOf        string `json:"retryOf,omitempty"`
 }
+
+// LastDispatchID identifies the latest member turn, excluding cancellation and transfer preparation.
+func (t Task) LastDispatchID() string { return dispatchID(t.ID, t.Turns) }
 
 // DispatchKind classifies a dispatch intent.
 type DispatchKind string
@@ -252,7 +255,7 @@ type Outcome struct {
 	Phase            Phase    `json:"phase"`
 	Reason           string   `json:"reason,omitempty"`
 	Result           *Content `json:"result,omitempty"`
-	CompletionReason string   `json:"completionReason,omitempty"`
+	CompletionReason string   `json:"-"` // Never change the version-one execution ledger or its size.
 }
 
 // State is the complete, serializable collaboration ledger for one activation.

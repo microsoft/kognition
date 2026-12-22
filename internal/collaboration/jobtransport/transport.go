@@ -93,6 +93,24 @@ func JobName(run controller.WorkflowCollaborationRun, dispatchID string) string 
 	return collaboration.JobName(run.Namespace, run.RunUID, run.Step, run.Attempt, dispatchID)
 }
 
+// CompletionReason is a best-effort read, never a second dispatch or an execution precondition.
+func (f Factory) CompletionReason(ctx context.Context, run controller.WorkflowCollaborationRun, dispatch string) string {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	raw, err := f.Store.Get(ctx, "AgentJob", run.Namespace, JobName(run, dispatch))
+	var job api.AgentJob
+	if err != nil || json.Unmarshal(raw, &job) != nil || job.Status.Phase != api.PhaseReady ||
+		job.Annotations[AnnotationDispatch] != dispatch || job.Status.CompletionReason == "" {
+		return ""
+	}
+	for _, owner := range job.OwnerReferences {
+		if owner.Kind == run.OwnerKind && owner.UID == run.RunUID && owner.Name == run.RunName {
+			return api.NormalizeCompletionReason(job.Status.CompletionReason)
+		}
+	}
+	return ""
+}
+
 // Admit implements driver.Transport.
 func (t *Transport) Admit(ctx context.Context, msg collaboration.Message) error {
 	if reason, bad := t.refused[msg.Recipient]; bad {

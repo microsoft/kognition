@@ -245,6 +245,12 @@ clipped Studio preview. The reason does not change `Ready`, trigger a retry,
 raise budgets or cause additional model calls. Deploy the updated CRDs before
 updating controllers so Kubernetes retains the new optional status fields.
 
+For team tasks, the controller reads each reason from the member's retained
+AgentJob rather than storing it in the collaboration ledger. The version-1 ledger
+format is unchanged, so earlier controllers can still read in-flight runs. After
+a controller restart the reason is recovered from the AgentJob; if that AgentJob
+has been deleted, the task shows no reason.
+
 ## External agents
 
 A team member can be a remote agent that Kognition does not run, reached over

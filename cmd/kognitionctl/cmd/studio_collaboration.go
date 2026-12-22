@@ -112,13 +112,14 @@ type collabDispatch struct {
 }
 
 type collabJob struct {
-	Name        string `json:"name"`
-	Agent       string `json:"agent,omitempty"`
-	Phase       string `json:"phase,omitempty"`
-	StartTime   string `json:"startTime,omitempty"`
-	Completion  string `json:"completionTime,omitempty"`
-	TotalTokens int64  `json:"totalTokens,omitempty"`
-	Message     string `json:"message,omitempty"`
+	Name             string `json:"name"`
+	Agent            string `json:"agent,omitempty"`
+	Phase            string `json:"phase,omitempty"`
+	StartTime        string `json:"startTime,omitempty"`
+	Completion       string `json:"completionTime,omitempty"`
+	TotalTokens      int64  `json:"totalTokens,omitempty"`
+	CompletionReason string `json:"completionReason,omitempty"`
+	Message          string `json:"message,omitempty"`
 }
 
 // collabRunStep is the part of a WorkflowRun the trace needs for one step.
@@ -238,10 +239,11 @@ func loadCollabJob(ctx context.Context, ns, name string) *collabJob {
 			} `json:"agentRef"`
 		} `json:"spec"`
 		Status struct {
-			Phase          string `json:"phase"`
-			StartTime      string `json:"startTime"`
-			CompletionTime string `json:"completionTime"`
-			TokenUsage     struct {
+			Phase            string `json:"phase"`
+			StartTime        string `json:"startTime"`
+			CompletionTime   string `json:"completionTime"`
+			CompletionReason string `json:"completionReason"`
+			TokenUsage       struct {
 				TotalTokens int64 `json:"totalTokens"`
 			} `json:"tokenUsage"`
 			Conditions []struct {
@@ -256,6 +258,9 @@ func loadCollabJob(ctx context.Context, ns, name string) *collabJob {
 	out := &collabJob{
 		Name: name, Agent: job.Spec.AgentRef.Name, Phase: job.Status.Phase,
 		StartTime: job.Status.StartTime, Completion: job.Status.CompletionTime, TotalTokens: job.Status.TokenUsage.TotalTokens,
+	}
+	if job.Status.CompletionReason != "" {
+		out.CompletionReason = v1alpha1.NormalizeCompletionReason(job.Status.CompletionReason)
 	}
 	if out.Phase != "Ready" && out.Phase != "Succeeded" {
 		for _, c := range job.Status.Conditions {
@@ -296,6 +301,9 @@ func buildCollabStep(step collabRunStep, st collaboration.State, jobs map[string
 			ID: t.ID, ParentID: t.ParentID, Requester: t.Requester, Recipient: t.Recipient,
 			State: string(t.State), Turns: t.Turns, PayloadRetries: t.PayloadRetries, Final: t.Final, Reason: t.Reason, Goal: collabExcerpt(t.Goal.Text),
 			CompletionReason: t.CompletionReason,
+		}
+		if job := jobs[t.LastDispatchID()]; job != nil && job.CompletionReason != "" {
+			task.CompletionReason = job.CompletionReason
 		}
 		if t.Result != nil {
 			result := collabExcerpt(t.Result.Text)

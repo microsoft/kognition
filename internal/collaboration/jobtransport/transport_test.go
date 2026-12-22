@@ -312,8 +312,9 @@ func TestSupervisorCorrectsMalformedDelegationBeforeReviewerDispatch(t *testing.
 			}
 			want := map[string]string{"writer": "TokenLimit", "analyst": "Stop", "reviewer": "Unknown"}
 			for _, task := range st.Tasks {
-				if task.CompletionReason != want[task.Recipient] {
-					t.Fatalf("incorrect member reason: %+v", task)
+				factory := Factory{Store: store}
+				if got := factory.CompletionReason(ctx, run, task.LastDispatchID()); got != want[task.Recipient] {
+					t.Fatalf("incorrect retained reason for %s: %s", task.Recipient, got)
 				}
 				if task.State != collaboration.TaskSucceeded {
 					t.Fatalf("required member did not succeed: %+v", task)

@@ -235,7 +235,21 @@ func TestAdvanceRunsSupervisorToCompletion(t *testing.T) {
 	}
 
 	before := tr.sendCount()
-	again, err := r.Advance(bg, run)
+	cm, err = cs.CoreV1().ConfigMaps("ns").Get(bg, LedgerName(run), metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cm.Data) != 1 || strings.Contains(cm.Data[k8sledger.StateKey], `"completionReason"`) {
+		t.Fatal("new observations leaked into the strict version-one ledger")
+	}
+	restarted, _ := newRunner(t, cs, tr)
+	restarted.cfg.CompletionReason = func(_ context.Context, got controller.WorkflowCollaborationRun, dispatch string) string {
+		if got.RunUID != run.RunUID || dispatch != "t1.2" {
+			t.Fatalf("unexpected evidence lookup %s/%s", got.RunUID, dispatch)
+		}
+		return "TokenLimit"
+	}
+	again, err := restarted.Advance(bg, run)
 	if p.CompletionReason != "TokenLimit" || again.CompletionReason != "TokenLimit" {
 		t.Fatalf("writer reason not preserved: initial=%+v replay=%+v", p, again)
 	}
