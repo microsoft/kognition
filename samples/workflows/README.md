@@ -113,6 +113,15 @@ supervisor runs, including successful execution of all three members. See
 [local Agent Team qualification](../../docs/sample-matrix.md#require-local-agent-team-qualification)
 for profile prerequisites, token costs and retained run evidence.
 
+The parallel sample assigns independent technical analysis and critical review
+of the user's request, then asks the writer to produce the complete deliverable.
+Neither branch waits for the other's draft. Its bounded branch notes and larger
+writer allowance support longer requests such as comparative articles. Use the
+supervisor sample when the reviewer must inspect the analyst's findings in order.
+The samples do not have a literature-search tool, so scientific references and
+claims still need independent verification. A successful run and nonempty output
+are execution checks, not a content-quality guarantee.
+
 `external-agent.yaml` additionally requires
 `k8sController.workflowExecutor.collaboration.externalAgents.enabled=true`, an
 `egressAllowList` entry for its endpoint, and a real endpoint, card digest and
