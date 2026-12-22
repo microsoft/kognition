@@ -143,7 +143,9 @@ above still apply. After bundle readiness, qualification creates a uniquely name
 WorkflowRun for each team and waits up to 660 seconds per run. It requires
 nonempty run and team-step output plus successful AgentJobs owned by that exact
 run UID for the analyst, reviewer and writer. Runs and member jobs remain
-available for inspection. This executes real model calls and consumes tokens.
+available for inspection. Historical qualification runs are excluded from bundle
+readiness, including older runs that retain the bundle label, so failures do not
+block retries. This executes real model calls and consumes tokens.
 A supervisor that finishes without exercising both specialists fails
 qualification.
 

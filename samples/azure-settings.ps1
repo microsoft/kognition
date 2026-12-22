@@ -274,7 +274,11 @@ function Get-AzureSampleBundleNotReady {
     # (Evaluations) are only checked for failure.
     $notReady = @()
     foreach ($kind in @('agents', 'agentinstances', 'agentjobs', 'models', 'knowledgebases', 'knowledgebaseclaims', 'knowledgebaseindexruns', 'memoryclaims', 'memoryvolumes', 'workflows', 'workflowruns', 'agentidentities', 'evaluations', 'evaluationruns')) {
-        $resourceJSON = (& kubectl get $kind -A -l "$LabelKey=$LabelValue" -o json 2>$null | Out-String)
+        $selector = "$LabelKey=$LabelValue"
+        if ($kind -eq 'workflowruns') {
+            $selector += ',kognition.dev/sample-qualification!=collaboration'
+        }
+        $resourceJSON = (& kubectl get $kind -A -l $selector -o json 2>$null | Out-String)
         if ($LASTEXITCODE -ne 0) { throw "Cannot inspect sample bundle readiness for $kind." }
         $resources = @((($resourceJSON | ConvertFrom-Json).items) | Where-Object { $_.metadata.namespace -in $Namespaces })
         $failedResources = @($resources | Where-Object { $_.status.phase -in @('Failed', 'Error') })

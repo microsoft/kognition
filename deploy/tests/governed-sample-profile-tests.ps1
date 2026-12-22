@@ -109,8 +109,12 @@ function global:kubectl {
         if ($global:SampleProfileTestFailure -eq 'credentials' -and @($documents | Where-Object { $_.kind -eq 'SecretRef' }).Count -gt 0) { $global:LASTEXITCODE = 1 }
         return
     }
-    if ($command -match '^get (\S+) -A -l kognition\.dev/sample-bundle=compatible -o json$') {
+    if ($command -match '^get (\S+) -A -l kognition\.dev/sample-bundle=compatible(?<withoutQualification>,kognition\.dev/sample-qualification!=collaboration)? -o json$') {
+        $withoutQualification = $Matches['withoutQualification']
         $listed = @($global:SampleProfileTestResources[$Matches[1]] | Where-Object { $_ })
+        if ($withoutQualification) {
+            $listed = @($listed | Where-Object { $_.metadata.labels.'kognition.dev/sample-qualification' -ne 'collaboration' })
+        }
         return (@{ items = $listed } | ConvertTo-Json -Depth 10 -Compress)
     }
     throw "Unexpected Kubernetes operation: $command"
@@ -421,6 +425,18 @@ spec:
         Assert-Throws $scan "*unhealthy $kind resources: kognition-work/hello-agent-quality=Failed*"
         $global:SampleProfileTestResources[$kind] = $healthy
     }
+    $historicalQualification = & $sampleResource 'previous-team-qualification' 'Failed'
+    $historicalQualification.metadata.labels = @{
+        'kognition.dev/sample-bundle' = 'compatible'
+        'kognition.dev/sample-qualification' = 'collaboration'
+    }
+    $global:SampleProfileTestResources.workflowruns = @(
+        $historicalQualification
+        (& $sampleResource 'ordinary-bundle-run' 'Ready')
+    )
+    Assert-True (@(& $scan).Count -eq 0) 'Historical qualification failures do not block retries, even when they retain the old bundle label.'
+    $global:SampleProfileTestResources.workflowruns[1].status.phase = 'Failed'
+    Assert-Throws $scan '*unhealthy workflowruns resources: kognition-work/ordinary-bundle-run=Failed*'
     $global:SampleProfileTestResources = @{}
 
     New-Item -ItemType Directory -Path (Join-Path $scratch 'samples') | Out-Null
