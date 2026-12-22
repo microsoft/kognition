@@ -322,8 +322,10 @@ func (r *WorkflowRunReconciler) Reconcile(ctx context.Context, req Request) (Res
 		run.Status.StepStatuses = wf.Status.StepStatuses
 		if wf.Status.Phase == v1alpha1.PhaseReady {
 			run.Status.Output = workflowRunOutput(wf.Spec, wf.Status.StepStatuses)
+			run.Status.Validation = validateWorkflowOutput(wf.Spec.OutputContract, run.Status.Output)
 		} else {
 			run.Status.Output = ""
+			run.Status.Validation = nil
 		}
 		// Preserve ObjectMeta changes (e.g. annotations, finalizers).
 		run.ObjectMeta.Annotations = wf.ObjectMeta.Annotations
@@ -610,6 +612,43 @@ func (r *WorkflowRunReconciler) buildSyntheticWorkflow(run *v1alpha1.WorkflowRun
 	}
 }
 
+func validateWorkflowOutput(contract *v1alpha1.WorkflowOutputContract, output string) *v1alpha1.WorkflowOutputValidation {
+	if contract == nil {
+		return nil
+	}
+	result := &v1alpha1.WorkflowOutputValidation{Status: "Failed"}
+	if contract.Format != "JSON" {
+		result.Reason = "UnsupportedFormat"
+		return result
+	}
+	// Inspect the published bytes without reformatting the output or exposing parser errors.
+	raw := []byte(output)
+	if !json.Valid(raw) {
+		result.Reason = "InvalidJSON"
+		return result
+	}
+	if !strings.HasPrefix(strings.TrimSpace(output), "{") {
+		result.Reason = "ExpectedJSONObject"
+		return result
+	}
+	var fields map[string]json.RawMessage
+	if err := runtimeapproval.DecodeStrictJSON(raw, &fields); err != nil {
+		result.Reason = "InvalidJSON"
+		return result
+	}
+	for _, name := range contract.RequiredFields {
+		if _, present := fields[name]; !present {
+			result.MissingFields = append(result.MissingFields, name)
+		}
+	}
+	if len(result.MissingFields) != 0 {
+		result.Reason = "MissingRequiredFields"
+		return result
+	}
+	result.Status, result.Reason = "Passed", "ContractSatisfied"
+	return result
+}
+
 func workflowRunOutput(spec v1alpha1.WorkflowSpec, statuses []v1alpha1.WorkflowStepStatus) string {
 	outputs := make(map[string]string, len(statuses))
 	for _, status := range statuses {
@@ -831,8 +870,9 @@ func mergeWorkflowRunStatus(latest *v1alpha1.WorkflowRunStatus, original, desire
 	if !reflect.DeepEqual(desired.StepStatuses, original.StepStatuses) {
 		latest.StepStatuses = desired.StepStatuses
 	}
-	if desired.Output != original.Output {
+	if desired.Output != original.Output || !reflect.DeepEqual(desired.Validation, original.Validation) {
 		latest.Output = desired.Output
+		latest.Validation = desired.Validation
 	}
 	if !reflect.DeepEqual(desired.SnapshotSpec, original.SnapshotSpec) {
 		latest.SnapshotSpec = desired.SnapshotSpec

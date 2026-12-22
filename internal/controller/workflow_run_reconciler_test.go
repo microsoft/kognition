@@ -358,8 +358,63 @@ func TestWorkflowRunReconciler_OutputPublishedOnlyAfterCompletion(t *testing.T) 
 	if stored.Status.Phase != v1alpha1.PhaseReady {
 		t.Fatalf("phase after final step = %q, want Ready", stored.Status.Phase)
 	}
+	if stored.Status.Validation != nil {
+		t.Fatal("unconfigured run reported validation")
+	}
 	if stored.Status.Output != "final workflow output" {
 		t.Fatalf("final output = %q, want terminal step output", stored.Status.Output)
+	}
+}
+
+func TestWorkflowRunObjectOnlyContract(t *testing.T) {
+	contract := &v1alpha1.WorkflowOutputContract{Format: "JSON"}
+	if got := validateWorkflowOutput(contract, `{}`); got == nil || got.Status != "Passed" {
+		t.Fatalf("empty object should satisfy a shape-only contract: %+v", got)
+	}
+	for _, output := range []string{"", "   ", `{"nested":{"k":1,"k":2}}`, "```json\n{}\n```"} {
+		if got := validateWorkflowOutput(contract, output); got == nil || got.Status != "Failed" || got.Reason != "InvalidJSON" {
+			t.Errorf("invalid output %q: %+v", output, got)
+		}
+	}
+}
+
+func TestWorkflowRunOutputContract(t *testing.T) {
+	for _, tc := range []struct {
+		name, output, status, reason string
+		missing                      []string
+	}{
+		{"null and extras", `{"summary":null,"score":0,"more":false}`, "Passed", "ContractSatisfied", nil},
+		{"exact keys", `{"Summary":"value","nested":{"score":1}}`, "Failed", "MissingRequiredFields", []string{"summary", "score"}},
+		{"array", `[]`, "Failed", "ExpectedJSONObject", nil},
+		{"null", `null`, "Failed", "ExpectedJSONObject", nil},
+		{"malformed", `{"summary":`, "Failed", "InvalidJSON", nil},
+		{"duplicates", `{"summary":1,"summary":2,"score":3}`, "Failed", "InvalidJSON", nil},
+		{"trailing", `{} {}`, "Failed", "InvalidJSON", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			es := newEventMemStore()
+			wf := makeWorkflow("default", "review")
+			wf.Spec.OutputContract = &v1alpha1.WorkflowOutputContract{Format: "JSON", RequiredFields: []string{"summary", "score"}}
+			storeWorkflow(t, es.memStore, wf)
+			storeWorkflowRun(t, es, makeWorkflowRun("default", "run-review", "review"))
+			r := NewWorkflowRunReconciler(es, zaptest.NewLogger(t))
+			reconcileRunN(t, r, "default", "run-review", 3)
+			if err := es.Delete(context.Background(), "Workflow", "default", "review"); err != nil {
+				t.Fatal(err)
+			}
+			markWorkflowRunStepReady(t, es, "default", "run-review", "plan", "partial")
+			reconcileRunN(t, r, "default", "run-review", 5)
+			if getWorkflowRun(t, es, "default", "run-review").Status.Validation != nil {
+				t.Fatal("validated intermediate output")
+			}
+			markWorkflowRunStepReady(t, es, "default", "run-review", "execute", tc.output)
+			reconcileRunN(t, r, "default", "run-review", 5)
+			got := getWorkflowRun(t, es, "default", "run-review").Status
+			want := &v1alpha1.WorkflowOutputValidation{Status: tc.status, Reason: tc.reason, MissingFields: tc.missing}
+			if got.Phase != v1alpha1.PhaseReady || got.Output != tc.output || !reflect.DeepEqual(got.Validation, want) {
+				t.Fatalf("phase=%s output=%q validation=%+v, want Ready with original output and %+v", got.Phase, got.Output, got.Validation, want)
+			}
+		})
 	}
 }
 
