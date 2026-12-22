@@ -716,6 +716,24 @@ func TestAgentPolicyRoundTrip(t *testing.T) {
 	}
 }
 
+func TestWorkflowRunOutputContractRoundTrip(t *testing.T) {
+	run := &api.WorkflowRun{Status: api.WorkflowRunStatus{
+		SnapshotSpec: &api.WorkflowSpec{OutputContract: &api.WorkflowOutputContract{Format: "JSON", RequiredFields: []string{"summary"}}},
+		Validation:   &api.WorkflowOutputValidation{Status: "Failed", Reason: "MissingRequiredFields", MissingFields: []string{"summary"}},
+	}}
+	obj := convert.WorkflowRunToK8s(run)
+	copy := obj.DeepCopy()
+	out := convert.WorkflowRunFromK8s(copy)
+	if out.Status.SnapshotSpec == nil || !reflect.DeepEqual(out.Status.SnapshotSpec.OutputContract, run.Status.SnapshotSpec.OutputContract) || !reflect.DeepEqual(out.Status.Validation, run.Status.Validation) {
+		t.Fatal("lost contract or result in conversion")
+	}
+	copy.Status.SnapshotSpec.OutputContract.RequiredFields[0] = "other"
+	copy.Status.Validation.MissingFields[0] = "other"
+	if obj.Status.SnapshotSpec.OutputContract.RequiredFields[0] != "summary" || obj.Status.Validation.MissingFields[0] != "summary" || out.Status.Validation.MissingFields[0] != "summary" {
+		t.Fatal("shared mutable contract or result")
+	}
+}
+
 func TestWorkflowRunRoundTrip(t *testing.T) {
 	in := &api.WorkflowRun{
 		TypeMeta:   api.TypeMeta{Kind: "WorkflowRun", APIVersion: "kognition.dev/v1alpha1"},
