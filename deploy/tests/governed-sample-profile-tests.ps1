@@ -31,6 +31,42 @@ function Assert-Throws([scriptblock]$Action, [string]$Pattern) {
     try { & $Action | Out-Null } catch { $failure = $_.Exception.Message }
     Assert-True ($failure -and $failure -like $Pattern) "Expected failure '$Pattern', got '$failure'."
 }
+function New-TeamTestLedger($run, $failure) {
+    $goal = $run.spec.input
+    $answer = $run.status.output
+    $analyst = @{id='t1';recipient='analyst';state='Succeeded';goal=@{text=$goal};result=@{text='Synthetic finding 472'}}
+    $reviewer = @{id='t2';recipient='reviewer';state='Succeeded';goal=@{text=$goal};result=@{text='Independent check 831'}}
+    $writer = @{id='t3';recipient='writer';state='Succeeded';final=$true;goal=@{text=$goal};result=@{text=$answer}}
+    $analyst.required = $reviewer.required = $true
+    $a = @{id='t1.1';taskId='t1';recipient='analyst';kind='Start';status='Reported'}
+    $r = @{id='t2.1';taskId='t2';recipient='reviewer';kind='Start';status='Reported'}
+    $w = @{id='t3.1';taskId='t3';recipient='writer';kind='Start';status='Reported'}
+    if ($run.spec.workflowRef.name -eq 'wfdemo-team-parallel') {
+        $strategy = 'Parallel'
+        $w.inputs = @('t1','t2')
+        $dispatches = @($a,$r,$w)
+        if ($failure -eq 'sibling') { $r.inputs = @('t1') }
+        if ($failure -eq 'missinginput') { $w.inputs = @('t1') }
+        if ($failure -eq 'wronggoal') { $writer.goal.text = '' }
+    } else {
+        $strategy = 'Supervisor'
+        foreach ($task in $analyst,$reviewer) { $task.parentId = 't3'; $task.requester = 'writer' }
+        $reviewer.goal.text = 'Review: Synthetic finding 472'
+        $read = @{id='t3.2';taskId='t3';recipient='writer';kind='Continue';status='Reported';inputs=@('t1')}
+        $finish = @{id='t3.3';taskId='t3';recipient='writer';kind='Continue';status='Reported';inputs=@('t2')}
+        $dispatches = @($w,$a,$read,$r,$finish)
+        if ($failure -eq 'unrelated') { $reviewer.goal.text = 'Review something else' }
+        if ($failure -eq 'earlyreview') { $dispatches = @($w,$a,$r,$read,$finish) }
+        if ($failure -eq 'nohandoff') { $finish.inputs = @() }
+        if ($failure -eq 'correction') {
+            $retry = $read.Clone(); $retry.id = 't3.3'; $finish.id = 't3.4'
+            $dispatches = @($w,$a,$read,$retry,$r,$finish)
+        }
+    }
+    return @{version=1;strategy=$strategy;phase='Succeeded';input=@{text=$goal};outcome=@{phase='Succeeded';result=@{text=$answer}};
+        tasks=@($analyst,$reviewer,$writer);dispatches=$dispatches}
+}
+
 function global:kubectl {
     $command = $args -join ' '
     $body = @($input) -join "`n"
@@ -88,32 +124,39 @@ function global:kubectl {
         $hash = { param($text) (Get-FileHash -InputStream ([IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($text))) -Algorithm SHA256).Hash.ToLowerInvariant() }
         $label = (& $hash $run.metadata.uid).Substring(0,16)
         $owner = @{ kind = 'WorkflowRun'; uid = $run.metadata.uid; name = $run.metadata.name }
-        $dispatches = @('analyst','reviewer','writer') | ForEach-Object -Begin { $i = 0 } -Process {
-            $i++
-            @{ id = "t$i.1"; recipient = $_; kind = 'Start'; status = 'Reported' }
-        }
+        $ledger = New-TeamTestLedger $run $failure
+        $dispatches = $ledger.dispatches
         if ($command -like 'get configmap *') {
             $key = @('kognition-work',$run.metadata.uid,$run.metadata.name,$step,1) -join "`0"
             Assert-True ($args[2] -ceq ('wfc-' + (& $hash $key).Substring(0,24))) 'Ledger lookup must identify the exact attempt.'
             if ($failure -eq 'foreignledger') { $owner.uid = 'other' }
-            return (@{metadata=@{ownerReferences=@($owner)}; data=@{state=(@{dispatches=$dispatches} | ConvertTo-Json -Depth 10 -Compress)}} | ConvertTo-Json -Depth 15 -Compress)
+            return (@{metadata=@{ownerReferences=@($owner)}; data=@{state=($ledger | ConvertTo-Json -Depth 10 -Compress)}} | ConvertTo-Json -Depth 15 -Compress)
         }
         if ($failure -eq 'foreign') { $owner.uid = 'other' }
         $jobs = foreach ($d in $dispatches) {
             if ($failure -eq 'missing' -and $d.recipient -eq 'reviewer') { continue }
             $key = @('kognition-work',$run.metadata.uid,$step,1,$d.id) -join "`0"
-            @{metadata=@{name=('wfcj-' + (& $hash $key).Substring(0,24));ownerReferences=@($owner)}
-              spec=@{agentRef=@{name="wfteam-$($d.recipient)"}}; status=@{phase=$(if ($failure -eq 'memberfailed') {'Failed'} else {'Ready'})}}
+            $task = $ledger.tasks | Where-Object id -eq $d.taskId
+            $prompt = "`nGoal:`n$($task.goal.text)`n"
+            foreach ($source in $d.inputs) {
+                $child = $ledger.tasks | Where-Object id -eq $source
+                $prompt += "`n[task $source, member `"$($child.recipient)`", state Succeeded, required=true]`n$($child.result.text)`n"
+            }
+            if ($failure -eq 'losttext' -and $d.recipient -eq 'writer') { $prompt = $prompt.Replace('Independent check 831','') }
+            @{metadata=@{name=('wfcj-' + (& $hash $key).Substring(0,24));ownerReferences=@($owner); annotations=@{'kognition.dev/collaboration-dispatch'=$d.id}}
+              spec=@{agentRef=@{name="wfteam-$($d.recipient)"};input=$prompt}; status=@{phase=$(if ($failure -eq 'memberfailed') {'Failed'} else {'Ready'})}}
         }
         if ($command -like 'get agentjob *') {
             $jobName = $args[2]
             $job = $jobs | Where-Object { $_.metadata.name -ceq $jobName }
+            if (-not $job) { $global:LASTEXITCODE = 1; return }
             return ($job | ConvertTo-Json -Depth 10 -Compress)
         }
         if ($failure -eq 'jobsread') { $global:LASTEXITCODE = 1; return }
         $selector = $args[[array]::IndexOf($args,'-l') + 1]
         Assert-True ($selector -ceq "app.kubernetes.io/component=workflow-collaboration,kognition.dev/collaboration-run=$label") 'Do not list historical team jobs.'
-        if ($failure -in 'legacy','foreignledger') { return '{"items":[]}' }
+        if ($failure -eq 'legacy') { return '{"items":[]}' }
+        if ($failure -eq 'mixed') { $jobs = @($jobs[0]) }
         return (@{ items = @($jobs) } | ConvertTo-Json -Depth 20 -Compress)
     }
     if ($command -like 'rollout status*') {
@@ -391,11 +434,22 @@ spec:
     Assert-True (@($runs | Where-Object { $_.metadata.labels.'kognition.dev/sample-qualification' -eq 'collaboration' }).Count -eq 2) 'Qualification runs retain their own evidence label.'
     $global:SampleProfileTestTeamFailure = 'legacy'
     Invoke-AzureSampleCollaborationQualification -Namespace 'kognition-work' -TimeoutSeconds 10
+    $global:SampleProfileTestTeamFailure = 'mixed'
+    Invoke-AzureSampleCollaborationQualification -Namespace 'kognition-work' -TimeoutSeconds 10
+    $global:SampleProfileTestTeamFailure = 'correction'
+    Invoke-AzureSampleCollaborationQualification -Namespace 'kognition-work' -TimeoutSeconds 10
     foreach ($case in @(
+        @{ failure = 'sibling'; message = '*independent*' },
+        @{ failure = 'wronggoal'; message = '*original goal*' },
+        @{ failure = 'missinginput'; message = '*both specialist*' },
+        @{ failure = 'losttext'; message = '*missing result*' },
+        @{ failure = 'unrelated'; message = '*analyst findings*' },
+        @{ failure = 'earlyreview'; message = '*ordered review*' },
+        @{ failure = 'nohandoff'; message = '*ordered review*' },
         @{ failure = 'foreignledger'; message = '*ledger does not belong*' },
         @{ failure = 'failed'; message = '*Failed*' },
         @{ failure = 'empty'; message = '*output*' },
-        @{ failure = 'missing'; message = '*wfteam-reviewer*' },
+        @{ failure = 'missing'; message = '*Could not read member AgentJob wfcj-*' },
         @{ failure = 'foreign'; message = '*wfteam-analyst*' },
         @{ failure = 'read'; message = '*read*' },
         @{ failure = 'jobsread'; message = '*read member AgentJobs*' },

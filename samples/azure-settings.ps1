@@ -401,7 +401,7 @@ function Get-AzureSampleTeamLedger {
 }
 
 function Get-AzureSampleTeamJobs {
-    param($Run, $Step)
+    param($Run, $Step, $Ledger)
     $ns = $Run.metadata.namespace
     $uid = $Run.metadata.uid
     $label = Get-AzureSampleCollaborationHash -Parts $uid -Bytes 8
@@ -409,17 +409,95 @@ function Get-AzureSampleTeamJobs {
     $raw = & kubectl get agentjobs -n $ns -l $selector -o json --request-timeout=30s
     if ($LASTEXITCODE -ne 0) { throw "Could not read member AgentJobs for $ns/$($Run.metadata.name)." }
     $jobs = ($raw | Out-String) | ConvertFrom-Json -AsHashtable
-    if ($jobs.items.Count -gt 0) { return $jobs.items }
-
-    # Older controllers label the ledger but not the jobs. Never scan the namespace.
-    $ledger = Get-AzureSampleTeamLedger -Run $Run -Step $Step
-    if ($ledger.dispatches.Count -gt 32) { throw 'Too many dispatches for a sample team.' }
-    foreach ($dispatch in $ledger.dispatches) {
+    # During a rolling upgrade only some jobs may carry the run label.
+    $byName = @{}
+    foreach ($item in $jobs.items) { $byName[$item.metadata.name] = $item }
+    foreach ($dispatch in $Ledger.dispatches) {
         if ($dispatch.kind -notin 'Start', 'Continue' -or $dispatch.status -cne 'Reported') { continue }
         $hash = Get-AzureSampleCollaborationHash -Parts @($ns, $uid, $Step.name, $Step.attempts, $dispatch.id)
+        if ($byName.ContainsKey("wfcj-$hash")) {
+            $byName["wfcj-$hash"]
+            continue
+        }
         $job = & kubectl get agentjob "wfcj-$hash" -n $ns -o json --request-timeout=30s
         if ($LASTEXITCODE -ne 0) { throw "Could not read member AgentJob wfcj-$hash." }
         ($job | Out-String) | ConvertFrom-Json -AsHashtable
+    }
+}
+
+function Assert-AzureSampleTeamFlow {
+    param($Run, $Step, $Ledger, $Jobs, [string]$Strategy)
+
+    $goal = $Run.spec.input
+    if ($Ledger.version -ne 1 -or $Ledger.strategy -cne $Strategy -or $Ledger.phase -cne 'Succeeded' -or
+        $Ledger.input.text -cne $goal -or $Ledger.outcome.phase -cne 'Succeeded' -or
+        $Ledger.outcome.result.text -cne $Step.output -or $Step.output -cne $Run.status.output) {
+        throw "$Strategy ledger does not match the completed sample run."
+    }
+    $tasks = @{}
+    foreach ($role in 'analyst','reviewer','writer') {
+        $matchesForRole = @($Ledger.tasks | Where-Object { $_.recipient -ceq $role })
+        if ($matchesForRole.Count -ne 1 -or $matchesForRole[0].state -cne 'Succeeded' -or
+            [string]::IsNullOrWhiteSpace($matchesForRole[0].result.text)) {
+            throw "$Strategy requires one successful $role task with a result."
+        }
+        $tasks[$role] = $matchesForRole[0]
+    }
+    $writer = $tasks.writer
+    if (-not $writer.final -or $writer.goal.text -cne $goal -or $writer.result.text -cne $Step.output) {
+        throw "$Strategy writer must receive the original goal and publish the final answer."
+    }
+    $turns = @($Ledger.dispatches)
+    if ($turns.Count -lt 3 -or $turns[-1].taskId -cne $writer.id) { throw "$Strategy must finish with the writer." }
+    $positions = @{}
+    for ($i = 0; $i -lt $turns.Count; $i++) {
+        $turn = $turns[$i]
+        $task = $tasks[$turn.recipient]
+        if (-not $task -or $task.id -cne $turn.taskId -or $turn.status -cne 'Reported' -or $turn.kind -cnotin 'Start','Continue') {
+            throw "$Strategy has an unexpected dispatch at position $i."
+        }
+        $positions[$turn.recipient] = $i
+        $hash = Get-AzureSampleCollaborationHash -Parts @($Run.metadata.namespace, $Run.metadata.uid, $Step.name, $Step.attempts, $turn.id)
+        $job = @($Jobs | Where-Object { $_.metadata.name -ceq "wfcj-$hash" -and
+            $_.metadata.annotations.'kognition.dev/collaboration-dispatch' -ceq $turn.id -and
+            $_.spec.agentRef.name -ceq "wfteam-$($turn.recipient)" -and $_.status.phase -ceq 'Ready' -and
+            ($_.metadata.ownerReferences | Where-Object { $_.kind -ceq 'WorkflowRun' -and $_.uid -ceq $Run.metadata.uid }) })
+        if ($job.Count -ne 1) { throw "$Strategy dispatch $($turn.id) lacks a matching Ready job." }
+        $prompt = [string]$job[0].spec.input
+        if (-not $prompt.Contains("`nGoal:`n$($task.goal.text)`n")) { throw "$Strategy dispatch $($turn.id) lost its goal." }
+        if ($turn.recipient -cne 'writer') {
+            if ($turn.inputs.Count -or $prompt.Contains("`nResults from other members.")) { throw 'Specialist dispatches must be independent of sibling results.' }
+            continue
+        }
+        foreach ($source in $turn.inputs) {
+            $child = @($tasks.analyst, $tasks.reviewer) | Where-Object { $_.id -ceq $source }
+            if (-not $child -or -not $positions.ContainsKey($child.recipient) -or
+                -not $prompt.Contains("[task $source, member `"$($child.recipient)`", state Succeeded, required=$(([bool]$child.required).ToString().ToLowerInvariant())]`n$($child.result.text)`n")) {
+                throw "$Strategy writer dispatch $($turn.id) has a missing result or invalid source."
+            }
+        }
+    }
+    if ($positions.Count -ne 3) { throw "$Strategy lacks dispatch evidence for all three members." }
+    $a = $tasks.analyst
+    $r = $tasks.reviewer
+    if ($Strategy -ceq 'Parallel') {
+        if ($a.goal.text -cne $goal -or $r.goal.text -cne $goal -or $a.parentId -or $r.parentId) { throw 'Parallel branches must receive the original goal independently.' }
+        if ($turns[-1].inputs.Count -ne 2 -or $a.id -cnotin $turns[-1].inputs -or $r.id -cnotin $turns[-1].inputs) {
+            throw 'Parallel writer must receive both specialist results.'
+        }
+        return
+    }
+    # A correction can repeat a continuation. Check the turn that actually requested review.
+    $beforeReview = $turns[$positions.reviewer - 1]
+    if ($turns[0].taskId -cne $writer.id -or $a.parentId -cne $writer.id -or $r.parentId -cne $writer.id -or
+        $a.requester -cne 'writer' -or $r.requester -cne 'writer' -or $positions.analyst -ge $positions.reviewer - 1 -or
+        $beforeReview.recipient -cne 'writer' -or $beforeReview.kind -cne 'Continue' -or $a.id -cnotin $beforeReview.inputs -or
+        $turns[-1].kind -cne 'Continue' -or $r.id -cnotin $turns[-1].inputs) {
+        throw 'Supervisor must perform an ordered review before finalizing.'
+    }
+    $normalize = { param($text) ($text -replace '\s+', ' ').Trim() }
+    if (-not (& $normalize $r.goal.text).Contains((& $normalize $a.result.text))) {
+        throw 'Supervisor reviewer goal must contain the analyst findings.'
     }
 }
 
@@ -430,8 +508,8 @@ function Invoke-AzureSampleCollaborationQualification {
     )
 
     foreach ($demo in @(
-        @{ workflow = 'wfdemo-team-parallel'; step = 'review-request' },
-        @{ workflow = 'wfdemo-team-supervisor'; step = 'prepare-answer' }
+        @{ workflow = 'wfdemo-team-parallel'; step = 'review-request'; strategy = 'Parallel' },
+        @{ workflow = 'wfdemo-team-supervisor'; step = 'prepare-answer'; strategy = 'Supervisor' }
     )) {
         $name = "$($demo.workflow)-$([guid]::NewGuid().ToString('N').Substring(0, 10))"
         $manifest = @{
@@ -469,7 +547,9 @@ function Invoke-AzureSampleCollaborationQualification {
         if ($steps.Count -ne 1 -or [string]::IsNullOrWhiteSpace($steps[0].output) -or [string]::IsNullOrWhiteSpace($run.status.output)) {
             throw "Team qualification WorkflowRun $Namespace/$name lacks a successful team step with nonempty output."
         }
-        $jobs = @(Get-AzureSampleTeamJobs -Run $run -Step $steps[0])
+        $ledger = Get-AzureSampleTeamLedger -Run $run -Step $steps[0]
+        if ($ledger.dispatches.Count -gt 32) { throw 'Too many dispatches for a sample team.' }
+        $jobs = @(Get-AzureSampleTeamJobs -Run $run -Step $steps[0] -Ledger $ledger)
         foreach ($member in @('wfteam-analyst', 'wfteam-reviewer', 'wfteam-writer')) {
             $completed = @($jobs | Where-Object {
                 $_.spec.agentRef.name -ceq $member -and $_.status.phase -eq 'Ready' -and
@@ -477,7 +557,8 @@ function Invoke-AzureSampleCollaborationQualification {
             })
             if ($completed.Count -eq 0) { throw "Team qualification WorkflowRun $Namespace/$name has no successful member AgentJob for $member." }
         }
-        Write-Host "Qualified $($demo.workflow): team step output and all three member executions verified." -ForegroundColor Green
+        Assert-AzureSampleTeamFlow -Run $run -Step $steps[0] -Ledger $ledger -Jobs $jobs -Strategy $demo.strategy
+        Write-Host "Qualified $($demo.workflow): member jobs, information flow and final output verified." -ForegroundColor Green
     }
 }
 

@@ -224,8 +224,8 @@ spec:
         protocol: A2A
         guidance: |-
           Resolve the request in this order: ask the analyst for the key facts, ask the
-          reviewer to check the analyst's findings (paste the findings into the reviewer's
-          goal), then write the final answer yourself using both results. Do not answer
+          reviewer to check the analyst's findings (copy the complete findings verbatim
+          into the reviewer's goal), then write the final answer using both results. Do not answer
           before both have replied.
         members:
           - name: writer
