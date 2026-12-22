@@ -500,21 +500,39 @@ func (s *Server) invoke(writer http.ResponseWriter, request *http.Request, runID
 		s.writeReceiptResponse(writer, existing)
 		return
 	}
-	if err := s.proxy(request.Context(), request, target.endpoint, claims.InvocationID, body.Message); err != nil {
-		_ = s.completeReceipt(request.Context(), receipt, store.ToolInvocationFailed, nil, err)
-		if auditErr := s.recordCommunicationDecision(request.Context(), decisionInput, identity, "failed", "target_failed", "failed", true, false); auditErr != nil {
+	err = s.proxy(request.Context(), request, target.endpoint, claims.InvocationID, body.Message)
+	// A caller disconnect cannot undo a received response. Only settlement outlives the request.
+	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(request.Context()), 5*time.Second)
+	defer cancel()
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			// Without a reply, keep the claim to prevent a second dispatch.
+			if auditErr := s.recordCommunicationDecision(settleCtx, decisionInput, identity, "failed", "target_failed", "unavailable", false, false); auditErr != nil {
+				s.logger.Error("record unconfirmed communication decision", zap.Error(auditErr))
+			}
+			s.logger.Warn("agent delegation outcome unconfirmed", zap.String("invocation", claims.InvocationID))
+			writeError(writer, http.StatusBadGateway, "agent delegation outcome is unconfirmed")
+			return
+		}
+		receiptErr := s.completeReceipt(settleCtx, receipt, store.ToolInvocationFailed, nil, err)
+		if auditErr := s.recordCommunicationDecision(settleCtx, decisionInput, identity, "failed", "target_failed", "failed", true, false); auditErr != nil {
 			s.logger.Error("record failed communication decision", zap.Error(auditErr))
+		}
+		if receiptErr != nil {
+			s.logger.Error("record failed delegation receipt", zap.String("invocation", claims.InvocationID), zap.Error(receiptErr))
+			writeError(writer, http.StatusInternalServerError, "delegation failure could not be recorded")
+			return
 		}
 		s.logger.Warn("target AgentService invocation failed", zap.String("targetNamespace", target.namespace), zap.String("targetService", target.service), zap.String("invocation", claims.InvocationID), zap.Error(err))
 		writeError(writer, http.StatusBadGateway, "target AgentService is unavailable")
 		return
 	}
 	response := delegationResponse{SessionID: claims.InvocationID, TargetAgent: target.agent}
-	if err := s.completeReceipt(request.Context(), receipt, store.ToolInvocationSucceeded, response, nil); err != nil {
+	if err := s.completeReceipt(settleCtx, receipt, store.ToolInvocationSucceeded, response, nil); err != nil {
 		writeError(writer, http.StatusInternalServerError, "delegation was accepted but could not be recorded")
 		return
 	}
-	if err := s.recordCommunicationDecision(request.Context(), decisionInput, identity, "completed", "target_completed", "completed", true, false); err != nil {
+	if err := s.recordCommunicationDecision(settleCtx, decisionInput, identity, "completed", "target_completed", "completed", true, false); err != nil {
 		writeError(writer, http.StatusServiceUnavailable, "communication audit evidence is unavailable")
 		return
 	}

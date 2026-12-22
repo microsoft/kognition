@@ -521,6 +521,81 @@ func TestServerReturnsStoredResponseForReplayAndRejectsMessageSubstitutionBefore
 	}
 }
 
+type contextAwareReceipts struct {
+	store.ToolInvocationReceiptStore
+}
+
+func (s contextAwareReceipts) CompleteToolInvocation(ctx context.Context, receipt store.ToolInvocationReceipt) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		return errors.New("unbounded receipt write")
+	}
+	return s.ToolInvocationReceiptStore.CompleteToolInvocation(ctx, receipt)
+}
+
+func TestDelegationReplayAfterDisconnect(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		target, first, replay int
+	}{
+		{"accepted", http.StatusOK, http.StatusAccepted, http.StatusAccepted},
+		{"rejected", http.StatusBadRequest, http.StatusBadGateway, http.StatusBadGateway},
+		{"no response", 0, http.StatusBadGateway, http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, issuer, _, _, _ := delegationGatewayFixture(t, true)
+			s.receipts = contextAwareReceipts{s.receipts}
+			audit := &communicationAuditStore{}
+			s.audit = observability.NewCognitiveAuditLog(audit)
+			capability, err := issuer.Issue(runtimeauth.AgentDelegationCapabilityBinding{
+				Namespace: "team-a", AgentName: "planner", AgentIdentityName: "agent-identity-planner",
+				InstanceName: "planner-r1", InstanceUID: "instance-uid", SessionID: "session-1",
+				TargetNamespace: "team-b", TargetAgentService: "review-service", TargetAgent: "reviewer",
+				InvocationID: "delegation-1", MessageDigest: delegationMessageDigest("review this"),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			calls := 0
+			s.client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				calls++
+				cancel()
+				if tc.target == 0 {
+					return nil, context.Canceled
+				}
+				return &http.Response{StatusCode: tc.target, Body: http.NoBody}, nil
+			})}
+			invoke := func(ctx context.Context) int {
+				req := delegationRequest(t, "/v1/agent-services/invoke", capability, `{"target_namespace":"team-b","target_agent_service":"review-service","invocation_id":"delegation-1","message":"review this"}`)
+				w := httptest.NewRecorder()
+				s.ServeHTTP(w, req.WithContext(ctx))
+				return w.Code
+			}
+			first := invoke(ctx)
+			if len(audit.entries) != 2 {
+				t.Fatalf("expected authorization and dispatch evidence, got %d entries", len(audit.entries))
+			}
+			if tc.target == 0 {
+				var decision observability.TrustDecisionV1
+				if err := json.Unmarshal(audit.entries[1].Details, &decision); err != nil {
+					t.Fatal(err)
+				}
+				if decision.Execution.Status != "unavailable" || decision.Execution.TargetReached != nil {
+					t.Fatalf("unconfirmed dispatch: %+v", decision.Execution)
+				}
+			}
+			replay := invoke(context.Background())
+			if first != tc.first || replay != tc.replay || calls != 1 {
+				t.Fatalf("first=%d replay=%d target calls=%d", first, replay, calls)
+			}
+		})
+	}
+}
+
 func TestServerProxyBoundsTargetInvocation(t *testing.T) {
 	server, _, _, _, _, _ := delegationGatewayFixture(t, true)
 	var deadline time.Time
