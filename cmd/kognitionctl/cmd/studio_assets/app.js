@@ -2609,6 +2609,9 @@ function stringListField(label, values, onChange, placeholder) {
       const row = document.createElement("div"); row.className = "kv-row";
       const input = document.createElement("input"); input.type = "text"; input.value = val || ""; input.placeholder = placeholder || "";
       const rm = document.createElement("button"); rm.type = "button"; rm.textContent = "\u2715";
+      const entryLabel = `${label}: entry ${i + 1}`;
+      input.setAttribute("aria-label", entryLabel);
+      rm.setAttribute("aria-label", `Remove ${entryLabel}`);
       input.addEventListener("input", () => { list[i] = input.value; onChange([...list]); });
       rm.addEventListener("click", () => { list.splice(i, 1); onChange([...list]); refresh(); });
       row.appendChild(input); row.appendChild(rm);
