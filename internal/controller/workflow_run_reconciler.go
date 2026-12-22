@@ -321,8 +321,7 @@ func (r *WorkflowRunReconciler) Reconcile(ctx context.Context, req Request) (Res
 		run.Status.ActiveSteps = wf.Status.ActiveSteps
 		run.Status.StepStatuses = wf.Status.StepStatuses
 		if wf.Status.Phase == v1alpha1.PhaseReady {
-			run.Status.Output = workflowRunOutput(wf.Spec, wf.Status.StepStatuses)
-			run.Status.Validation = validateWorkflowOutput(wf.Spec.OutputContract, run.Status.Output)
+			run.Status.Output, run.Status.Validation = workflowRunOutput(wf.Spec, wf.Status.StepStatuses)
 		} else {
 			run.Status.Output = ""
 			run.Status.Validation = nil
@@ -649,17 +648,14 @@ func validateWorkflowOutput(contract *v1alpha1.WorkflowOutputContract, output st
 	return result
 }
 
-func workflowRunOutput(spec v1alpha1.WorkflowSpec, statuses []v1alpha1.WorkflowStepStatus) string {
+func workflowRunOutput(spec v1alpha1.WorkflowSpec, statuses []v1alpha1.WorkflowStepStatus) (string, *v1alpha1.WorkflowOutputValidation) {
 	outputs := make(map[string]string, len(statuses))
 	for _, status := range statuses {
 		if status.Output != "" {
 			outputs[status.Name] = status.Output
 		}
 	}
-	if len(outputs) == 0 {
-		return ""
-	}
-
+	hasTerminal := false
 	hasOutgoing := make(map[string]bool, len(spec.Edges))
 	for _, edge := range spec.Edges {
 		hasOutgoing[edge.From] = true
@@ -669,16 +665,23 @@ func workflowRunOutput(spec v1alpha1.WorkflowSpec, statuses []v1alpha1.WorkflowS
 		if hasOutgoing[step.Name] {
 			continue
 		}
+		hasTerminal = true
 		if output := outputs[step.Name]; output != "" {
-			return output
+			return output, validateWorkflowOutput(spec.OutputContract, output)
 		}
 	}
+	// Preserve the legacy fallback for display, but do not certify an intermediate draft.
+	var fallback string
 	for i := len(statuses) - 1; i >= 0; i-- {
 		if statuses[i].Output != "" {
-			return statuses[i].Output
+			fallback = statuses[i].Output
+			break
 		}
 	}
-	return ""
+	if hasTerminal && spec.OutputContract != nil {
+		return fallback, &v1alpha1.WorkflowOutputValidation{Status: "Failed", Reason: "MissingTerminalOutput"}
+	}
+	return fallback, validateWorkflowOutput(spec.OutputContract, fallback)
 }
 
 // handleDeletion cleans up owned jobs and removes the finalizer.

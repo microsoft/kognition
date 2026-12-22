@@ -366,6 +366,72 @@ func TestWorkflowRunReconciler_OutputPublishedOnlyAfterCompletion(t *testing.T) 
 	}
 }
 
+func TestWorkflowRunFallbackDoesNotValidateIntermediateDraft(t *testing.T) {
+	for _, contracted := range []bool{true, false} {
+		es := newEventMemStore()
+		wf := makeWorkflow("default", "review")
+		if contracted {
+			wf.Spec.OutputContract = &v1alpha1.WorkflowOutputContract{Format: "JSON", RequiredFields: []string{"summary"}}
+		}
+		storeWorkflow(t, es.memStore, wf)
+		storeWorkflowRun(t, es, makeWorkflowRun("default", "probe", "review"))
+		r := NewWorkflowRunReconciler(es, zaptest.NewLogger(t))
+		reconcileRunN(t, r, "default", "probe", 3)
+		if err := es.Delete(context.Background(), "Workflow", "default", "review"); err != nil {
+			t.Fatal(err)
+		}
+		const draft = `{"summary":"draft"}`
+		markWorkflowRunStepReady(t, es, "default", "probe", "plan", draft)
+		reconcileRunN(t, r, "default", "probe", 5)
+		markWorkflowRunStepReady(t, es, "default", "probe", "execute", "")
+		reconcileRunN(t, r, "default", "probe", 5)
+		got := getWorkflowRun(t, es, "default", "probe").Status
+		var want *v1alpha1.WorkflowOutputValidation
+		if contracted {
+			want = &v1alpha1.WorkflowOutputValidation{Status: "Failed", Reason: "MissingTerminalOutput"}
+		}
+		if got.Phase != v1alpha1.PhaseReady || got.Output != draft || !reflect.DeepEqual(got.Validation, want) {
+			t.Fatalf("contract=%t phase=%s output=%s validation=%+v", contracted, got.Phase, got.Output, got.Validation)
+		}
+	}
+}
+
+func TestWorkflowRunOutputSelection(t *testing.T) {
+	contract := &v1alpha1.WorkflowOutputContract{Format: "JSON"}
+	missing := &v1alpha1.WorkflowOutputValidation{Status: "Failed", Reason: "MissingTerminalOutput"}
+	passed := &v1alpha1.WorkflowOutputValidation{Status: "Passed", Reason: "ContractSatisfied"}
+	step := func(name, output string) v1alpha1.WorkflowStepStatus {
+		return v1alpha1.WorkflowStepStatus{Name: name, Phase: v1alpha1.PhaseReady, Output: output}
+	}
+	fork := []v1alpha1.WorkflowEdge{{From: "plan", To: "left"}, {From: "plan", To: "right"}}
+	for _, tc := range []struct {
+		name       string
+		steps      []string
+		edges      []v1alpha1.WorkflowEdge
+		statuses   []v1alpha1.WorkflowStepStatus
+		output     string
+		validation *v1alpha1.WorkflowOutputValidation
+	}{
+		{"any populated terminal wins", []string{"plan", "left", "right"}, fork,
+			[]v1alpha1.WorkflowStepStatus{step("plan", `{"draft":1}`), step("left", ""), step("right", `{"final":1}`)}, `{"final":1}`, passed},
+		{"cycle has no terminal node", []string{"a", "b"}, []v1alpha1.WorkflowEdge{{From: "a", To: "b"}, {From: "b", To: "a"}},
+			[]v1alpha1.WorkflowStepStatus{step("a", `{"a":1}`), step("b", `{"b":1}`)}, `{"b":1}`, passed},
+		{"skipped terminal is still missing", []string{"plan", "review"}, []v1alpha1.WorkflowEdge{{From: "plan", To: "review", Condition: "false"}},
+			[]v1alpha1.WorkflowStepStatus{step("plan", `{"draft":1}`), {Name: "review", Phase: v1alpha1.PhaseSkipped}}, `{"draft":1}`, missing},
+		{"nothing produced", []string{"only"}, nil,
+			[]v1alpha1.WorkflowStepStatus{step("only", "")}, "", missing},
+	} {
+		spec := v1alpha1.WorkflowSpec{Edges: tc.edges, OutputContract: contract}
+		for _, name := range tc.steps {
+			spec.Steps = append(spec.Steps, v1alpha1.WorkflowStep{Name: name})
+		}
+		output, validation := workflowRunOutput(spec, tc.statuses)
+		if output != tc.output || !reflect.DeepEqual(validation, tc.validation) {
+			t.Errorf("%s: output=%q validation=%+v", tc.name, output, validation)
+		}
+	}
+}
+
 func TestWorkflowRunObjectOnlyContract(t *testing.T) {
 	contract := &v1alpha1.WorkflowOutputContract{Format: "JSON"}
 	if got := validateWorkflowOutput(contract, `{}`); got == nil || got.Status != "Passed" {

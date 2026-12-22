@@ -245,6 +245,13 @@ not a pass. Runs without a contract, unfinished runs and failed executions have
 no report. Update both Workflow and WorkflowRun CRDs before deploying the new
 controller. Previously completed runs are not revalidated.
 
+The published output comes from a terminal step, one with no outgoing edge. If
+no terminal step produced output, the run still publishes the latest upstream
+output, but a contracted run reports `Failed` with `MissingTerminalOutput`
+rather than certifying an intermediate draft. This includes a terminal step that
+a condition skipped. A cyclic workflow with no terminal step validates the
+published output as usual.
+
 ## Studio
 
 In Kubernetes mode, Kognition Studio edits a collaboration step in its **Team**
