@@ -355,9 +355,80 @@ function Get-AzureSampleCapabilities {
         } | Where-Object { $_ })
     }
     $enabled = { param([string]$Name) @($environment | Where-Object { $_.name -ceq $Name -and $_.value -ceq 'true' }).Count -gt 0 }
+    $executorPrincipals = @($environment | Where-Object { $_.name -ceq 'KOGNITION_WORKFLOW_EXECUTOR_PRINCIPALS' -and $_.value } |
+        ForEach-Object { ConvertFrom-Json -InputObject $_.value })
     @{
+        executor       = $executorPrincipals.Count -gt 0
         collaboration  = [bool](& $enabled 'KOGNITION_WORKFLOW_COLLABORATION_ENABLED')
         externalAgents = [bool](& $enabled 'KOGNITION_EXTERNAL_AGENTS_ENABLED')
+    }
+}
+
+function Assert-AzureSampleCollaborationCapabilities {
+    param([Parameter(Mandatory)][hashtable]$Capabilities)
+
+    if (-not $Capabilities.executor -or -not $Capabilities.collaboration) {
+        throw 'Full sample qualification requires k8sController.workflowExecutor.enabled=true and k8sController.workflowExecutor.collaboration.enabled=true, with reviewed executor principals and bindingAdminGroups. Complete the supported installation/activation procedure before running samples.'
+    }
+}
+
+function Invoke-AzureSampleCollaborationQualification {
+    param(
+        [Parameter(Mandatory)][ValidatePattern('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')][string]$Namespace,
+        [ValidateRange(1,3600)][int]$TimeoutSeconds = 660
+    )
+
+    foreach ($demo in @(
+        @{ workflow = 'wfdemo-team-parallel'; step = 'review-request' },
+        @{ workflow = 'wfdemo-team-supervisor'; step = 'prepare-answer' }
+    )) {
+        $name = "$($demo.workflow)-$([guid]::NewGuid().ToString('N').Substring(0, 10))"
+        $manifest = @{
+            apiVersion = 'kognition.dev/v1alpha1'; kind = 'WorkflowRun'
+            metadata = @{
+                name = $name; namespace = $Namespace
+                labels = @{ 'kognition.dev/sample-bundle' = 'compatible'; 'kognition.dev/sample-qualification' = 'collaboration' }
+            }
+            spec = @{
+                workflowRef = @{ name = $demo.workflow }
+                input = 'Assess a fictional billing service migration to a new database. Identify two risks and two mitigations. Use only synthetic examples and keep the final answer under 150 words.'
+            }
+        }
+        $createdJSON = $manifest | ConvertTo-Json -Depth 10 | & kubectl create -f - -o json --request-timeout=30s
+        if ($LASTEXITCODE -ne 0) { throw "Could not create team qualification WorkflowRun $Namespace/$name." }
+        $created = ($createdJSON | Out-String) | ConvertFrom-Json -AsHashtable
+        $uid = $created.metadata.uid
+        if (-not $uid) { throw "Team qualification WorkflowRun $Namespace/$name has no UID." }
+        Write-Host "Qualifying $($demo.workflow): $Namespace/$name (retained for inspection)."
+        $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+        do {
+            $runJSON = & kubectl get workflowrun $name -n $Namespace -o json --request-timeout=30s
+            if ($LASTEXITCODE -ne 0) { throw "Could not read team qualification WorkflowRun $Namespace/$name." }
+            $run = ($runJSON | Out-String) | ConvertFrom-Json -AsHashtable
+            if ($run.metadata.uid -cne $uid) { throw "Team qualification WorkflowRun $Namespace/$name was replaced." }
+            $phase = $run.status.phase
+            if ($phase -eq 'Ready') { break }
+            if ($phase -in @('Failed', 'Error', 'Cancelled', 'Canceled', 'Rejected', 'Abandoned')) {
+                throw "Team qualification WorkflowRun $Namespace/$name ended $phase. Inspect its step statuses and member AgentJobs."
+            }
+            if ([DateTime]::UtcNow -ge $deadline) { throw "Team qualification WorkflowRun $Namespace/$name did not complete within ${TimeoutSeconds}s." }
+            Start-Sleep -Seconds 1
+        } while ($true)
+        $steps = @($run.status.stepStatuses | Where-Object { $_.name -ceq $demo.step -and $_.phase -eq 'Ready' })
+        if ($steps.Count -ne 1 -or [string]::IsNullOrWhiteSpace($steps[0].output) -or [string]::IsNullOrWhiteSpace($run.status.output)) {
+            throw "Team qualification WorkflowRun $Namespace/$name lacks a successful team step with nonempty output."
+        }
+        $jobsJSON = & kubectl get agentjobs -n $Namespace -l app.kubernetes.io/component=workflow-collaboration -o json --request-timeout=30s
+        if ($LASTEXITCODE -ne 0) { throw "Could not read member AgentJobs for $Namespace/$name." }
+        $jobs = ($jobsJSON | Out-String) | ConvertFrom-Json -AsHashtable
+        foreach ($member in @('wfteam-analyst', 'wfteam-reviewer', 'wfteam-writer')) {
+            $completed = @($jobs.items | Where-Object {
+                $_.spec.agentRef.name -ceq $member -and $_.status.phase -eq 'Ready' -and
+                @($_.metadata.ownerReferences | Where-Object { $_.kind -ceq 'WorkflowRun' -and $_.uid -ceq $uid }).Count -gt 0
+            })
+            if ($completed.Count -eq 0) { throw "Team qualification WorkflowRun $Namespace/$name has no successful member AgentJob for $member." }
+        }
+        Write-Host "Qualified $($demo.workflow): team step output and all three member executions verified." -ForegroundColor Green
     }
 }
 

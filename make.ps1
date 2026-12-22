@@ -23,7 +23,7 @@
         install uninstall quickstart fresh-kubernetes-demo
         observability observability-install observability-uninstall jaeger jaeger-install jaeger-ui jaeger-uninstall grafana-ui
         foundry-creds
-        samples-list samples-install samples-uninstall
+        samples-list samples-install samples-full-install samples-full-qualify samples-uninstall
         status logs port-forward e2e e2e-kubernetes-memory e2e-kubernetes-audit e2e-kubernetes-access e2e-kubernetes-access-chart e2e-kubernetes-tool e2e-kubernetes-tool-resilience e2e-kubernetes-tool-monitoring e2e-kubernetes-runtime-tool e2e-kubernetes-tool-network-policy e2e-kubernetes-tool-exec-probe e2e-kubernetes-model e2e-kubernetes-capability-rotation e2e-kubernetes-agent-communication
         services install-hooks help
 
@@ -1311,7 +1311,7 @@ function Target-SamplesInstall {
             $env:KOGNITION_SAMPLE_PROFILE_PATH = (Resolve-Path -LiteralPath $Vars['SAMPLE_PROFILE']).Path
         }
         $profile = Get-AzureSampleProfile
-        if ($profile -and $Vars.ContainsKey('KUBECONFIG')) {
+        if ($Vars.ContainsKey('KUBECONFIG')) {
             if (-not (Test-Path -LiteralPath $Vars['KUBECONFIG'] -PathType Leaf)) { throw 'KUBECONFIG must identify an existing approved target file.' }
             $env:KUBECONFIG = (Resolve-Path -LiteralPath $Vars['KUBECONFIG']).Path
         }
@@ -1402,6 +1402,9 @@ function Target-SamplesInstallCore {
 
         Assert-SampleControllerNamespaces -RequiredNamespaces $sampleNamespaces
         $capabilities = Get-SampleControllerCapabilities
+        if ($Vars['QUALIFY_COLLABORATION'] -eq 'true') {
+            Assert-AzureSampleCollaborationCapabilities -Capabilities $capabilities
+        }
         $skippedForCapability = @()
 
         foreach ($sampleNamespace in $sampleNamespaces) {
@@ -1589,6 +1592,9 @@ function Target-SamplesInstallCore {
             [Threading.Tasks.Task]::Delay(1000).GetAwaiter().GetResult()
         } while ([DateTime]::UtcNow -lt $deadline)
         if ($notReady.Count -gt 0) { throw "Sample bundle resources did not become ready within ${readinessTimeoutSeconds}s: $($notReady -join ', ')" }
+        if ($Vars['QUALIFY_COLLABORATION'] -eq 'true') {
+            Invoke-AzureSampleCollaborationQualification -Namespace (Get-AzureSampleNamespace -Namespace 'default')
+        }
         Write-Host 'Full compatible sample bundle is installed and has no terminal failed resources.' -ForegroundColor Green
         if ($skippedForCapability.Count -gt 0) {
             Write-Warning "Skipped samples that need capabilities this installation has not enabled: $($skippedForCapability -join ', ')."
@@ -2024,6 +2030,12 @@ switch ($parsed.Target) {
     'samples-full-install' {
         $fullVars = $parsed.Vars.Clone()
         $fullVars.Remove('SAMPLE')
+        Target-SamplesInstall -Vars $fullVars
+    }
+    'samples-full-qualify' {
+        $fullVars = $parsed.Vars.Clone()
+        $fullVars.Remove('SAMPLE')
+        $fullVars['QUALIFY_COLLABORATION'] = 'true'
         Target-SamplesInstall -Vars $fullVars
     }
     'samples-provision-azure' { Target-SamplesProvisionAzure }

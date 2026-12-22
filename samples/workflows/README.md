@@ -104,6 +104,15 @@ workflows otherwise, so the apply-everything commands below skip it. Apply it
 separately on an installation that enables collaboration. See
 [Workflow collaboration](../../docs/workflow-collaboration.md).
 
+The automated compatible sample installer includes both local team workflows
+when collaboration is enabled, together with their member Agents and
+ModelGrants. For release qualification, use `samples-full-qualify` instead of
+manually applying every manifest. It requires executor and collaboration
+capabilities before writes, installs the bundle and verifies real parallel and
+supervisor runs, including successful execution of all three members. See
+[local Agent Team qualification](../../docs/sample-matrix.md#require-local-agent-team-qualification)
+for profile prerequisites, token costs and retained run evidence.
+
 `external-agent.yaml` additionally requires
 `k8sController.workflowExecutor.collaboration.externalAgents.enabled=true`, an
 `egressAllowList` entry for its endpoint, and a real endpoint, card digest and
