@@ -142,7 +142,12 @@ The GNU Make `samples-full-qualify` target forwards `NAMESPACE`, `RELEASE`,
 above still apply. After bundle readiness, qualification creates a uniquely named
 WorkflowRun for each team and waits up to 660 seconds per run. It requires
 nonempty run and team-step output plus successful AgentJobs owned by that exact
-run UID for the analyst, reviewer and writer. Runs and member jobs remain
+run UID for the analyst, reviewer and writer. The job query uses the ledger's
+`kognition.dev/collaboration-run` label and verifies the full owner UID separately.
+If an older controller returns no labeled jobs, qualification reads the exact
+attempt's owned ConfigMap and fetches its jobs by name. Grant read access to
+those ConfigMaps for this fallback. It never lists all historical team jobs.
+Runs and member jobs remain
 available for inspection. Historical qualification runs are excluded from bundle
 readiness, including older runs that retain the bundle label, so failures do not
 block retries. This executes real model calls and consumes tokens.

@@ -76,21 +76,44 @@ function global:kubectl {
         $phase = if ($global:SampleProfileTestTeamFailure -eq 'failed') { 'Failed' } else { 'Ready' }
         $output = if ($global:SampleProfileTestTeamFailure -eq 'empty') { '' } else { 'Synthetic migration review.' }
         $step = if ($run.spec.workflowRef.name -eq 'wfdemo-team-parallel') { 'review-request' } else { 'prepare-answer' }
-        $run.status = @{ phase = $phase; output = $output; stepStatuses = @(@{ name = $step; phase = $phase; output = $output }) }
+        $run.status = @{ phase = $phase; output = $output; stepStatuses = @(@{ name = $step; attempts = 1; phase = $phase; output = $output }) }
         if ($global:SampleProfileTestTeamFailure -eq 'replaced') { $run.metadata.uid = 'replacement' }
         if ($global:SampleProfileTestTeamFailure -eq 'pending') { $run.status.phase = 'Running' }
         return ($run | ConvertTo-Json -Depth 20 -Compress)
     }
-    if ($command -like 'get agentjobs * --request-timeout=30s') {
-        if ($global:SampleProfileTestTeamFailure -eq 'jobsread') { $global:LASTEXITCODE = 1; return }
+    if ($command -like 'get agentjobs * --request-timeout=30s' -or $command -like 'get agentjob wfcj-*' -or $command -like 'get configmap wfc-*') {
         $run = $global:SampleProfileTestRun
-        $jobs = @('analyst', 'reviewer', 'writer') | ForEach-Object {
-            $uid = if ($global:SampleProfileTestTeamFailure -eq 'foreign') { 'different-run' } else { $run.metadata.uid }
-            if ($global:SampleProfileTestTeamFailure -ne 'missing' -or $_ -ne 'reviewer') {
-                @{ metadata = @{ ownerReferences = @(@{ kind = 'WorkflowRun'; uid = $uid }) }
-                   spec = @{ agentRef = @{ name = "wfteam-$_" } }; status = @{ phase = $(if ($global:SampleProfileTestTeamFailure -eq 'memberfailed') { 'Failed' } else { 'Ready' }) } }
-            }
+        $failure = $global:SampleProfileTestTeamFailure
+        $step = $run.status.stepStatuses[0].name
+        $hash = { param($text) (Get-FileHash -InputStream ([IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($text))) -Algorithm SHA256).Hash.ToLowerInvariant() }
+        $label = (& $hash $run.metadata.uid).Substring(0,16)
+        $owner = @{ kind = 'WorkflowRun'; uid = $run.metadata.uid; name = $run.metadata.name }
+        $dispatches = @('analyst','reviewer','writer') | ForEach-Object -Begin { $i = 0 } -Process {
+            $i++
+            @{ id = "t$i.1"; recipient = $_; kind = 'Start'; status = 'Reported' }
         }
+        if ($command -like 'get configmap *') {
+            $key = @('kognition-work',$run.metadata.uid,$run.metadata.name,$step,1) -join "`0"
+            Assert-True ($args[2] -ceq ('wfc-' + (& $hash $key).Substring(0,24))) 'Ledger lookup must identify the exact attempt.'
+            if ($failure -eq 'foreignledger') { $owner.uid = 'other' }
+            return (@{metadata=@{ownerReferences=@($owner)}; data=@{state=(@{dispatches=$dispatches} | ConvertTo-Json -Depth 10 -Compress)}} | ConvertTo-Json -Depth 15 -Compress)
+        }
+        if ($failure -eq 'foreign') { $owner.uid = 'other' }
+        $jobs = foreach ($d in $dispatches) {
+            if ($failure -eq 'missing' -and $d.recipient -eq 'reviewer') { continue }
+            $key = @('kognition-work',$run.metadata.uid,$step,1,$d.id) -join "`0"
+            @{metadata=@{name=('wfcj-' + (& $hash $key).Substring(0,24));ownerReferences=@($owner)}
+              spec=@{agentRef=@{name="wfteam-$($d.recipient)"}}; status=@{phase=$(if ($failure -eq 'memberfailed') {'Failed'} else {'Ready'})}}
+        }
+        if ($command -like 'get agentjob *') {
+            $jobName = $args[2]
+            $job = $jobs | Where-Object { $_.metadata.name -ceq $jobName }
+            return ($job | ConvertTo-Json -Depth 10 -Compress)
+        }
+        if ($failure -eq 'jobsread') { $global:LASTEXITCODE = 1; return }
+        $selector = $args[[array]::IndexOf($args,'-l') + 1]
+        Assert-True ($selector -ceq "app.kubernetes.io/component=workflow-collaboration,kognition.dev/collaboration-run=$label") 'Do not list historical team jobs.'
+        if ($failure -in 'legacy','foreignledger') { return '{"items":[]}' }
         return (@{ items = @($jobs) } | ConvertTo-Json -Depth 20 -Compress)
     }
     if ($command -like 'rollout status*') {
@@ -366,7 +389,10 @@ spec:
     Assert-True (@($runs | Where-Object { $_.metadata.namespace -ne 'kognition-work' }).Count -eq 0) 'Team qualification uses the mapped workload namespace.'
     Assert-True (@($runs | Where-Object { $_.metadata.labels.'kognition.dev/sample-bundle' -eq 'compatible' }).Count -eq 0) 'Qualification runs are excluded from the reusable sample bundle readiness gate.'
     Assert-True (@($runs | Where-Object { $_.metadata.labels.'kognition.dev/sample-qualification' -eq 'collaboration' }).Count -eq 2) 'Qualification runs retain their own evidence label.'
+    $global:SampleProfileTestTeamFailure = 'legacy'
+    Invoke-AzureSampleCollaborationQualification -Namespace 'kognition-work' -TimeoutSeconds 10
     foreach ($case in @(
+        @{ failure = 'foreignledger'; message = '*ledger does not belong*' },
         @{ failure = 'failed'; message = '*Failed*' },
         @{ failure = 'empty'; message = '*output*' },
         @{ failure = 'missing'; message = '*wfteam-reviewer*' },

@@ -18,6 +18,8 @@ const (
 	// LabelComponent and ComponentValue label every ledger object.
 	LabelComponent = "app.kubernetes.io/component"
 	ComponentValue = "workflow-collaboration"
+	// LabelRun selects ledgers and member jobs by LabelHash of the owning run UID.
+	LabelRun = "kognition.dev/collaboration-run"
 	// LabelMember labels a member AgentJob with the step-local member alias.
 	LabelMember = "kognition.dev/collaboration-member"
 )

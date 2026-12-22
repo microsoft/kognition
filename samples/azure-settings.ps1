@@ -376,6 +376,53 @@ function Assert-AzureSampleCollaborationCapabilities {
     }
 }
 
+# Match internal/collaboration/names.go, including its NUL-separated name components.
+function Get-AzureSampleCollaborationHash {
+    param([string[]]$Parts, [int]$Bytes = 12)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $digest = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($Parts -join "`0")))
+        return [BitConverter]::ToString($digest, 0, $Bytes).Replace('-', '').ToLowerInvariant()
+    } finally { $sha.Dispose() }
+}
+
+function Get-AzureSampleTeamLedger {
+    param($Run, $Step)
+    $ns = $Run.metadata.namespace
+    $uid = $Run.metadata.uid
+    $key = Get-AzureSampleCollaborationHash -Parts @($ns, $uid, $Run.metadata.name, $Step.name, $Step.attempts)
+    $raw = & kubectl get configmap "wfc-$key" -n $ns -o json --request-timeout=30s
+    if ($LASTEXITCODE -ne 0) { throw "Could not read collaboration ledger for $ns/$($Run.metadata.name)." }
+    $cm = ($raw | Out-String) | ConvertFrom-Json -AsHashtable
+    if (-not ($cm.metadata.ownerReferences | Where-Object { $_.kind -ceq 'WorkflowRun' -and $_.uid -ceq $uid })) {
+        throw 'Collaboration ledger does not belong to this WorkflowRun.'
+    }
+    return ($cm.data.state | ConvertFrom-Json -AsHashtable)
+}
+
+function Get-AzureSampleTeamJobs {
+    param($Run, $Step)
+    $ns = $Run.metadata.namespace
+    $uid = $Run.metadata.uid
+    $label = Get-AzureSampleCollaborationHash -Parts $uid -Bytes 8
+    $selector = "app.kubernetes.io/component=workflow-collaboration,kognition.dev/collaboration-run=$label"
+    $raw = & kubectl get agentjobs -n $ns -l $selector -o json --request-timeout=30s
+    if ($LASTEXITCODE -ne 0) { throw "Could not read member AgentJobs for $ns/$($Run.metadata.name)." }
+    $jobs = ($raw | Out-String) | ConvertFrom-Json -AsHashtable
+    if ($jobs.items.Count -gt 0) { return $jobs.items }
+
+    # Older controllers label the ledger but not the jobs. Never scan the namespace.
+    $ledger = Get-AzureSampleTeamLedger -Run $Run -Step $Step
+    if ($ledger.dispatches.Count -gt 32) { throw 'Too many dispatches for a sample team.' }
+    foreach ($dispatch in $ledger.dispatches) {
+        if ($dispatch.kind -notin 'Start', 'Continue' -or $dispatch.status -cne 'Reported') { continue }
+        $hash = Get-AzureSampleCollaborationHash -Parts @($ns, $uid, $Step.name, $Step.attempts, $dispatch.id)
+        $job = & kubectl get agentjob "wfcj-$hash" -n $ns -o json --request-timeout=30s
+        if ($LASTEXITCODE -ne 0) { throw "Could not read member AgentJob wfcj-$hash." }
+        ($job | Out-String) | ConvertFrom-Json -AsHashtable
+    }
+}
+
 function Invoke-AzureSampleCollaborationQualification {
     param(
         [Parameter(Mandatory)][ValidatePattern('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')][string]$Namespace,
@@ -422,11 +469,9 @@ function Invoke-AzureSampleCollaborationQualification {
         if ($steps.Count -ne 1 -or [string]::IsNullOrWhiteSpace($steps[0].output) -or [string]::IsNullOrWhiteSpace($run.status.output)) {
             throw "Team qualification WorkflowRun $Namespace/$name lacks a successful team step with nonempty output."
         }
-        $jobsJSON = & kubectl get agentjobs -n $Namespace -l app.kubernetes.io/component=workflow-collaboration -o json --request-timeout=30s
-        if ($LASTEXITCODE -ne 0) { throw "Could not read member AgentJobs for $Namespace/$name." }
-        $jobs = ($jobsJSON | Out-String) | ConvertFrom-Json -AsHashtable
+        $jobs = @(Get-AzureSampleTeamJobs -Run $run -Step $steps[0])
         foreach ($member in @('wfteam-analyst', 'wfteam-reviewer', 'wfteam-writer')) {
-            $completed = @($jobs.items | Where-Object {
+            $completed = @($jobs | Where-Object {
                 $_.spec.agentRef.name -ceq $member -and $_.status.phase -eq 'Ready' -and
                 @($_.metadata.ownerReferences | Where-Object { $_.kind -ceq 'WorkflowRun' -and $_.uid -ceq $uid }).Count -gt 0
             })

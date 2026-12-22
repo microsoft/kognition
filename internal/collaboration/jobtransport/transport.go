@@ -145,8 +145,11 @@ func (t *Transport) Send(ctx context.Context, msg collaboration.Message) error {
 			Name:              name,
 			Namespace:         run.Namespace,
 			CreationTimestamp: t.cfg.Now().UTC(),
-			Labels:            map[string]string{LabelComponent: ComponentValue, LabelMember: msg.Recipient},
-			Annotations:       map[string]string{AnnotationDispatch: msg.DispatchID},
+			Labels: map[string]string{
+				LabelComponent: ComponentValue, LabelMember: msg.Recipient,
+				collaboration.LabelRun: collaboration.LabelHash(run.RunUID),
+			},
+			Annotations: map[string]string{AnnotationDispatch: msg.DispatchID},
 			OwnerReferences: []api.OwnerReference{{
 				APIVersion: api.APIVersion, Kind: run.OwnerKind, Name: run.RunName, UID: run.RunUID,
 			}},
