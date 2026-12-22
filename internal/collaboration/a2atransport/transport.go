@@ -6,6 +6,7 @@
 package a2atransport
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -214,7 +215,7 @@ func artifacts(task *a2a.Task, maxContentBytes int64) (string, []collaboration.O
 		}
 	}
 	result := text.String()
-	if ops == nil && strings.Contains(result, collaboration.SchemaVersion) {
+	if ops == nil && isCoordinationText(result) {
 		decoded, err := collaboration.DecodeOperations([]byte(strings.TrimSpace(result)), maxContentBytes)
 		if err != nil {
 			return "", nil, err
@@ -222,6 +223,30 @@ func artifacts(task *a2a.Task, maxContentBytes int64) (string, []collaboration.O
 		ops = decoded
 	}
 	return result, ops, nil
+}
+
+// Only a top-level protocol discriminator reserves valid JSON, either directly or
+// in an array item. Malformed envelopes, such as fenced ones, stay on the strict path.
+func isCoordinationText(text string) bool {
+	raw := []byte(strings.TrimSpace(text))
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return bytes.Contains(raw, []byte(collaboration.SchemaVersion)) && bytes.Contains(raw, []byte(`"schemaVersion"`))
+	}
+	items, ok := value.([]any)
+	if !ok {
+		items = []any{value}
+	}
+	for _, item := range items {
+		object, _ := item.(map[string]any)
+		for key, field := range object {
+			version, ok := field.(string)
+			if ok && strings.EqualFold(key, "schemaVersion") && strings.HasPrefix(version, "kognition.collaboration/") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // plain turns a text reply into the one operation the engine allows for the turn.

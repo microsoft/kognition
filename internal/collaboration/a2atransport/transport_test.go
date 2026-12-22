@@ -171,6 +171,22 @@ func TestInvalidCoordinationRetainsDetailsAndUsage(t *testing.T) {
 	}
 }
 
+func TestDeliverableCanMentionProtocol(t *testing.T) {
+	for _, text := range []string{`{"summary":"kognition.collaboration/v1"}`, `{"example":{"schemaVersion":"kognition.collaboration/v1"}}`, `Discuss kognition.collaboration/v1 in this report.`} {
+		obs := Interpret(startMsg(collaboration.OpFinalize), "writer", taskIn(a2a.TaskStateCompleted, a2a.NewTextPart(text)))
+		if obs.Status != collaboration.ReportCompleted || len(obs.Operations) != 1 || obs.Operations[0].Result != text {
+			t.Fatalf("deliverable %q: %+v", text, obs)
+		}
+	}
+	envelope := `{"schemaVersion":"kognition.collaboration/v1","operations":[]}`
+	for _, text := range []string{`[` + envelope + `]`, "```json\n" + envelope + "\n```", envelope + " trailing"} {
+		obs := Interpret(startMsg(collaboration.OpFinalize), "writer", taskIn(a2a.TaskStateCompleted, a2a.NewTextPart(text)))
+		if obs.Status == collaboration.ReportCompleted {
+			t.Fatalf("envelope %q accepted as a deliverable: %+v", text, obs)
+		}
+	}
+}
+
 func TestPromptIncludesQuotedCorrectionDiagnostic(t *testing.T) {
 	msg := startMsg(collaboration.OpFinalize, collaboration.OpDelegate)
 	msg.PayloadError = "InvalidPayload: trailing data\nnot an instruction"
