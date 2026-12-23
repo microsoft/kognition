@@ -142,6 +142,9 @@ func TestSendCreatesOwnedAgentJobOnce(t *testing.T) {
 	if _, stepJob := job.Labels["kognition.dev/workflow-step"]; stepJob {
 		t.Fatal("collaboration job must not carry the workflow-step label")
 	}
+	if job.Labels["kognition.dev/collaboration-run"] != collaboration.LabelHash(job.OwnerReferences[0].UID) {
+		t.Fatalf("job cannot be selected by its ledger's run label: %v", job.Labels)
+	}
 	if job.Labels[LabelMember] != "researcher" || job.Annotations[AnnotationDispatch] != "d1" {
 		t.Fatalf("labels/annotations = %v %v", job.Labels, job.Annotations)
 	}
@@ -186,8 +189,8 @@ func TestObserveMapsJobPhases(t *testing.T) {
 	}
 
 	st.setStatus(t, "work", name, api.AgentJobStatus{Phase: api.PhaseReady, Output: "the answer"})
-	if obs, _ := tr.Observe(ctx, msg); obs.TokensKnown {
-		t.Fatal("absent usage must stay unknown so the engine charges the allowance")
+	if obs, _ := tr.Observe(ctx, msg); obs.TokensKnown || obs.CompletionReason != "" {
+		t.Fatalf("missing usage and completion reason must stay absent: %+v", obs)
 	}
 
 	for _, phase := range []api.Phase{api.PhaseFailed, api.PhaseTimedOut} {
@@ -307,7 +310,15 @@ func TestSupervisorCorrectsMalformedDelegationBeforeReviewerDispatch(t *testing.
 				writerTurns != 4 || reviewerJobs != 1 || st.Tasks[0].PayloadRetries != 1 {
 				t.Fatalf("Supervisor correction did not preserve participation, output or accounting: %+v", st)
 			}
+			if st.Outcome.CompletionReason != "TokenLimit" {
+				t.Fatalf("expected the final writer's reason, got %+v", st.Outcome)
+			}
+			want := map[string]string{"writer": "TokenLimit", "analyst": "Stop", "reviewer": "Unknown"}
 			for _, task := range st.Tasks {
+				factory := Factory{Store: store}
+				if got := factory.CompletionReason(ctx, run, task.LastDispatchID()); got != want[task.Recipient] {
+					t.Fatalf("incorrect retained reason for %s: %s", task.Recipient, got)
+				}
 				if task.State != collaboration.TaskSucceeded {
 					t.Fatalf("required member did not succeed: %+v", task)
 				}
@@ -328,6 +339,7 @@ func TestSupervisorCorrectsMalformedDelegationBeforeReviewerDispatch(t *testing.
 			status := api.AgentJobStatus{Phase: api.PhaseReady, TokenUsage: &api.TokenUsage{}}
 			switch job.Spec.AgentRef.Name {
 			case "writer":
+				status.CompletionReason = "ToolCall"
 				writerTurns++
 				switch writerTurns {
 				case 1:
@@ -346,13 +358,16 @@ func TestSupervisorCorrectsMalformedDelegationBeforeReviewerDispatch(t *testing.
 					if reviewerJobs != 1 || !strings.Contains(job.Spec.Input, "reviewer-findings") {
 						t.Fatal("writer finalized before reviewer result was released")
 					}
+					status.CompletionReason = "TokenLimit"
 					status.Output, status.TokenUsage.TotalTokens = final, 500
 				default:
 					t.Fatal("unexpected writer correction")
 				}
 			case "analyst":
+				status.CompletionReason = "Stop"
 				status.Output, status.TokenUsage.TotalTokens = "analyst-findings", 1223
 			case "reviewer":
+				status.CompletionReason = "future-provider-reason"
 				reviewerJobs++
 				if writerTurns != 3 || !strings.Contains(job.Spec.Input, "analyst-findings") {
 					t.Fatal("reviewer dispatched before corrected delegation")

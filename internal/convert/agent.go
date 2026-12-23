@@ -346,6 +346,7 @@ func agentStatusFromK8s(in k8s.AgentStatus) api.AgentStatus {
 
 func agentInstanceStatusToK8s(in api.AgentInstanceStatus) k8s.AgentInstanceStatus {
 	out := k8s.AgentInstanceStatus{
+		CompletionReason: in.CompletionReason,
 		Phase:            phaseToString(in.Phase),
 		Conditions:       conditionsToK8s(in.Conditions),
 		SessionID:        in.SessionID,
@@ -371,6 +372,7 @@ func agentInstanceStatusToK8s(in api.AgentInstanceStatus) k8s.AgentInstanceStatu
 
 func agentInstanceStatusFromK8s(in k8s.AgentInstanceStatus) api.AgentInstanceStatus {
 	out := api.AgentInstanceStatus{
+		CompletionReason: in.CompletionReason,
 		Phase:            phaseFromString(in.Phase),
 		Conditions:       conditionsFromK8s(in.Conditions),
 		SessionID:        in.SessionID,

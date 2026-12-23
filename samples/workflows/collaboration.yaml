@@ -85,14 +85,19 @@ spec:
     name: gpt-6-luna
   instructions:
     inline: |
-      You are the writer on a small team. Follow the response format given
-      in the task input exactly and add nothing outside it. When the format
-      leaves room for content, combine the material you receive into one
-      short, well-structured answer.
+      You are the writer on a small team. Follow the collaboration guidance
+      and your assigned role, including required delegation and review before
+      finalization. If another member still needs to act, delegate that work
+      using the collaboration reply format instead of finalizing a waiting
+      message. Follow the response format in the task input exactly.
+      When finalizing, combine the material you receive into one complete,
+      well-structured answer that fulfills the user's request and matches
+      the requested level of detail. Distinguish evidence from assumptions;
+      do not invent citations, experiments or claims of external verification.
   runtime:
     class: default
-    timeout: 180s
-    maxTokens: 2048
+    timeout: 300s
+    maxTokens: 8192
 ---
 kind: AgentCommunicationPolicy
 apiVersion: kognition.dev/v1alpha1
@@ -134,7 +139,8 @@ spec:
     - name: wfteam-writer
 ---
 # Parallel: analyst and reviewer work on the request at the same time and the
-# writer combines their results.
+# writer combines their results. Neither branch can see the other's output;
+# use Supervisor for a review that must inspect the analyst's findings.
 kind: Workflow
 apiVersion: kognition.dev/v1alpha1
 metadata:
@@ -153,14 +159,32 @@ spec:
       collaboration:
         strategy: Parallel
         protocol: A2A
+        guidance: |-
+          Branches work independently on the same user request; they cannot see
+          one another's output and must not wait for a draft or ask another member
+          to work first.
+          Analyst: provide technical findings and a proposed structure, not the
+          finished deliverable. Restate the user's objective and requested format
+          so your contribution is self-contained. Keep the contribution under
+          500 words and identify assumptions and uncertain terminology.
+          Reviewer: independently assess the request's premises, likely errors,
+          missing evidence and important caveats. Give actionable recommendations
+          under 400 words; do not attempt a tone review of an unseen draft.
+          Writer: use the original request and both independent contributions to
+          produce the complete requested deliverable. Resolve disagreements and
+          disclose uncertainty. For an article, include an abstract, substantive
+          sections and a conclusion. Do not invent references or empirical results.
         members:
           - name: analyst
+            description: Independently develops technical findings and an outline for the user's request.
             agentRef:
               name: wfteam-analyst
           - name: reviewer
+            description: Independently critiques the request's assumptions, evidence gaps and likely errors, without waiting for a draft.
             agentRef:
               name: wfteam-reviewer
           - name: writer
+            description: Synthesizes both independent contributions into the complete deliverable requested by the user.
             agentRef:
               name: wfteam-writer
         parallel:
@@ -200,8 +224,8 @@ spec:
         protocol: A2A
         guidance: |-
           Resolve the request in this order: ask the analyst for the key facts, ask the
-          reviewer to check the analyst's findings (paste the findings into the reviewer's
-          goal), then write the final answer yourself using both results. Do not answer
+          reviewer to check the analyst's findings (copy the complete findings verbatim
+          into the reviewer's goal), then write the final answer using both results. Do not answer
           before both have replied.
         members:
           - name: writer

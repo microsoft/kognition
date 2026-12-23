@@ -16,6 +16,36 @@ import (
 	"github.com/kognition-ai/kognition/internal/convert"
 )
 
+func TestCompletionReasonRoundTrip(t *testing.T) {
+	for _, reason := range []string{"TokenLimit", "Unknown", ""} {
+		instance := convert.AgentInstanceToK8s(&api.AgentInstance{Status: api.AgentInstanceStatus{CompletionReason: reason}}).DeepCopy()
+		job := convert.AgentJobToK8s(&api.AgentJob{Status: api.AgentJobStatus{CompletionReason: reason}}).DeepCopy()
+		steps := []api.WorkflowStepStatus{{Name: "plan", CompletionReason: reason}}
+		workflow := convert.WorkflowToK8s(&api.Workflow{Status: api.WorkflowStatus{StepStatuses: steps}}).DeepCopy()
+		run := convert.WorkflowRunToK8s(&api.WorkflowRun{Status: api.WorkflowRunStatus{StepStatuses: steps}}).DeepCopy()
+
+		for _, status := range []any{
+			instance.Status, job.Status, workflow.Status.StepStatuses[0], run.Status.StepStatuses[0],
+			convert.AgentInstanceFromK8s(instance).Status, convert.AgentJobFromK8s(job).Status,
+			convert.WorkflowFromK8s(workflow).Status.StepStatuses[0], convert.WorkflowRunFromK8s(run).Status.StepStatuses[0],
+		} {
+			for _, marshal := range []func(any) ([]byte, error){json.Marshal, yaml.Marshal} {
+				data, err := marshal(status)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var fields map[string]any
+				if err := yaml.Unmarshal(data, &fields); err != nil {
+					t.Fatal(err)
+				}
+				if got, present := fields["completionReason"]; present != (reason != "") || (present && got != reason) {
+					t.Errorf("%T: unexpected completionReason for %q: %s", status, reason, data)
+				}
+			}
+		}
+	}
+}
+
 func TestAgentRoundTrip(t *testing.T) {
 	replicas := int32(3)
 	in := &api.Agent{
@@ -713,6 +743,24 @@ func TestAgentPolicyRoundTrip(t *testing.T) {
 	}
 	if out.Spec.Enforce != true {
 		t.Error("Enforce lost in round-trip")
+	}
+}
+
+func TestWorkflowRunOutputContractRoundTrip(t *testing.T) {
+	run := &api.WorkflowRun{Status: api.WorkflowRunStatus{
+		SnapshotSpec: &api.WorkflowSpec{OutputContract: &api.WorkflowOutputContract{Format: "JSON", RequiredFields: []string{"summary"}}},
+		Validation:   &api.WorkflowOutputValidation{Status: "Failed", Reason: "MissingRequiredFields", MissingFields: []string{"summary"}},
+	}}
+	obj := convert.WorkflowRunToK8s(run)
+	copy := obj.DeepCopy()
+	out := convert.WorkflowRunFromK8s(copy)
+	if out.Status.SnapshotSpec == nil || !reflect.DeepEqual(out.Status.SnapshotSpec.OutputContract, run.Status.SnapshotSpec.OutputContract) || !reflect.DeepEqual(out.Status.Validation, run.Status.Validation) {
+		t.Fatal("lost contract or result in conversion")
+	}
+	copy.Status.SnapshotSpec.OutputContract.RequiredFields[0] = "other"
+	copy.Status.Validation.MissingFields[0] = "other"
+	if obj.Status.SnapshotSpec.OutputContract.RequiredFields[0] != "summary" || obj.Status.Validation.MissingFields[0] != "summary" || out.Status.Validation.MissingFields[0] != "summary" {
+		t.Fatal("shared mutable contract or result")
 	}
 }
 

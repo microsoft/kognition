@@ -444,6 +444,7 @@ def test_cancel_rejects_non_cancellable_runtime(client):
 def test_invoke_resets_usage_for_new_session(client):
     main.state.current_session_id = "completed-session"
     main.state.phase = RuntimePhase.COMPLETED
+    main.state.completion_reason = "TokenLimit"
     main.state.token_usage = {"prompt_tokens": 80, "completion_tokens": 20, "total_tokens": 100}
     main.state.tool_calls = 3
 
@@ -453,6 +454,7 @@ def test_invoke_resets_usage_for_new_session(client):
     )
 
     assert response.status_code == 202
+    assert client.get("/status").json()["completion_reason"] == "Unknown"
     assert main.state.token_usage == {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
     assert main.state.tool_calls == 0
 

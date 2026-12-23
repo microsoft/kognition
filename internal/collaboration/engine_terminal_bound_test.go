@@ -96,6 +96,30 @@ func TestAggregatedBranchResultsThatOverflowTheLedgerBecomeAPersistableFailure(t
 	}
 }
 
+func TestObservationCannotConsumeExecutionBudget(t *testing.T) {
+	c := largeLimitCollab(api.CollaborationStrategySupervisor, "lead", "a")
+	c.Supervisor = &api.CollaborationSupervisor{Coordinator: "lead"}
+	allow(c, [2]string{"lead", "a"})
+	e := newEngine(t, c)
+	trial := func(n int, reason string) State {
+		return run(t, e, start(t, e), func(m Message) Event {
+			r := report(m, finalize(strings.Repeat("r", n)))
+			r.CompletionReason = reason
+			return r
+		})
+	}
+	// The final text appears in both the task and the outcome.
+	n := 1 + (MaxStateBytes-encodedSize(trial(1, "")))/2
+	baseline := trial(n, "")
+	observed := trial(n, "TokenLimit")
+	wantOutcome(t, baseline, PhaseSucceeded, "")
+	wantOutcome(t, observed, PhaseSucceeded, "")
+	if observed.Result().Text != baseline.Result().Text || observed.Counters != baseline.Counters {
+		t.Fatal("observation changed output or accounting")
+	}
+	assertPersistable(t, observed)
+}
+
 func TestLedgerWithinTheBudgetStillSucceeds(t *testing.T) {
 	c := largeLimitCollab(api.CollaborationStrategySupervisor, "lead", "a")
 	c.Supervisor = &api.CollaborationSupervisor{Coordinator: "lead"}

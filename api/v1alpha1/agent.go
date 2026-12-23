@@ -192,6 +192,7 @@ type AgentInstanceStatus struct {
 	ToolCalls        int32            `json:"toolCalls,omitempty" yaml:"toolCalls,omitempty"`
 	ToolCallsDetail  []ToolCallDetail `json:"toolCallsDetail,omitempty" yaml:"toolCallsDetail,omitempty"`
 	Output           string           `json:"output,omitempty" yaml:"output,omitempty"`
+	CompletionReason string           `json:"completionReason,omitempty" yaml:"completionReason,omitempty"`
 	ProbeStatus      *ProbeStatus     `json:"probeStatus,omitempty" yaml:"probeStatus,omitempty"`
 	RestartCount     int32            `json:"restartCount,omitempty" yaml:"restartCount,omitempty"`
 }
@@ -265,13 +266,14 @@ const (
 
 // AgentJobStatus describes the observed state of an AgentJob.
 type AgentJobStatus struct {
-	Phase          Phase       `json:"phase,omitempty" yaml:"phase,omitempty"`
-	Conditions     []Condition `json:"conditions,omitempty" yaml:"conditions,omitempty"`
-	Succeeded      int32       `json:"succeeded,omitempty" yaml:"succeeded,omitempty"`
-	Failed         int32       `json:"failed,omitempty" yaml:"failed,omitempty"`
-	StartTime      *time.Time  `json:"startTime,omitempty" yaml:"startTime,omitempty"`
-	CompletionTime *time.Time  `json:"completionTime,omitempty" yaml:"completionTime,omitempty"`
-	TokenUsage     *TokenUsage `json:"tokenUsage,omitempty" yaml:"tokenUsage,omitempty"`
-	ToolCalls      int32       `json:"toolCalls,omitempty" yaml:"toolCalls,omitempty"`
-	Output         string      `json:"output,omitempty" yaml:"output,omitempty"`
+	Phase            Phase       `json:"phase,omitempty" yaml:"phase,omitempty"`
+	Conditions       []Condition `json:"conditions,omitempty" yaml:"conditions,omitempty"`
+	Succeeded        int32       `json:"succeeded,omitempty" yaml:"succeeded,omitempty"`
+	Failed           int32       `json:"failed,omitempty" yaml:"failed,omitempty"`
+	StartTime        *time.Time  `json:"startTime,omitempty" yaml:"startTime,omitempty"`
+	CompletionTime   *time.Time  `json:"completionTime,omitempty" yaml:"completionTime,omitempty"`
+	TokenUsage       *TokenUsage `json:"tokenUsage,omitempty" yaml:"tokenUsage,omitempty"`
+	ToolCalls        int32       `json:"toolCalls,omitempty" yaml:"toolCalls,omitempty"`
+	Output           string      `json:"output,omitempty" yaml:"output,omitempty"`
+	CompletionReason string      `json:"completionReason,omitempty" yaml:"completionReason,omitempty"`
 }

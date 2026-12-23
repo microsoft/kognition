@@ -122,6 +122,61 @@ These are full-bundle and individual-sample alternatives, not sequential
 instructions. Pass profile/target arguments directly to `make.ps1` from Bash;
 the GNU Make full-bundle wrapper does not forward these arguments.
 
+### Require local Agent Team qualification
+
+Use `samples-full-qualify` for release qualification. It installs the compatible
+bundle, including `wfdemo-team-parallel`, `wfdemo-team-supervisor`, their three
+member Agents and exact ModelGrants. Before any sample write, it requires the
+controller to advertise configured executor principals and collaboration.
+Enable `k8sController.workflowExecutor.enabled` and
+`k8sController.workflowExecutor.collaboration.enabled` through the supported
+installation and activation procedure, with reviewed principals and
+`bindingAdminGroups`. This command does not upgrade or activate the platform.
+
+```powershell
+.\make.ps1 samples-full-qualify KUBECONFIG=C:\private\approved.kubeconfig SAMPLE_PROFILE=C:\private\governed-samples.json
+```
+
+The GNU Make `samples-full-qualify` target forwards `NAMESPACE`, `RELEASE`,
+`AGENT_NAMESPACE`, `SAMPLE_PROFILE` and `KUBECONFIG`. The profile and prerequisites
+above still apply. After bundle readiness, qualification creates a uniquely named
+WorkflowRun for each team and waits up to 660 seconds per run. It requires
+nonempty run and team-step output plus successful AgentJobs owned by that exact
+run UID for the analyst, reviewer and writer. The job query uses the ledger's
+`kognition.dev/collaboration-run` label and verifies the full owner UID separately.
+Qualification requires read access to the exact attempt's ledger ConfigMap and
+member AgentJobs. It takes labeled jobs from the selector and fetches any other
+reported turn's job by name, for at most 32 dispatches, so older controllers and
+runs that spanned an upgrade still qualify. It never lists all historical team
+jobs. A deleted job counts as missing evidence; other read errors fail
+qualification.
+
+For these two samples, qualification checks one successful task per role and
+matches reported dispatches to their owned jobs and actual prompts:
+
+- Parallel branches must independently receive the original goal. The writer
+  must receive that goal and both labeled results. A controller that drops the
+  synthesis goal fails this check even if the writer reconstructs the request.
+- The Supervisor writer must receive the analysis before requesting review.
+  The reviewer goal must include the analyst's findings verbatim apart from
+  whitespace. A paraphrase does not qualify. The final writer turn must receive
+  the review. Payload corrections may repeat a handoff.
+- The writer's result must match the ledger outcome, step and published output.
+  This verifies delivery, not factual accuracy or whether the model used the
+  evidence correctly. It does not change workflow execution or retry model calls.
+
+Runs and member jobs remain available for inspection. Historical qualification runs are excluded from bundle
+readiness, including older runs that retain the bundle label, so failures do not
+block retries. This executes real model calls and consumes tokens.
+A supervisor that finishes without exercising both specialists fails
+qualification.
+
+`samples-full-install` retains capability-aware skips for ordinary installation.
+External-agent A2A remains operator-configured and is not required by local team
+qualification. Configure its endpoint, pinned card, Secret and egress allow-list
+before enabling that sample. Offline regression tests do not establish live
+cluster qualification.
+
 Keep the profile outside source control. The following JSON uses fake image
 digests; replace them with reviewed, published digests before installation.
 All shown fields are required.
@@ -218,7 +273,9 @@ All shown fields are required.
   (`workflows/collaboration.yaml`, `workflows/external-agent.yaml`) are rejected
   by admission unless the installation enabled those capabilities. The bundle
   detects this from the controller, skips them with the setting that enables
-  them, and reports the skip instead of failing.
+  them, and reports the skip instead of failing. `samples-full-qualify` instead
+  refuses missing local collaboration support before writes and executes both
+  local teams after readiness. External-agent A2A remains optional.
 - Configure complete Foundry chat/embedding settings and Azure credentials in
   ignored `.env`. The embedding deployment must implement the reviewed
   1536-dimensional space. Profile values never contain database passwords.

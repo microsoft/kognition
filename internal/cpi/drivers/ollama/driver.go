@@ -141,7 +141,7 @@ func (d *Driver) Complete(ctx context.Context, req *cpi.CompletionRequest) (*cpi
 
 	cr := &cpi.CompletionResponse{
 		Content:      chatResp.Message.Content,
-		FinishReason: "stop",
+		FinishReason: chatResp.DoneReason,
 	}
 
 	for _, tc := range chatResp.Message.ToolCalls {
@@ -261,6 +261,7 @@ type ollamaToolCall struct {
 type chatResponse struct {
 	Message         ollamaMessage `json:"message"`
 	Done            bool          `json:"done"`
+	DoneReason      string        `json:"done_reason,omitempty"`
 	PromptEvalCount *int          `json:"prompt_eval_count"`
 	EvalCount       *int          `json:"eval_count"`
 }

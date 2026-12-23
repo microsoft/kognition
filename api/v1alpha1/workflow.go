@@ -17,8 +17,23 @@ type Workflow struct {
 func (w *Workflow) GetTypeMeta() TypeMeta      { return w.TypeMeta }
 func (w *Workflow) GetObjectMeta() *ObjectMeta { return &w.ObjectMeta }
 
+// WorkflowOutputContract checks the published WorkflowRun output without affecting execution.
+type WorkflowOutputContract struct {
+	Format         string   `json:"format" yaml:"format"`
+	RequiredFields []string `json:"requiredFields,omitempty" yaml:"requiredFields,omitempty"`
+}
+
+// WorkflowOutputValidation reports structural checks independently of the run phase.
+type WorkflowOutputValidation struct {
+	Status        string   `json:"status" yaml:"status"`
+	Reason        string   `json:"reason" yaml:"reason"`
+	MissingFields []string `json:"missingFields,omitempty" yaml:"missingFields,omitempty"`
+}
+
 // WorkflowSpec defines the desired state of a Workflow.
 type WorkflowSpec struct {
+	OutputContract *WorkflowOutputContract `json:"outputContract,omitempty" yaml:"outputContract,omitempty"`
+
 	// Steps defines the nodes in the workflow graph.
 	Steps []WorkflowStep `json:"steps" yaml:"steps"`
 
@@ -248,12 +263,13 @@ type WorkflowRunSpec struct {
 
 // WorkflowRunStatus describes the observed state of a WorkflowRun.
 type WorkflowRunStatus struct {
-	Phase          Phase                `json:"phase,omitempty" yaml:"phase,omitempty"`
-	Conditions     []Condition          `json:"conditions,omitempty" yaml:"conditions,omitempty"`
-	CompletedSteps []string             `json:"completedSteps,omitempty" yaml:"completedSteps,omitempty"`
-	ActiveStep     string               `json:"activeStep,omitempty" yaml:"activeStep,omitempty"`
-	ActiveSteps    []string             `json:"activeSteps,omitempty" yaml:"activeSteps,omitempty"`
-	StepStatuses   []WorkflowStepStatus `json:"stepStatuses,omitempty" yaml:"stepStatuses,omitempty"`
+	Validation     *WorkflowOutputValidation `json:"validation,omitempty" yaml:"validation,omitempty"`
+	Phase          Phase                     `json:"phase,omitempty" yaml:"phase,omitempty"`
+	Conditions     []Condition               `json:"conditions,omitempty" yaml:"conditions,omitempty"`
+	CompletedSteps []string                  `json:"completedSteps,omitempty" yaml:"completedSteps,omitempty"`
+	ActiveStep     string                    `json:"activeStep,omitempty" yaml:"activeStep,omitempty"`
+	ActiveSteps    []string                  `json:"activeSteps,omitempty" yaml:"activeSteps,omitempty"`
+	StepStatuses   []WorkflowStepStatus      `json:"stepStatuses,omitempty" yaml:"stepStatuses,omitempty"`
 	// SnapshotSpec is the resolved WorkflowSpec snapshotted on first execution.
 	// Used to continue execution if the parent Workflow template is deleted.
 	SnapshotSpec   *WorkflowSpec `json:"snapshotSpec,omitempty" yaml:"snapshotSpec,omitempty"`
@@ -277,10 +293,11 @@ type WorkflowApprovalRecord struct {
 
 // WorkflowStepStatus reports the status of an individual workflow step.
 type WorkflowStepStatus struct {
-	Name        string     `json:"name" yaml:"name"`
-	Phase       Phase      `json:"phase,omitempty" yaml:"phase,omitempty"`
-	Output      string     `json:"output,omitempty" yaml:"output,omitempty"`
-	Attempts    int32      `json:"attempts,omitempty" yaml:"attempts,omitempty"`
-	StartedAt   *time.Time `json:"startedAt,omitempty" yaml:"startedAt,omitempty"`
-	NextRetryAt *time.Time `json:"nextRetryAt,omitempty" yaml:"nextRetryAt,omitempty"`
+	Name             string     `json:"name" yaml:"name"`
+	Phase            Phase      `json:"phase,omitempty" yaml:"phase,omitempty"`
+	Output           string     `json:"output,omitempty" yaml:"output,omitempty"`
+	CompletionReason string     `json:"completionReason,omitempty" yaml:"completionReason,omitempty"`
+	Attempts         int32      `json:"attempts,omitempty" yaml:"attempts,omitempty"`
+	StartedAt        *time.Time `json:"startedAt,omitempty" yaml:"startedAt,omitempty"`
+	NextRetryAt      *time.Time `json:"nextRetryAt,omitempty" yaml:"nextRetryAt,omitempty"`
 }

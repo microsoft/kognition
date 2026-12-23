@@ -49,6 +49,28 @@ func TestWorkflowValidator_Handles(t *testing.T) {
 	}
 }
 
+func TestWorkflowValidatorOutputContract(t *testing.T) {
+	for _, tc := range []struct {
+		format  string
+		fields  []string
+		allowed bool
+	}{
+		{"JSON", nil, true}, {"JSON", []string{"Title", "title", "literal.key"}, true},
+		{"", nil, false}, {"Text", nil, false}, {"JSON", []string{" "}, false},
+		{"JSON", []string{"title", "title"}, false}, {"JSON", []string{strings.Repeat("界", 129)}, false},
+		{"JSON", []string{strings.Repeat("界", 128)}, true},
+		{"JSON", strings.Split("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-", ""), true},
+		{"JSON", strings.Split("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.", ""), false},
+	} {
+		wf := validWorkflow()
+		wf.Spec.OutputContract = &v1alpha1.WorkflowOutputContract{Format: tc.format, RequiredFields: tc.fields}
+		resp := NewWorkflowValidator().Validate(context.Background(), workflowRequest(wf))
+		if resp.Allowed != tc.allowed || (!tc.allowed && !strings.Contains(resp.Reason, "outputContract")) {
+			t.Errorf("contract %+v: allowed=%v reason=%s", wf.Spec.OutputContract, resp.Allowed, resp.Reason)
+		}
+	}
+}
+
 func TestWorkflowValidator_AcceptsValid(t *testing.T) {
 	v := NewWorkflowValidator()
 	resp := v.Validate(context.Background(), workflowRequest(validWorkflow()))
