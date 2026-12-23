@@ -6,11 +6,11 @@
 package a2atransport
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -231,7 +231,12 @@ func isCoordinationText(text string) bool {
 	raw := []byte(strings.TrimSpace(text))
 	var value any
 	if json.Unmarshal(raw, &value) != nil {
-		return bytes.Contains(raw, []byte(collaboration.SchemaVersion)) && bytes.Contains(raw, []byte(`"schemaVersion"`))
+		for _, member := range looseMember.FindAllSubmatch(raw, -1) {
+			if isDiscriminator(unescape(member[1]), unescape(member[2])) {
+				return true
+			}
+		}
+		return false
 	}
 	items, ok := value.([]any)
 	if !ok {
@@ -240,13 +245,28 @@ func isCoordinationText(text string) bool {
 	for _, item := range items {
 		object, _ := item.(map[string]any)
 		for key, field := range object {
-			version, ok := field.(string)
-			if ok && strings.EqualFold(key, "schemaVersion") && strings.HasPrefix(version, "kognition.collaboration/") {
+			if version, ok := field.(string); ok && isDiscriminator(key, version) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// looseMember finds an object member inside text that is not valid JSON. An
+// unquoted key counts only directly after "{", so prose lists do not match.
+var looseMember = regexp.MustCompile(`(?:\{\s*["']?|,\s*["'])((?:\\.|[A-Za-z0-9])+)["']?\s*:\s*["']?((?:\\.|[^"'\\\s,{}\[\]])*)`)
+
+func unescape(quoted []byte) string {
+	var value string
+	if json.Unmarshal([]byte(`"`+string(quoted)+`"`), &value) != nil {
+		return ""
+	}
+	return value
+}
+
+func isDiscriminator(key, version string) bool {
+	return strings.EqualFold(key, "schemaVersion") && strings.HasPrefix(version, "kognition.collaboration/")
 }
 
 // plain turns a text reply into the one operation the engine allows for the turn.
