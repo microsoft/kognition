@@ -81,6 +81,7 @@ class RuntimeState:
     def __init__(self):
         self.phase: RuntimePhase = RuntimePhase.STARTING
         self.start_time: float = time.time()
+        self.completion_reason = "Unknown"
         self.token_usage: dict = {
             "prompt_tokens": 0,
             "completion_tokens": 0,
@@ -110,7 +111,7 @@ class RuntimeState:
         # LRU of session_id -> completed-session snapshot dict. Written when a
         # session ends (COMPLETED or FAILED) so /status can still return the
         # result after another session took over the singleton runtime. Snapshot
-        # keys: phase, output, error, token_usage, tool_calls, tool_calls_detail,
+        # keys: phase, output, error, token_usage, completion_reason, tool_calls, tool_calls_detail,
         # invocation_count.
         self.completed_sessions: "OrderedDict[str, dict]" = OrderedDict()
         self.conversation_trace_contexts: "OrderedDict[str, SpanContext]" = OrderedDict()
@@ -175,6 +176,7 @@ class StatusResponse(BaseModel):
     spiffe_id: str = ""
     invocation_count: int
     token_usage: dict
+    completion_reason: str = "Unknown"
     tool_calls: int
     tool_calls_detail: list[dict] = []
     output: str
@@ -246,6 +248,7 @@ def status(session_id: Optional[str] = None, authorization: Optional[str] = Head
                 spiffe_id=snapshot.get("spiffe_id", ""),
                 invocation_count=snapshot["invocation_count"],
                 token_usage=snapshot["token_usage"],
+                completion_reason=snapshot.get("completion_reason", "Unknown"),
                 tool_calls=snapshot["tool_calls"],
                 tool_calls_detail=snapshot["tool_calls_detail"],
                 output=snapshot["output"],
@@ -274,6 +277,7 @@ def status(session_id: Optional[str] = None, authorization: Optional[str] = Head
         spiffe_id=state.current_spiffe_id,
         invocation_count=state.invocation_count,
         token_usage=state.token_usage,
+        completion_reason=state.completion_reason,
         tool_calls=state.tool_calls,
         tool_calls_detail=state.tool_calls_detail,
         output=state.output,
@@ -354,6 +358,7 @@ def _archive_completed_session(session_id: str):
         "output": state.output,
         "error": state.error,
         "token_usage": dict(state.token_usage),
+        "completion_reason": state.completion_reason,
         "tool_calls": state.tool_calls,
         "tool_calls_detail": list(state.tool_calls_detail),
         "invocation_count": state.invocation_count,
@@ -498,6 +503,7 @@ async def _run_agent(message: str, conversation_id: str, traceparent: str = "", 
                 span.set_attribute("kognition.output.length", len(output))
 
                 state.output = output
+                state.completion_reason = result.get("completion_reason", "Unknown")
                 state.tool_calls = tool_calls
                 state.tool_calls_detail = tool_calls_detail
                 state.token_usage = {
@@ -632,6 +638,7 @@ async def invoke(
     state.phase = RuntimePhase.RUNNING
     state.invocation_count += 1
     state.output = ""
+    state.completion_reason = "Unknown"
     state.error = ""
     state.token_usage = {
         "prompt_tokens": 0,
@@ -833,7 +840,7 @@ async def bridge_session_status(session_id: str, authorization: Optional[str] = 
     _require_bridge(authorization)
     session = _bridge_session(session_id)
     if not session["turn_id"]:
-        return {"phase": "Failed" if session["cancelled"] else "Ready", "session_id": session_id, "agent_name": session["binding"]["agent_name"], "instance_uid": session["binding"]["instance_uid"], "error": "Session cancelled" if session["cancelled"] else "", "output": "", "tool_calls_detail": [], "token_usage": {}}
+        return {"phase": "Failed" if session["cancelled"] else "Ready", "session_id": session_id, "agent_name": session["binding"]["agent_name"], "instance_uid": session["binding"]["instance_uid"], "error": "Session cancelled" if session["cancelled"] else "", "output": "", "tool_calls_detail": [], "token_usage": {}, "completion_reason": "Unknown"}
     result = status(session_id=session["turn_id"], authorization=authorization)
     return {**result.model_dump(), "instance_uid": session["binding"]["instance_uid"], "runtime_approval_state": session["approval_state"]}
 

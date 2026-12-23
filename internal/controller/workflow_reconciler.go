@@ -1003,6 +1003,7 @@ func (r *WorkflowReconciler) reconcileAcyclic(ctx context.Context, wf *v1alpha1.
 		retryAt := now.Add(delay)
 		ss.Phase = v1alpha1.PhasePending
 		ss.Output = ""
+		ss.CompletionReason = ""
 		ss.NextRetryAt = &retryAt
 		ss.StartedAt = nil
 		delete(failed, name)
@@ -1307,6 +1308,7 @@ func (r *WorkflowReconciler) reconcileAcyclic(ctx context.Context, wf *v1alpha1.
 			ss.Attempts++
 			ss.Phase = v1alpha1.PhasePending
 			ss.Output = ""
+			ss.CompletionReason = ""
 			ss.StartedAt = &startedAt
 			ss.NextRetryAt = nil
 		} else {
@@ -1560,6 +1562,7 @@ func (r *WorkflowReconciler) reconcileCyclic(ctx context.Context, wf *v1alpha1.W
 			retryAt := now.Add(delay)
 			ss.Phase = v1alpha1.PhasePending
 			ss.Output = ""
+			ss.CompletionReason = ""
 			ss.StartedAt = nil
 			ss.NextRetryAt = &retryAt
 			if err := r.emitEvent(ctx, wf, "StepRetrying", fmt.Sprintf("step %q scheduled for retry in iteration %d after %s", step.Name, iteration, delay), map[string]string{"step": step.Name, "iteration": strconv.Itoa(iteration)}); err != nil {
@@ -1898,6 +1901,7 @@ func (r *WorkflowReconciler) reconcileCyclic(ctx context.Context, wf *v1alpha1.W
 			}
 			ss.Phase = v1alpha1.PhasePending
 			ss.Output = ""
+			ss.CompletionReason = ""
 			ss.StartedAt = &startedAt
 			ss.NextRetryAt = nil
 		} else {

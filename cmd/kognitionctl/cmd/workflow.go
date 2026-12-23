@@ -44,11 +44,12 @@ type workflowRunDoc struct {
 	Status struct {
 		Phase        string `json:"phase"`
 		StepStatuses []struct {
-			Name        string     `json:"name"`
-			Phase       string     `json:"phase"`
-			Attempts    int        `json:"attempts"`
-			StartedAt   *time.Time `json:"startedAt,omitempty"`
-			NextRetryAt *time.Time `json:"nextRetryAt,omitempty"`
+			Name             string     `json:"name"`
+			Phase            string     `json:"phase"`
+			CompletionReason string     `json:"completionReason,omitempty"`
+			Attempts         int        `json:"attempts"`
+			StartedAt        *time.Time `json:"startedAt,omitempty"`
+			NextRetryAt      *time.Time `json:"nextRetryAt,omitempty"`
 		} `json:"stepStatuses"`
 	} `json:"status"`
 }
@@ -64,8 +65,9 @@ type agentJobDoc struct {
 		} `json:"ownerReferences"`
 	} `json:"metadata"`
 	Status struct {
-		Phase          string     `json:"phase"`
-		CompletionTime *time.Time `json:"completionTime,omitempty"`
+		Phase            string     `json:"phase"`
+		CompletionReason string     `json:"completionReason,omitempty"`
+		CompletionTime   *time.Time `json:"completionTime,omitempty"`
 	} `json:"status"`
 }
 
@@ -152,21 +154,14 @@ func runWorkflowLogs(_ *cobra.Command, args []string) error {
 	}
 
 	// Sort step rows by start time, then by name.
-	rows := make([]struct {
-		Name     string
-		Phase    string
-		Attempts int
-		Started  *time.Time
-		Finished *time.Time
-	}, 0, len(run.Status.StepStatuses))
+	type stepRow struct {
+		Name, Phase, CompletionReason string
+		Attempts                      int
+		Started, Finished             *time.Time
+	}
+	rows := make([]stepRow, 0, len(run.Status.StepStatuses))
 	for _, ss := range run.Status.StepStatuses {
-		row := struct {
-			Name     string
-			Phase    string
-			Attempts int
-			Started  *time.Time
-			Finished *time.Time
-		}{Name: ss.Name, Phase: ss.Phase, Attempts: ss.Attempts, Started: ss.StartedAt}
+		row := stepRow{Name: ss.Name, Phase: ss.Phase, Attempts: ss.Attempts, Started: ss.StartedAt, CompletionReason: ss.CompletionReason}
 		if job, ok := jobsByStep[ss.Name]; ok {
 			row.Finished = job.Status.CompletionTime
 		}
@@ -187,7 +182,7 @@ func runWorkflowLogs(_ *cobra.Command, args []string) error {
 
 	_, _ = fmt.Fprintf(os.Stdout, "WorkflowRun: %s/%s   Phase: %s\n\n", run.Metadata.Namespace, run.Metadata.Name, run.Status.Phase)
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "STEP\tPHASE\tATTEMPTS\tSTARTED\tFINISHED\tDURATION")
+	_, _ = fmt.Fprintln(w, "STEP\tPHASE\tATTEMPTS\tSTARTED\tFINISHED\tDURATION\tMODEL STOP")
 	for _, r := range rows {
 		started := "-"
 		finished := "-"
@@ -204,7 +199,10 @@ func runWorkflowLogs(_ *cobra.Command, args []string) error {
 				duration = d.Truncate(time.Millisecond).String()
 			}
 		}
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%s\n", r.Name, r.Phase, r.Attempts, started, finished, duration)
+		if r.CompletionReason == "" {
+			r.CompletionReason = "-"
+		}
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%s\t%s\n", r.Name, r.Phase, r.Attempts, started, finished, duration, r.CompletionReason)
 	}
 	return w.Flush()
 }

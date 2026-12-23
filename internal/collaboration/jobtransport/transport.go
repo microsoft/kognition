@@ -93,6 +93,24 @@ func JobName(run controller.WorkflowCollaborationRun, dispatchID string) string 
 	return collaboration.JobName(run.Namespace, run.RunUID, run.Step, run.Attempt, dispatchID)
 }
 
+// CompletionReason is a best-effort read, never a second dispatch or an execution precondition.
+func (f Factory) CompletionReason(ctx context.Context, run controller.WorkflowCollaborationRun, dispatch string) string {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	raw, err := f.Store.Get(ctx, "AgentJob", run.Namespace, JobName(run, dispatch))
+	var job api.AgentJob
+	if err != nil || json.Unmarshal(raw, &job) != nil || job.Status.Phase != api.PhaseReady ||
+		job.Annotations[AnnotationDispatch] != dispatch || job.Status.CompletionReason == "" {
+		return ""
+	}
+	for _, owner := range job.OwnerReferences {
+		if owner.Kind == run.OwnerKind && owner.UID == run.RunUID && owner.Name == run.RunName {
+			return api.NormalizeCompletionReason(job.Status.CompletionReason)
+		}
+	}
+	return ""
+}
+
 // Admit implements driver.Transport.
 func (t *Transport) Admit(ctx context.Context, msg collaboration.Message) error {
 	if reason, bad := t.refused[msg.Recipient]; bad {
@@ -225,7 +243,11 @@ func (t *Transport) Observe(ctx context.Context, msg collaboration.Message) (dri
 	if msg.Kind == collaboration.DispatchCancel && job.ObjectMeta.DeletionTimestamp != nil {
 		return driver.Observation{Settled: true, Actor: msg.Recipient, Status: collaboration.ReportCancelled}, nil
 	}
-	return a2atransport.Interpret(msg, msg.Recipient, taskOf(job)), nil
+	obs := a2atransport.Interpret(msg, msg.Recipient, taskOf(job))
+	if obs.Settled && job.Status.CompletionReason != "" {
+		obs.CompletionReason = api.NormalizeCompletionReason(job.Status.CompletionReason)
+	}
+	return obs, nil
 }
 
 // taskOf reads an AgentJob as the A2A task it stands for.

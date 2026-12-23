@@ -395,6 +395,9 @@ spec:
           status:
             description: AgentJobStatus describes the observed state of an AgentJob.
             properties:
+              completionReason:
+                description: CompletionReason is the normalized model finish reason.
+                type: string
               completionTime:
                 description: CompletionTime records when the job entered a terminal
                   phase.
