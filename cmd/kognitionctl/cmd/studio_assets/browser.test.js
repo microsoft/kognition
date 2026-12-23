@@ -2361,6 +2361,8 @@ test.describe("advisory access (TC-0405)", () => {
       access: ns => advice(ns, { Agent: denied ? verdicts("denied", "denied", "denied") : verdicts("allowed", "allowed", "allowed") }) });
     await openResource(page, "agents", "planner");
     await expect(deployButton(page)).toBeEnabled();
+    // Deploy is enabled with or without advice, so wait for the "allowed" reply before the role changes.
+    await expect.poll(() => mutations.accessRequests).toContain("team-a");
     const requestsBefore = mutations.accessRequests.length;
 
     denied = true;
