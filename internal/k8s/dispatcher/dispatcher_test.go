@@ -1880,7 +1880,7 @@ func TestQueryAgentStatus(t *testing.T) {
 		{
 			name:          "completed response",
 			statusCode:    http.StatusOK,
-			body:          `{"phase":"completed","tool_calls":3,"tool_calls_detail":[{"name":"calculator","args":{"expression":"17 * 23"},"result":"391","duration_ms":12}],"output":"done","token_usage":{"prompt_tokens":7,"completion_tokens":5,"total_tokens":12}}`,
+			body:          `{"phase":"completed","tool_calls":3,"tool_calls_detail":[{"name":"calculator","args":{"expression":"17 * 23"},"result":"391","duration_ms":12}],"output":"done","completion_reason":"TokenLimit","token_usage":{"prompt_tokens":7,"completion_tokens":5,"total_tokens":12}}`,
 			runtimeToken:  "controller-token",
 			wantAlive:     true,
 			wantCompleted: true,
@@ -1925,7 +1925,7 @@ func TestQueryAgentStatus(t *testing.T) {
 				t.Fatalf("queryAgentStatus() = %#v", status)
 			}
 			if test.wantCompleted {
-				if status.Output != "done" || status.ToolCalls != 3 {
+				if status.Output != "done" || status.CompletionReason != "TokenLimit" || status.ToolCalls != 3 {
 					t.Fatalf("completed status = %#v", status)
 				}
 				if status.TokenUsage == nil || status.TokenUsage.TotalTokens != 12 {

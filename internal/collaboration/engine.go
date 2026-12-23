@@ -39,15 +39,16 @@ type Event interface{ isEvent() }
 // TurnReport is the settled outcome of one member turn. Actor and Epoch come
 // from the authenticated responding principal and the dispatched epoch.
 type TurnReport struct {
-	TaskID      string
-	Turn        int32
-	Actor       string
-	Epoch       uint64
-	Status      ReportStatus
-	Operations  []Operation
-	Failure     string
-	TokensUsed  int64
-	TokensKnown bool
+	TaskID           string
+	Turn             int32
+	Actor            string
+	Epoch            uint64
+	Status           ReportStatus
+	Operations       []Operation
+	Failure          string
+	CompletionReason string `json:"completionReason,omitempty"`
+	TokensUsed       int64
+	TokensKnown      bool
 	// InvalidPayload is set by the trusted transport for an unusable completed
 	// reply, not for execution, authorization or uncertain-contact failures.
 	InvalidPayload bool
@@ -240,6 +241,7 @@ func (e *Engine) bound(prev, next State, ev Event) (State, error) {
 		_ = e.applyReport(&fb, TurnReport{
 			TaskID: r.TaskID, Turn: r.Turn, Actor: r.Actor, Epoch: r.Epoch, Status: ReportFailed,
 			Failure: ReasonStateTooLarge, TokensUsed: r.TokensUsed, TokensKnown: r.TokensKnown,
+			CompletionReason: r.CompletionReason,
 		})
 	}
 	e.drain(&fb)
@@ -463,6 +465,7 @@ func (e *Engine) dispatchTurn(st *State, ti int, kind DispatchKind) {
 		}
 	}
 	t.Turns++
+	t.CompletionReason = "" // A continuation or retry has its own model response.
 	d.Turn = t.Turns
 	d.ID = dispatchID(t.ID, t.Turns)
 	t.State = TaskRunning
@@ -646,6 +649,7 @@ func (e *Engine) applyReport(st *State, r TurnReport) error {
 			return fmt.Errorf("%w: report for an uncontacted dispatch", ErrInvalidEvent)
 		}
 		e.settleDispatch(st, d, r.TokensUsed, r.TokensKnown)
+		t.CompletionReason = r.CompletionReason
 		if r.Status == ReportFailed {
 			d.Reason = truncate(r.Failure)
 		}
@@ -762,6 +766,7 @@ func (e *Engine) finalize(st *State, ti int, op Operation) {
 	res := Content{Text: op.Result, Origins: unionOrigins(t.Lineage, []string{t.Recipient})}
 	e.settleTask(st, ti, TaskSucceeded, "", &res)
 	e.beginStop(st, PhaseSucceeded, "", &res)
+	st.Outcome.CompletionReason = t.CompletionReason
 }
 
 func (e *Engine) delegate(st *State, ti int, ops []Operation) {
@@ -1054,7 +1059,7 @@ func (e *Engine) joinParallel(st *State) {
 		st.SynthStarted = true
 		e.newTask(st, taskSpec{
 			Recipient: e.def.Synthesizer, Required: true, Final: true,
-			Goal: Content{Origins: origins}, Inputs: ids,
+			Goal: Content{Text: st.Input.Text, Origins: origins}, Inputs: ids,
 		})
 		return
 	}

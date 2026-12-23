@@ -11,6 +11,23 @@ import (
 	"github.com/kognition-ai/kognition/api/v1alpha1"
 )
 
+func TestStepCompletionReasonTracksLatestOutput(t *testing.T) {
+	r := &WorkflowReconciler{}
+	wf := &v1alpha1.Workflow{}
+	job := v1alpha1.AgentJob{Status: v1alpha1.AgentJobStatus{Phase: v1alpha1.PhaseReady, Output: "short", CompletionReason: "TokenLimit"}}
+	r.syncStepStatuses(wf, map[string]v1alpha1.AgentJob{"write": job})
+	if got := wf.Status.StepStatuses[0]; got.CompletionReason != "TokenLimit" || got.Phase != v1alpha1.PhaseReady {
+		t.Fatalf("short limited result: %+v", got)
+	}
+	later := job
+	later.Status.Output = strings.Repeat("x", maxOutputBytes+1)
+	later.Status.CompletionReason = "Stop"
+	r.syncCyclicStepStatuses(wf, map[string]map[int]v1alpha1.AgentJob{"write": {1: job, 2: later}})
+	if got := wf.Status.StepStatuses[0]; got.CompletionReason != "Stop" || !strings.HasSuffix(got.Output, truncationMarker) {
+		t.Fatalf("storage clipping changed final generation reason: %q", got.CompletionReason)
+	}
+}
+
 func TestBuildTemplateContext_PopulatesStepsInputParams(t *testing.T) {
 	statuses := []v1alpha1.WorkflowStepStatus{
 		{Name: "fetch", Phase: v1alpha1.PhaseReady, Output: "data from fetch"},

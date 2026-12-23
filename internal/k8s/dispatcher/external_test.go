@@ -386,7 +386,7 @@ func TestExternalDispatcherAutoGenOwnedLifecycle(t *testing.T) {
 			if phase.Load() {
 				value = "Completed"
 			}
-			_ = json.NewEncoder(writer).Encode(map[string]any{"phase": value, "session_id": ownerSession.Load(), "agent_name": "agent", "instance_uid": "instance-uid", "output": "done", "token_usage": map[string]int{"prompt_tokens": 4, "completion_tokens": 3, "total_tokens": 7}})
+			_ = json.NewEncoder(writer).Encode(map[string]any{"phase": value, "session_id": ownerSession.Load(), "agent_name": "agent", "instance_uid": "instance-uid", "output": "done", "completion_reason": "TokenLimit", "token_usage": map[string]int{"prompt_tokens": 4, "completion_tokens": 3, "total_tokens": 7}})
 		case strings.HasSuffix(request.URL.Path, "/cancel"):
 			cancelled.Store(true)
 			_ = json.NewEncoder(writer).Encode(map[string]bool{"accepted": true})
@@ -453,7 +453,7 @@ func TestExternalDispatcherAutoGenOwnedLifecycle(t *testing.T) {
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	if err != nil || !status.Completed || status.Output != "done" || status.TokenUsage == nil || status.TokenUsage.TotalTokens != 7 {
+	if err != nil || !status.Completed || status.Output != "done" || status.CompletionReason != "TokenLimit" || status.TokenUsage == nil || status.TokenUsage.TotalTokens != 7 {
 		t.Fatalf("contract completion=%+v error=%v", status, err)
 	}
 	if repeated, err := dispatcher.Dispatch(ctx, instance); err != nil || repeated != sessionID || turns.Load() != 1 {
@@ -470,7 +470,7 @@ func TestExternalDispatcherAutoGenOwnedLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	recovered, err := restarted.Status(ctx, instance)
-	if err != nil || !recovered.Completed || recovered.Output != "done" || recovered.TokenUsage.TotalTokens != 7 || turns.Load() != 1 {
+	if err != nil || !recovered.Completed || recovered.Output != "done" || recovered.CompletionReason != "TokenLimit" || recovered.TokenUsage.TotalTokens != 7 || turns.Load() != 1 {
 		t.Fatalf("durable controller restart recovery=%+v err=%v", recovered, err)
 	}
 	wrong := *instance

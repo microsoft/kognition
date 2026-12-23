@@ -86,6 +86,7 @@ type RuntimeStatus struct {
 	// Pending distinguishes a provisioning runtime from an available warm replica.
 	Pending              bool
 	Completed            bool
+	CompletionReason     string
 	RuntimeUptimeSeconds float64
 	TokenUsage           *v1alpha1.TokenUsage
 	ToolCalls            int32
@@ -688,6 +689,7 @@ func (r *AgentInstanceReconciler) reconcileRunning(ctx context.Context, instance
 	if status.Completed {
 		instance.Status.Phase = v1alpha1.PhaseReady
 		instance.Status.Output = status.Output
+		instance.Status.CompletionReason = v1alpha1.NormalizeCompletionReason(status.CompletionReason)
 		lcConditions := lifecycle.SetCondition(
 			apiToLifecycleConditions(instance.Status.Conditions),
 			lifecycle.ConditionReady,
@@ -1042,6 +1044,9 @@ func mergeAgentInstanceStatus(latest *v1alpha1.AgentInstanceStatus, original, de
 		}
 		if !reflect.DeepEqual(desired.ToolCallsDetail, original.ToolCallsDetail) {
 			latest.ToolCallsDetail = desired.ToolCallsDetail
+		}
+		if desired.CompletionReason != original.CompletionReason {
+			latest.CompletionReason = desired.CompletionReason
 		}
 		if desired.Output != original.Output {
 			latest.Output = desired.Output

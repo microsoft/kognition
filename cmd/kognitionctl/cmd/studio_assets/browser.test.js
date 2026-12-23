@@ -352,6 +352,53 @@ test("Workflow Builder leaves shared Memory unset until configured and clears it
   expect(mutations[0].body.spec.steps[0].agentRef.name).toBe("planner");
 });
 
+test("Workflow output contract is optional and deploys literal JSON keys", async ({ page }) => {
+  const mutations = await authoringAPI(page, { mode: "kubernetes", records: teamAgents });
+  await page.locator("#btn-create").click();
+  await page.locator("#btn-new-workflow").click();
+  await builderField(page, "Name").fill("structured-review");
+  await page.getByRole("button", { name: "+ Agent", exact: true }).first().click();
+  await page.locator("#inspector-body").getByLabel(/^Agent\s*\*?$/).selectOption("analyst");
+  await page.locator("#inspector-close").click();
+  const contract = builderSection(page, "Output contract");
+  await contract.locator("summary").click();
+  const format = contract.getByLabel("Final output check");
+  await expect(format).toHaveValue("");
+  await format.selectOption("JSON");
+  const add = contract.getByRole("button", { name: "+ add entry" });
+  const entry = n => contract.getByRole("textbox", { name: `Required top-level keys: entry ${n}`, exact: true });
+  const remove = n => contract.getByRole("button", { name: `Remove Required top-level keys: entry ${n}`, exact: true });
+  await add.click();
+  await entry(1).fill("draft");
+  await add.click();
+  await entry(2).fill("summary.title");
+  await expect(remove(2)).toBeVisible();
+  await remove(1).click();
+  await expect(entry(1)).toHaveValue("summary.title");
+  await expect(remove(1)).toBeVisible();
+  await expect(remove(2)).toHaveCount(0);
+  await page.locator('[data-view="yaml"]').click();
+  await expect(page.locator("#yaml-area")).toHaveValue(/outputContract:[\s\S]*summary\.title/);
+  await page.locator('[data-view="builder"]').click();
+  await page.locator("#btn-deploy").click();
+  await expect.poll(() => mutations.length).toBe(1);
+  expect(mutations[0].body.spec.outputContract).toEqual({ format: "JSON", requiredFields: ["summary.title"] });
+});
+
+test("Workflow output validation failure leaves the Ready run output visible", async ({ page }) => {
+  const run = {
+    apiVersion: "kognition.dev/v1alpha1", kind: "WorkflowRun",
+    metadata: { name: "missing-keys", namespace: "default" }, spec: { workflowRef: { name: "review" } },
+    status: { phase: "Ready", output: '{"score":0}', validation: {
+      status: "Failed", reason: "MissingRequiredFields", missingFields: ["summary"],
+    } },
+  };
+  await authoringAPI(page, { mode: "kubernetes", records: [run] });
+  await page.evaluate(() => selectResource("workflowruns", "missing-keys", "default"));
+  await expect(page.locator(".run-step-note.bad")).toContainText('Output validation: Failed (MissingRequiredFields) · Missing fields: ["summary"]');
+  await expect(page.locator(".run-output")).toHaveText(run.status.output);
+});
+
 const teamAgents = ["analyst", "reviewer", "synthesizer"].map(name => ({
   apiVersion: "kognition.dev/v1alpha1", kind: "Agent", metadata: { name, namespace: "default" }, spec: {},
 }));
@@ -1793,6 +1840,40 @@ test("namespace change clears a dirty draft only after confirmation", async ({ p
   await expect(page.locator("#btn-deploy")).toBeDisabled();
 });
 
+for (const oldStatus of [200, 403]) test(`namespace switch during startup ignores superseded ${oldStatus} lists`, async ({ page }) => {
+  await authoringAPI(page, { mode: "kubernetes" });
+  let releaseResponse;
+  const pendingResponse = new Promise(resolve => { releaseResponse = resolve; });
+  await page.route("**/api/resources/agents?namespace=default", async route => {
+    await pendingResponse;
+    return route.fulfill({ status: oldStatus, json: oldStatus === 200 ? { items: [] } : { error: "old namespace forbidden" } });
+  });
+  const oldResponse = page.waitForResponse(response => response.url().endsWith("/api/resources/agents?namespace=default"));
+  try {
+    await page.reload();
+    await expect(page.locator("#namespace-select option[value='team-a']")).toBeAttached();
+    await page.locator("#namespace-select").selectOption("");
+    await expect(page.locator("#list-agents")).toContainText("none");
+  } finally {
+    releaseResponse();
+  }
+  await (await oldResponse).finished();
+  await expect(page.locator("#status")).toHaveText("ready");
+  await expect(page.locator("li.banner.error")).toHaveCount(0);
+});
+
+test("namespace refresh reports current failures and clears them after a successful switch", async ({ page }) => {
+  await authoringAPI(page, { mode: "kubernetes" });
+  await page.route("**/api/resources/secretrefs?namespace=", route =>
+    route.fulfill({ status: 403, json: { error: "forbidden" } }));
+  await page.locator("#namespace-select").selectOption("");
+  await expect(page.locator("#status")).toContainText("Some resource lists failed");
+  await expect(page.locator("#list-secretrefs")).toContainText("403");
+  await page.locator("#namespace-select").selectOption("team-a");
+  await expect(page.locator("#status")).toHaveText("ready");
+  await expect(page.locator("li.banner.error")).toHaveCount(0);
+});
+
 test("namespace change ignores a resource selection still loading", async ({ page }) => {
   const oldPrompt = { apiVersion: "kognition.dev/v1alpha1", kind: "Prompt",
     metadata: { name: "old-prompt", namespace: "default" }, spec: { content: "Old workspace" } };
@@ -1977,6 +2058,33 @@ test("Workflow Team trace status messages match job phases without hiding dispat
       await expect(note).not.toHaveCSS("color", failureColor);
     }
   }
+});
+
+test("Workflow Team separates model token limits from preview clipping", async ({ page }) => {
+  const run = {
+    apiVersion: "kognition.dev/v1alpha1", kind: "WorkflowRun",
+    metadata: { name: "team-limits", namespace: "default" },
+    spec: { workflowRef: { name: "team-workflow" } },
+    status: { phase: "Ready",
+      snapshotSpec: { steps: [{ name: "review", type: "collaboration", collaboration: { strategy: "Parallel" } }] },
+      stepStatuses: [{ name: "review", phase: "Ready", completionReason: "Stop" }] },
+  };
+  await authoringAPI(page, { mode: "kubernetes", records: [run] });
+  await page.route("**/api/workflowruns/team-limits/collaboration?*", route => route.fulfill({
+    json: { steps: [{ step: "review", available: true, strategy: "Parallel", phase: "Succeeded", tasks: [
+      { id: "t1", recipient: "analyst", state: "Succeeded", completionReason: "TokenLimit", result: { text: "short" } },
+      { id: "t2", recipient: "writer", state: "Succeeded", completionReason: "Stop", result: { text: "excerpt", truncated: true } },
+    ], dispatches: [] }] },
+  }));
+  await page.evaluate(() => selectResource("workflowruns", "team-limits", "default"));
+  const card = page.locator(".run-step-card");
+  await expect(card.locator(":scope > .run-step-meta")).toHaveText("Model completion: Stop");
+  await card.locator(".collab-trace > summary").click();
+  const tasks = card.locator(".collab-task");
+  await expect(tasks.first()).toContainText("Model reached its token limit");
+  await expect(tasks.first()).not.toContainText("preview clipped");
+  await expect(tasks.last()).toContainText("Result (preview clipped)");
+  await expect(tasks.last()).not.toContainText("token limit");
 });
 
 test("Workflow Team trace shows bounded corrections without marking running jobs as failed", async ({ page }) => {
@@ -2300,6 +2408,8 @@ test.describe("advisory access (TC-0405)", () => {
       access: ns => advice(ns, { Agent: denied ? verdicts("denied", "denied", "denied") : verdicts("allowed", "allowed", "allowed") }) });
     await openResource(page, "agents", "planner");
     await expect(deployButton(page)).toBeEnabled();
+    // Deploy is enabled with or without advice, so wait for the "allowed" reply before the role changes.
+    await expect.poll(() => mutations.accessRequests).toContain("team-a");
     const requestsBefore = mutations.accessRequests.length;
 
     denied = true;
