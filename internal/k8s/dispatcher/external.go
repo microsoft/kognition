@@ -256,7 +256,7 @@ func (d *K8sDispatcher) externalStatus(ctx context.Context, instance *v1alpha1.A
 	if status.Phase != "Running" && status.Phase != "Completed" && status.Phase != "Failed" {
 		return intctrl.RuntimeStatus{}, fmt.Errorf("%w: external runtime has no active session", intctrl.ErrDispatchAccountingUncertain)
 	}
-	result := intctrl.RuntimeStatus{Alive: status.Phase != "Failed", Completed: status.Phase == "Completed", Output: status.Output, Error: status.Error, SPIFFEID: status.SPIFFEID, ToolCalls: status.ToolCalls, ToolCallsDetail: toolCallDetailsFromRuntime(status.ToolCallsDetail)}
+	result := intctrl.RuntimeStatus{Alive: status.Phase != "Failed", Completed: status.Phase == "Completed", Output: status.Output, Error: status.Error, SPIFFEID: status.SPIFFEID, ToolCalls: status.ToolCalls, ToolCallsDetail: toolCallDetailsFromRuntime(status.ToolCallsDetail), CompletionReason: status.CompletionReason}
 	if status.TokenUsage != nil {
 		result.TokenUsage = &v1alpha1.TokenUsage{PromptTokens: status.TokenUsage.PromptTokens, CompletionTokens: status.TokenUsage.CompletionTokens, TotalTokens: status.TokenUsage.TotalTokens}
 	}
@@ -455,7 +455,7 @@ func (d *K8sDispatcher) autoGenStatus(ctx context.Context, instance *v1alpha1.Ag
 	if executionErr != nil && terminal == nil {
 		return intctrl.RuntimeStatus{}, fmt.Errorf("%w: %w", intctrl.ErrDispatchAccountingUncertain, executionErr)
 	}
-	result := intctrl.RuntimeStatus{Alive: status.Phase != "Failed", Completed: status.Phase == "Completed", Output: status.Output, Error: status.Error, ToolCalls: status.ToolCalls}
+	result := intctrl.RuntimeStatus{Alive: status.Phase != "Failed", Completed: status.Phase == "Completed", Output: status.Output, Error: status.Error, ToolCalls: status.ToolCalls, CompletionReason: status.CompletionReason}
 	if status.RuntimeApprovalState != "" {
 		result.Alive, result.Completed, result.Output, result.Error = false, false, "", "AutoGen execution requires controller approval recovery"
 	}

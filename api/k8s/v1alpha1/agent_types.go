@@ -385,6 +385,10 @@ type AgentInstanceStatus struct {
 	// +optional
 	Output string `json:"output,omitempty"`
 
+	// CompletionReason is the normalized model finish reason.
+	// +optional
+	CompletionReason string `json:"completionReason,omitempty" yaml:"completionReason,omitempty"`
+
 	// ProbeStatus tracks the observed probe state.
 	// +optional
 	ProbeStatus *ProbeStatus `json:"probeStatus,omitempty"`

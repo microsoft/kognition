@@ -100,6 +100,24 @@ async def test_agent_graph_honors_explicit_delegation_setting(monkeypatch: pytes
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("metadata", "expected"), [
+    ({"finish_reason": "stop"}, "Stop"),
+    ({"finish_reason": "length"}, "TokenLimit"),
+    ({"finish_reason": "content_filter"}, "Filtered"),
+    ({"stop_reason": "max_tokens"}, "TokenLimit"),
+    ({"stop_reason": "tool_use"}, "ToolCall"),
+    ({"incomplete_details": {"reason": "max_output_tokens"}}, "TokenLimit"),
+    ({"finish_reason": "unrecognized"}, "Unknown"),
+    ({"token_usage": {"completion_tokens": 4096}}, "Unknown"),
+])
+async def test_agent_graph_reports_explicit_completion_reason(monkeypatch, metadata, expected):
+    model = FakeModel([AIMessage(content="answer", response_metadata=metadata)])
+    monkeypatch.setattr(graph, "create_model", lambda _config: model)
+    result = await graph.build_agent_graph(_config()).ainvoke(_input_state())
+    assert result["completion_reason"] == expected
+
+
+@pytest.mark.asyncio
 async def test_agent_graph_retries_transient_model_failures(monkeypatch: pytest.MonkeyPatch):
     model = FakeModel([TimeoutError("temporary timeout"), AIMessage(content="ok")])
     monkeypatch.setattr(graph, "create_model", lambda _config: model)
@@ -263,6 +281,7 @@ async def test_agent_graph_restores_tool_capabilities_at_execution_boundary(monk
     model = FakeModel([
         AIMessage(
             content="",
+            response_metadata={"finish_reason": "tool_calls"},
             tool_calls=[{"name": "capability_tool", "args": {}, "id": "call-1", "type": "tool_call"}],
         ),
         AIMessage(content="391"),
@@ -288,6 +307,7 @@ async def test_agent_graph_restores_tool_capabilities_at_execution_boundary(monk
         "delegation": "delegation-capability",
     }
     assert result["messages"][-1].content == "391"
+    assert result["completion_reason"] == "Unknown"
     assert memory._memory_capability.get() == ""
     assert tools._tool_session_capability.get() == ""
     assert tools._agent_delegation_session_capability.get() == ""

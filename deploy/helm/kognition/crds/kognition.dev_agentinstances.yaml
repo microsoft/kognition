@@ -85,6 +85,9 @@ spec:
           status:
             description: AgentInstanceStatus describes the observed state of an AgentInstance.
             properties:
+              completionReason:
+                description: CompletionReason is the normalized model finish reason.
+                type: string
               conditions:
                 description: Conditions represent the latest available observations.
                 items:

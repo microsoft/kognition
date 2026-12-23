@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -214,7 +215,7 @@ func artifacts(task *a2a.Task, maxContentBytes int64) (string, []collaboration.O
 		}
 	}
 	result := text.String()
-	if ops == nil && strings.Contains(result, collaboration.SchemaVersion) {
+	if ops == nil && isCoordinationText(result) {
 		decoded, err := collaboration.DecodeOperations([]byte(strings.TrimSpace(result)), maxContentBytes)
 		if err != nil {
 			return "", nil, err
@@ -222,6 +223,50 @@ func artifacts(task *a2a.Task, maxContentBytes int64) (string, []collaboration.O
 		ops = decoded
 	}
 	return result, ops, nil
+}
+
+// Only a top-level protocol discriminator reserves valid JSON, either directly or
+// in an array item. Malformed envelopes, such as fenced ones, stay on the strict path.
+func isCoordinationText(text string) bool {
+	raw := []byte(strings.TrimSpace(text))
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		for _, member := range looseMember.FindAllSubmatch(raw, -1) {
+			if isDiscriminator(unescape(member[1]), unescape(member[2])) {
+				return true
+			}
+		}
+		return false
+	}
+	items, ok := value.([]any)
+	if !ok {
+		items = []any{value}
+	}
+	for _, item := range items {
+		object, _ := item.(map[string]any)
+		for key, field := range object {
+			if version, ok := field.(string); ok && isDiscriminator(key, version) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// looseMember finds an object member inside text that is not valid JSON. An
+// unquoted key counts only directly after "{", so prose lists do not match.
+var looseMember = regexp.MustCompile(`(?:\{\s*["']?|,\s*["'])((?:\\.|[A-Za-z0-9])+)["']?\s*:\s*["']?((?:\\.|[^"'\\\s,{}\[\]])*)`)
+
+func unescape(quoted []byte) string {
+	var value string
+	if json.Unmarshal([]byte(`"`+string(quoted)+`"`), &value) != nil {
+		return ""
+	}
+	return value
+}
+
+func isDiscriminator(key, version string) bool {
+	return strings.EqualFold(key, "schemaVersion") && strings.HasPrefix(version, "kognition.collaboration/")
 }
 
 // plain turns a text reply into the one operation the engine allows for the turn.

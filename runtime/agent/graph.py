@@ -20,7 +20,7 @@ from langgraph.graph.message import add_messages
 
 from config import AgentConfig
 from memory import build_memory_tools, memory_runtime_capability
-from providers import create_model, model_runtime_session_capability
+from providers import completion_reason, create_model, model_runtime_session_capability
 import runtime_tracing
 from tools import (
     _build_kb_search_tool,
@@ -196,6 +196,7 @@ class AgentState(TypedDict):
     tool_calls_count: int
     tool_calls_detail: Annotated[list[dict], lambda a, b: (a or []) + (b or [])]
     token_usage: dict
+    completion_reason: str
     memory_capability: str
     tool_session_capability: str
     model_session_capability: str
@@ -288,6 +289,7 @@ def build_agent_graph(config: AgentConfig):
 
         return {
             "messages": [response],
+            "completion_reason": completion_reason(getattr(response, "response_metadata", {})),
             "token_usage": token_usage,
         }
 

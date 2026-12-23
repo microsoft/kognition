@@ -131,6 +131,13 @@ func TestGatewayUsesCPIContractsForNonOpenAIProviders(t *testing.T) {
 			}
 			messages = append(messages, assistant, map[string]any{"role": "tool", "tool_call_id": toolCalls[0].ID, "content": "result"})
 			second := invoke(map[string]any{"messages": messages, "tools": tools})
+			wantReason := "Stop"
+			if test.provider == "ollama" {
+				wantReason = "Unknown"
+			}
+			if !strings.Contains(second.Body.String(), `"kognition_completion_reason":"`+wantReason+`"`) {
+				t.Errorf("provider reason not preserved: %s", second.Body.String())
+			}
 			if second.Code != http.StatusOK || !strings.Contains(second.Body.String(), `"content":"done"`) || !strings.Contains(second.Body.String(), `"finish_reason":"stop"`) {
 				t.Fatalf("second status=%d body=%s", second.Code, second.Body.String())
 			}

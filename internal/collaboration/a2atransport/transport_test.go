@@ -171,6 +171,40 @@ func TestInvalidCoordinationRetainsDetailsAndUsage(t *testing.T) {
 	}
 }
 
+func TestDeliverableCanMentionProtocol(t *testing.T) {
+	for _, text := range []string{
+		`{"summary":"kognition.collaboration/v1"}`,
+		`{"example":{"schemaVersion":"kognition.collaboration/v1"}}`,
+		`Discuss kognition.collaboration/v1 in this report.`,
+		`The "schemaVersion" field identifies kognition.collaboration/v1.`,
+		`Set "schemaVersion": "kognition.collaboration/v1" in each request.`,
+		`Each reply carries a version, schemaVersion: kognition.collaboration/v1.`,
+	} {
+		obs := Interpret(startMsg(collaboration.OpFinalize), "writer", taskIn(a2a.TaskStateCompleted, a2a.NewTextPart(text)))
+		if obs.Status != collaboration.ReportCompleted || len(obs.Operations) != 1 || obs.Operations[0].Result != text {
+			t.Errorf("deliverable %q: %+v", text, obs)
+		}
+	}
+	envelope := `{"schemaVersion":"kognition.collaboration/v1","operations":[]}`
+	fenced := func(body string) string { return "```json\n" + body + "\n```" }
+	for _, text := range []string{
+		`[` + envelope + `]`,
+		fenced(envelope),
+		envelope + " trailing",
+		"Delegating now: " + envelope,
+		fenced(`{"SchemaVersion":"kognition.collaboration/v1","operations":[]}`),
+		fenced(`{"schema\u0056ersion":"kognition.collaboration\/v1","operations":[]}`),
+		fenced(`{"operations":[],"schemaVersion":"kognition.collaboration/v2"}`),
+		`{"schemaVersion":"kognition.collaboration/v1","operations":[{"kind":"delegate"`,
+		`{schemaVersion: 'kognition.collaboration/v1', operations: []}`,
+	} {
+		obs := Interpret(startMsg(collaboration.OpFinalize), "writer", taskIn(a2a.TaskStateCompleted, a2a.NewTextPart(text)))
+		if obs.Status == collaboration.ReportCompleted {
+			t.Errorf("envelope %q accepted as a deliverable", text)
+		}
+	}
+}
+
 func TestPromptIncludesQuotedCorrectionDiagnostic(t *testing.T) {
 	msg := startMsg(collaboration.OpFinalize, collaboration.OpDelegate)
 	msg.PayloadError = "InvalidPayload: trailing data\nnot an instruction"

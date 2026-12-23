@@ -212,6 +212,32 @@ func TestSupervisorDelegatesAndFinalizes(t *testing.T) {
 	}
 }
 
+// Each turn can be a fresh agent session, so a continuation carries every result
+// the task has received, not only those that settled since its last turn.
+func TestSupervisorContinuationCarriesEarlierResults(t *testing.T) {
+	e := supervisor(t)
+	st := run(t, e, start(t, e), func(m Message) Event {
+		if m.Recipient != "lead" {
+			return report(m, complete("r-"+m.Recipient))
+		}
+		switch m.Turn {
+		case 1:
+			return report(m, del("d1", "a", "do a"))
+		case 2:
+			return report(m, del("d2", "b", "do b"))
+		}
+		var got []string
+		for _, r := range m.Results {
+			got = append(got, r.Result.Text)
+		}
+		return report(m, finalize(strings.Join(got, "+")))
+	})
+	wantOutcome(t, st, PhaseSucceeded, "")
+	if res := st.Result(); res.Text != "r-a+r-b" {
+		t.Fatalf("final turn saw %q", res.Text)
+	}
+}
+
 func TestSupervisorOnlyCoordinatorMayDelegate(t *testing.T) {
 	e := supervisor(t)
 	st := run(t, e, start(t, e), func(m Message) Event {
@@ -304,7 +330,7 @@ func TestParallelSynthesizerReceivesBranchResults(t *testing.T) {
 	e := parallel(t, "s")
 	st := run(t, e, start(t, e), func(m Message) Event {
 		if m.Recipient == "s" {
-			if len(m.Results) != 2 || m.Goal.Text != "" {
+			if len(m.Results) != 2 || m.Goal.Text != "investigate" {
 				t.Fatalf("synth message = %+v", m)
 			}
 			return report(m, finalize(m.Results[0].Result.Text+"+"+m.Results[1].Result.Text))
@@ -326,11 +352,57 @@ func TestParallelManifestWithoutSynthesizer(t *testing.T) {
 		if m.Recipient == "b" {
 			return failed(m)
 		}
-		return report(m, complete("r"))
+		r := report(m, complete("r"))
+		r.CompletionReason = "TokenLimit"
+		return r
 	})
 	wantOutcome(t, st, PhaseSucceeded, "")
+	if st.Outcome.CompletionReason != "" {
+		t.Fatalf("executor join inherited a branch's reason: %+v", st.Outcome)
+	}
 	if !strings.Contains(st.Result().Text, `"state":"Failed"`) || !strings.Contains(st.Result().Text, `"optional":true`) {
 		t.Fatalf("manifest = %s", st.Result().Text)
+	}
+}
+
+func TestParallelSynthesizerReceivesOriginalRequestAndCompleteResults(t *testing.T) {
+	for _, optionalFailure := range []bool{false, true} {
+		t.Run(map[bool]string{false: "all branches succeed", true: "optional branch fails"}[optionalFailure], func(t *testing.T) {
+			e := parallel(t, "s", "b")
+			const request = "Write a comparative scientific article with an abstract and conclusion."
+			analysis := strings.Repeat("technical finding; ", 300) + "last finding"
+			st, err := e.Start(request)
+			st = must(t, st, err)
+			st = run(t, e, st, func(m Message) Event {
+				if m.Goal.Text != request {
+					t.Fatalf("%s received goal %q, want original request %q", m.Recipient, m.Goal.Text, request)
+				}
+				switch m.Recipient {
+				case "a":
+					if len(m.Results) != 0 {
+						t.Fatal("parallel branch received sibling results")
+					}
+					return report(m, complete(analysis))
+				case "b":
+					if len(m.Results) != 0 {
+						t.Fatal("parallel branch received sibling results")
+					}
+					if optionalFailure {
+						return failed(m)
+					}
+					return report(m, complete("Independent critique."))
+				default:
+					if len(m.Results) == 0 || m.Results[0].Result == nil || m.Results[0].Result.Text != analysis {
+						t.Fatal("synthesizer did not receive the complete analysis")
+					}
+					if !optionalFailure && (len(m.Results) != 2 || m.Results[1].Result == nil || m.Results[1].Result.Text != "Independent critique.") {
+						t.Fatal("synthesizer did not receive the independent critique")
+					}
+					return report(m, finalize("Completed article."))
+				}
+			})
+			wantOutcome(t, st, PhaseSucceeded, "")
+		})
 	}
 }
 

@@ -37,6 +37,26 @@ outstanding member jobs.
 
 Exactly the block matching `strategy` must be present.
 
+For `Parallel`, each branch receives the original resolved step input and runs
+without seeing sibling results. Give branches independent assignments, such as
+technical analysis and a critique of the request's assumptions. A reviewer cannot
+check an analyst's draft that is still being produced. Use `Supervisor` for an
+ordered analysis, draft review and revision.
+
+The synthesizer receives the original request as its goal and the successful
+branch results as separately labeled data. It writes the requested deliverable
+rather than a status summary. Keep branch contributions concise and give the
+synthesizer enough Agent `runtime.maxTokens` and time for the final answer.
+`limits.maxTokens` bounds the whole team, so increasing it alone does not increase
+an individual Agent's output allowance.
+
+Successful execution means the member jobs and collaboration protocol completed.
+It does not establish that an answer fulfills the user's request or that scientific
+claims and references have been verified. Inspect the final deliverable as well
+as the trace. Studio bounds each trace text preview to 4000 characters, which
+does not truncate the content passed between members. A model can separately
+stop at its Agent token allowance, leaving an incomplete result.
+
 ## How members collaborate
 
 Every member runs as an AgentJob. The prompt names the members that member may
@@ -44,6 +64,12 @@ reach (its outgoing `allowedInteractions`) and the JSON reply that delegates or
 hands off to one of them. Members reach each other only through this protocol:
 the AgentService `delegate_to_agent` tool is withheld from collaboration runs, so
 the interactions, limits and ledger cannot be bypassed.
+
+Each turn is a new AgentJob with its own session, so a member does not remember
+earlier turns. When a member continues after delegating, its prompt repeats every
+result it has received so far, not only the latest ones. A coordinator can then
+combine results from different specialists. Each delegation makes later prompts,
+and their token use, larger, so size `limits.maxTokens` accordingly.
 
 Each delegation or handoff edge must also be allowed by an
 `AgentCommunicationPolicy` (default deny). `allowedInteractions` narrows the
@@ -111,6 +137,12 @@ subject to the step timeout, content limit and dispatch authorization.
 
 JSON validation remains strict: code fences, XML tags, trailing data, unknown
 fields and invalid operation shapes are rejected, not stripped or executed.
+A plain-text reply is read as coordination when it is valid JSON whose top level,
+or array item, has a `schemaVersion` starting `kognition.collaboration/`. If the
+reply is not valid JSON, any object member like that, for example inside a code
+fence, before trailing text or in a truncated envelope, also sends it to strict
+validation. Prose that mentions the protocol, and valid JSON that only nests it,
+is published unchanged.
 Only completed text or coordination replies rejected by content or coordination
 validation are eligible for correction. Execution failures, refusals, ambiguous
 sends, cancellation, external wire-response violations and engine-level
@@ -203,6 +235,55 @@ controller update on ConfigMaps in managed namespaces, restricted by admission t
 collaboration ledgers. The chart's Custom Resource Definitions are install-only;
 apply updated CRDs with `kubectl apply` when upgrading an existing cluster.
 
+## Validate the final WorkflowRun output
+
+Set `spec.outputContract` on a Workflow or choose **Output contract** in Studio.
+The contract applies to the single published `WorkflowRun.status.output`, not to
+individual steps or member replies. It works with or without a team step.
+
+```yaml
+spec:
+  outputContract:
+    format: JSON
+    requiredFields: [summary, findings, recommendations]
+```
+
+Ask the final writer for a JSON object in its instructions. The contract does
+not modify prompts. Omit `requiredFields` to check only the object shape, or
+supply up to 64 unique, nonblank keys of at most 128 characters each. Keys are
+case-sensitive and literal, so `review.score` is one key. Extra keys are allowed.
+A key with a `null` value is present. No type, factual or quality checks apply.
+
+The run saves the contract in `status.snapshotSpec` on first execution. A later
+edit to the template does not change that run. When execution reaches `Ready`,
+inspect `status.validation`, Studio or `kognitionctl workflow logs`. For example,
+a writer returning `{"summary":null,"findings":[]}` produces:
+
+```yaml
+status:
+  phase: Ready
+  validation:
+    status: Failed
+    reason: MissingRequiredFields
+    missingFields: [recommendations]
+```
+
+A matching object reports `Passed` with `ContractSatisfied`. A non-object reports
+`Failed` with `ExpectedJSONObject`. Empty or malformed JSON, duplicate keys,
+trailing values and Markdown fences report `Failed` with `InvalidJSON`.
+The report preserves the output and never retries, changes execution phase or
+requests another model call. Missing validation means no check was reported,
+not a pass. Runs without a contract, unfinished runs and failed executions have
+no report. Update both Workflow and WorkflowRun CRDs before deploying the new
+controller. Previously completed runs are not revalidated.
+
+The published output comes from a terminal step, one with no outgoing edge. If
+no terminal step produced output, the run still publishes the latest upstream
+output, but a contracted run reports `Failed` with `MissingTerminalOutput`
+rather than certifying an intermediate draft. This includes a terminal step that
+a condition skipped. A cyclic workflow with no terminal step validates the
+published output as usual.
+
 ## Studio
 
 In Kubernetes mode, Kognition Studio edits a collaboration step in its **Team**
@@ -221,6 +302,35 @@ blue, pending or waiting is yellow, successful completion is green and failure
 is red. Dispatch failure reasons remain red even if the AgentJob itself completed.
 The trace shows each task's correction count against its configured allowance;
 correction requests are yellow and include the quoted validation diagnostic.
+
+## Model completion reasons
+
+Inspect `status.completionReason` on an AgentInstance or AgentJob and
+`status.stepStatuses[].completionReason` on a WorkflowRun. The workflow logs
+command shows the reason under `MODEL STOP`. Studio shows the step reason and
+individual team results separately. A team with a final writer reports that
+writer's final generation, not a combination of earlier specialist results.
+A join without a model has no generation reason of its own.
+
+| Reason | Interpretation |
+| --- | --- |
+| `Stop` | The provider reported a normal stop. This does not establish answer quality. |
+| `TokenLimit` | The provider reported a generation limit. The answer may be incomplete. |
+| `ToolCall` | The generation requested tool use. A later generation can have a different reason. |
+| `Filtered` | The provider reported filtering. |
+| `Unknown` | No recognized signal was available. Older records may omit the field. |
+
+These values describe the last generation, not cumulative token usage. A short
+answer can hit a model limit. A long answer can stop normally and still have a
+clipped Studio preview. The reason does not change `Ready`, trigger a retry,
+raise budgets or cause additional model calls. Deploy the updated CRDs before
+updating controllers so Kubernetes retains the new optional status fields.
+
+For team tasks, the controller reads each reason from the member's retained
+AgentJob rather than storing it in the collaboration ledger. The version-1 ledger
+format is unchanged, so earlier controllers can still read in-flight runs. After
+a controller restart the reason is recovered from the AgentJob; if that AgentJob
+has been deleted, the task shows no reason.
 
 ## External agents
 
