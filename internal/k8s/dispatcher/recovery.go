@@ -248,7 +248,7 @@ func (d *K8sDispatcher) recoverAutoGenTerminal(ctx context.Context, instance *v1
 	if status.Phase != "Completed" || status.RuntimeApprovalState != "" || status.SessionID != binding.SessionID || status.InstanceUID != binding.InstanceUID || status.AgentName != agent.ObjectMeta.Name || status.TokenUsage == nil {
 		return uncertain()
 	}
-	result := intctrl.RuntimeStatus{Alive: true, Completed: true, Output: status.Output, ToolCalls: status.ToolCalls, TokenUsage: tokenUsageFromAutoGen(*status)}
+	result := intctrl.RuntimeStatus{Alive: true, Completed: true, Output: status.Output, ToolCalls: status.ToolCalls, TokenUsage: tokenUsageFromAutoGen(*status), CompletionReason: status.CompletionReason}
 	var details []map[string]any
 	encoded, err := json.Marshal(status.ToolCallsDetail)
 	if err != nil || json.Unmarshal(encoded, &details) != nil {

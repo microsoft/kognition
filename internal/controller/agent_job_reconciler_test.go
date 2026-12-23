@@ -750,6 +750,7 @@ func TestAgentJobReconciler_PrefersSucceededInstanceWithOutput(t *testing.T) {
 	second.ObjectMeta.Name = "job-output-selection-with-output"
 	second.ObjectMeta.ResourceVersion = 0
 	second.Status.StartTime = &secondStart
+	second.Status.CompletionReason = "TokenLimit"
 	second.Status.TokenUsage = &v1alpha1.TokenUsage{PromptTokens: 20, CompletionTokens: 10, TotalTokens: 30}
 	second.Status.ToolCalls = 3
 	second.Status.Output = "preferred output"
@@ -765,6 +766,9 @@ func TestAgentJobReconciler_PrefersSucceededInstanceWithOutput(t *testing.T) {
 	gotJob := getJob(t, s, "default", "job-output-selection")
 	if gotJob.Status.Phase != v1alpha1.PhaseReady {
 		t.Fatalf("expected job phase Ready, got %s", gotJob.Status.Phase)
+	}
+	if gotJob.Status.CompletionReason != "TokenLimit" {
+		t.Fatalf("selected output lost its completion reason: %q", gotJob.Status.CompletionReason)
 	}
 	if gotJob.Status.Output != "preferred output" {
 		t.Fatalf("job output = %q, want preferred output", gotJob.Status.Output)

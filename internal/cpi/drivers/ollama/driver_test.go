@@ -46,6 +46,7 @@ func TestComplete_MockOllama(t *testing.T) {
 					Content: "Go interfaces define a set of method signatures.",
 				},
 				Done:            true,
+				DoneReason:      "length",
 				PromptEvalCount: intPtr(15),
 				EvalCount:       intPtr(9),
 			}
@@ -82,8 +83,8 @@ func TestComplete_MockOllama(t *testing.T) {
 	if completionResp.Content != "Go interfaces define a set of method signatures." {
 		t.Errorf("Content = %q, want %q", completionResp.Content, "Go interfaces define a set of method signatures.")
 	}
-	if completionResp.FinishReason != "stop" {
-		t.Errorf("FinishReason = %q, want %q", completionResp.FinishReason, "stop")
+	if completionResp.FinishReason != "length" {
+		t.Errorf("FinishReason = %q, want %q", completionResp.FinishReason, "length")
 	}
 	if completionResp.Usage.PromptTokens != 15 {
 		t.Errorf("Usage.PromptTokens = %d, want 15", completionResp.Usage.PromptTokens)

@@ -58,7 +58,12 @@ func TestBuildCollabStepSeparatesAnsweringFromIdleMembers(t *testing.T) {
 	step := collabRunStep{name: "prepare-answer", attempt: 1, collaboration: collabTestSpec()}
 	jobs := map[string]*collabJob{"t1.1": {Name: "wfcj-x", Agent: "wfteam-writer", Phase: "Ready", TotalTokens: 1356}}
 
-	got := buildCollabStep(step, collabTestState(), jobs)
+	state := collabTestState()
+	state.Tasks[0].CompletionReason = "TokenLimit"
+	got := buildCollabStep(step, state, jobs)
+	if len(got.Tasks) != 1 || got.Tasks[0].CompletionReason != "TokenLimit" || got.Tasks[0].Result == nil || got.Tasks[0].Result.Truncated {
+		t.Fatalf("short token-limited answer: %+v", got.Tasks)
+	}
 
 	if !got.Available || got.FinalBy != "writer" || got.Counters.Delegations != 0 || got.Limits.MaxDelegations != 2 {
 		t.Fatalf("summary = %+v", got)
@@ -165,7 +170,7 @@ func TestStudioRunCollaborationReadsLedgerAndJobs(t *testing.T) {
 		"apiVersion": "kognition.dev/v1alpha1", "kind": "AgentJob",
 		"metadata": map[string]any{"name": collaboration.JobName(ns, uid, step, 1, "t1.1"), "namespace": ns},
 		"spec":     map[string]any{"agentRef": map[string]any{"name": "wfteam-writer"}},
-		"status":   map[string]any{"phase": "Ready", "tokenUsage": map[string]any{"totalTokens": int64(1356)}},
+		"status":   map[string]any{"phase": "Ready", "completionReason": "TokenLimit", "tokenUsage": map[string]any{"totalTokens": int64(1356)}},
 	}}
 
 	dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
@@ -189,6 +194,9 @@ func TestStudioRunCollaborationReadsLedgerAndJobs(t *testing.T) {
 	}
 	if len(trace.Steps) != 1 || !trace.Steps[0].Available || trace.Steps[0].FinalBy != "writer" {
 		t.Fatalf("trace = %+v", trace)
+	}
+	if tasks := trace.Steps[0].Tasks; len(tasks) != 1 || tasks[0].CompletionReason != "TokenLimit" {
+		t.Fatalf("missing retained job reason: %+v", tasks)
 	}
 	if d := trace.Steps[0].Dispatches; len(d) != 1 || d[0].Job == nil || d[0].Job.TotalTokens != 1356 {
 		t.Fatalf("dispatches = %+v", d)

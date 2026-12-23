@@ -175,11 +175,12 @@ func showInstanceLogs(name string) error {
 			Revision int64 `json:"revision"`
 		} `json:"spec"`
 		Status struct {
-			Phase      string `json:"phase"`
-			SessionID  string `json:"sessionID"`
-			Output     string `json:"output"`
-			StartTime  string `json:"startTime"`
-			TokenUsage *struct {
+			Phase            string `json:"phase"`
+			SessionID        string `json:"sessionID"`
+			Output           string `json:"output"`
+			CompletionReason string `json:"completionReason"`
+			StartTime        string `json:"startTime"`
+			TokenUsage       *struct {
 				PromptTokens     int64 `json:"promptTokens"`
 				CompletionTokens int64 `json:"completionTokens"`
 				TotalTokens      int64 `json:"totalTokens"`
@@ -197,6 +198,9 @@ func showInstanceLogs(name string) error {
 	fmt.Printf("Phase:     %s\n", inst.Status.Phase)
 	fmt.Printf("Session:   %s\n", inst.Status.SessionID)
 	fmt.Printf("Started:   %s\n", inst.Status.StartTime)
+	if inst.Status.CompletionReason != "" {
+		fmt.Printf("Model stop: %s\n", inst.Status.CompletionReason)
+	}
 	if inst.Status.TokenUsage != nil {
 		fmt.Printf("Tokens:    %d prompt / %d completion / %d total\n",
 			inst.Status.TokenUsage.PromptTokens,

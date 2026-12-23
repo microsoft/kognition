@@ -41,6 +41,8 @@ type Config struct {
 	// ConfigMaps returns the ConfigMap client of a namespace.
 	ConfigMaps func(namespace string) corev1client.ConfigMapInterface
 	Transports TransportFactory
+	// CompletionReason reads optional evidence from a retained final job on replay.
+	CompletionReason func(context.Context, controller.WorkflowCollaborationRun, string) string
 	// Owners optionally returns the owner references that garbage-collect a ledger.
 	Owners func(run controller.WorkflowCollaborationRun) []metav1.OwnerReference
 }
@@ -120,7 +122,17 @@ func (r *Runner) Advance(ctx context.Context, run controller.WorkflowCollaborati
 	if !done {
 		return controller.WorkflowCollaborationProgress{}, nil
 	}
-	return progress(st), nil
+	p := progress(st)
+	if p.Succeeded && p.CompletionReason == "" && r.cfg.CompletionReason != nil {
+		for i := len(st.Tasks) - 1; i >= 0; i-- {
+			task := st.Tasks[i]
+			if task.Final && task.State == collaboration.TaskSucceeded && task.Reason != "HandedOff" {
+				p.CompletionReason = r.cfg.CompletionReason(ctx, run, task.LastDispatchID())
+				break
+			}
+		}
+	}
+	return p, nil
 }
 
 // Stop implements controller.WorkflowCollaborationRunner. A step that never
@@ -144,11 +156,12 @@ func (r *Runner) Stop(ctx context.Context, run controller.WorkflowCollaborationR
 
 func progress(st collaboration.State) controller.WorkflowCollaborationProgress {
 	if st.Phase == collaboration.PhaseSucceeded {
-		out := ""
+		p := controller.WorkflowCollaborationProgress{Done: true, Succeeded: true}
 		if res := st.Result(); res != nil {
-			out = res.Text
+			p.Output = res.Text
+			p.CompletionReason = st.Outcome.CompletionReason
 		}
-		return controller.WorkflowCollaborationProgress{Done: true, Succeeded: true, Output: out}
+		return p
 	}
 	reason := string(st.Phase)
 	if st.Outcome != nil && st.Outcome.Reason != "" {

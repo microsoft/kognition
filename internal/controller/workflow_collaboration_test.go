@@ -165,7 +165,7 @@ func TestWorkflowReconciler_CollaborationStep_RunsThenSucceedsAndFeedsDownstream
 	r := NewWorkflowReconciler(s, zaptest.NewLogger(t))
 	runner := &fakeCollaborationRunner{script: []WorkflowCollaborationProgress{
 		{},
-		{Done: true, Succeeded: true, Output: "consensus reached"},
+		{Done: true, Succeeded: true, Output: "consensus reached", CompletionReason: "TokenLimit"},
 	}}
 	r.SetCollaborationRunner(runner)
 
@@ -199,8 +199,8 @@ func TestWorkflowReconciler_CollaborationStep_RunsThenSucceedsAndFeedsDownstream
 		t.Fatalf("downstream jobs = %+v, want one carrying the collaboration output", jobs)
 	}
 	stored = getWorkflow(t, s, "default", wf.ObjectMeta.Name)
-	if ss := findStepStatus(&stored, "debate"); ss == nil || ss.Phase != v1alpha1.PhaseReady || ss.Attempts != 1 {
-		t.Fatalf("step status = %+v, want Ready attempt 1", ss)
+	if ss := findStepStatus(&stored, "debate"); ss == nil || ss.Phase != v1alpha1.PhaseReady || ss.Attempts != 1 || ss.CompletionReason != "TokenLimit" {
+		t.Fatalf("step status = %+v, want Ready attempt 1 with token limit", ss)
 	}
 	for _, run := range runner.advances {
 		if run.Step != "debate" || run.Attempt != 1 || run.RunUID != "wf-collab-uid" || run.Spec == nil {
