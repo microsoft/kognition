@@ -37,6 +37,26 @@ outstanding member jobs.
 
 Exactly the block matching `strategy` must be present.
 
+For `Parallel`, each branch receives the original resolved step input and runs
+without seeing sibling results. Give branches independent assignments, such as
+technical analysis and a critique of the request's assumptions. A reviewer cannot
+check an analyst's draft that is still being produced. Use `Supervisor` for an
+ordered analysis, draft review and revision.
+
+The synthesizer receives the original request as its goal and the successful
+branch results as separately labeled data. It writes the requested deliverable
+rather than a status summary. Keep branch contributions concise and give the
+synthesizer enough Agent `runtime.maxTokens` and time for the final answer.
+`limits.maxTokens` bounds the whole team, so increasing it alone does not increase
+an individual Agent's output allowance.
+
+Successful execution means the member jobs and collaboration protocol completed.
+It does not establish that an answer fulfills the user's request or that scientific
+claims and references have been verified. Inspect the final deliverable as well
+as the trace. Studio bounds each trace text preview to 4000 characters, which
+does not truncate the content passed between members. A model can separately
+stop at its Agent token allowance, leaving an incomplete result.
+
 ## How members collaborate
 
 Every member runs as an AgentJob. The prompt names the members that member may
