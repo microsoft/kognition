@@ -142,6 +142,9 @@ func TestSendCreatesOwnedAgentJobOnce(t *testing.T) {
 	if _, stepJob := job.Labels["kognition.dev/workflow-step"]; stepJob {
 		t.Fatal("collaboration job must not carry the workflow-step label")
 	}
+	if job.Labels["kognition.dev/collaboration-run"] != collaboration.LabelHash(job.OwnerReferences[0].UID) {
+		t.Fatalf("job cannot be selected by its ledger's run label: %v", job.Labels)
+	}
 	if job.Labels[LabelMember] != "researcher" || job.Annotations[AnnotationDispatch] != "d1" {
 		t.Fatalf("labels/annotations = %v %v", job.Labels, job.Annotations)
 	}

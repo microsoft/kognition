@@ -25,7 +25,7 @@ import (
 // Label keys applied to every ledger object.
 const (
 	LabelComponent = collaboration.LabelComponent
-	LabelRun       = "kognition.dev/collaboration-run"
+	LabelRun       = collaboration.LabelRun
 	LabelStep      = "kognition.dev/collaboration-step"
 	ComponentValue = collaboration.ComponentValue
 )
