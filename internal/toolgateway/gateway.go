@@ -489,15 +489,25 @@ func (g *Gateway) Invoke(ctx context.Context, request Request) (Response, error)
 	if state, _ := result.Output["runtime_approval_state"].(string); result.CompletionUnconfirmed || strings.EqualFold(state, "Unavailable") || strings.EqualFold(state, "Pending") {
 		return tag.apply(Response{InvocationID: request.InvocationID, Duration: duration, ErrorCode: "ToolOutcomeUnconfirmed", ErrorMessage: "Nested operation completion is unconfirmed; retain the claimed invocation.", RuntimeApprovalState: RuntimeApprovalStateUnavailable}), errors.New("tool operation completion is unconfirmed")
 	}
+	callerErr := ctx.Err()
+	status := invocation.ResultError
+	if errors.Is(callerErr, context.DeadlineExceeded) {
+		status = invocation.ResultTimeout
+	}
+	// A disconnect cannot undo the effect. Bound settlement separately, never execution.
+	ctx, cancelSettlement := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancelSettlement()
+	// A caller that left mid-execution leaves the effect unknown, so the claim stays open.
+	if err != nil && callerErr != nil && errors.Is(err, callerErr) {
+		g.record(ctx, request, tool, status, nil, duration)
+		recordInvocation(string(status), duration)
+		return tag.apply(Response{InvocationID: request.InvocationID, Duration: duration, ErrorCode: "ToolOutcomeUnconfirmed", ErrorMessage: "The caller left during execution; retain the claimed invocation.", RuntimeApprovalState: RuntimeApprovalStateUnavailable}), fmt.Errorf("tool operation completion is unconfirmed: %w", err)
+	}
 	if settlementErr := g.settleApprovalReservation(ctx, receipt, preparationToken); settlementErr != nil {
 		g.logger.Error("settle claimed Tool-call reservation failed", zap.Error(settlementErr), zap.String("invocation", receipt.InvocationID), zap.String("namespace", receipt.Namespace))
 		return tag.apply(Response{InvocationID: request.InvocationID, Output: result.Output, ExecutionMode: result.ExecutionMode, Duration: duration, RuntimeApprovalState: RuntimeApprovalStateUnavailable}), settlementErr
 	}
 	if err != nil {
-		status := invocation.ResultError
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			status = invocation.ResultTimeout
-		}
 		g.record(ctx, request, tool, status, nil, duration)
 		recordInvocation(string(status), duration)
 		if finalizeErr := g.finalizeApproval(ctx, claimedApproval, runtimeapproval.ExecutionDispositionFailed); finalizeErr != nil {
@@ -546,6 +556,9 @@ func (g *Gateway) executeWithResilience(ctx context.Context, tool *v1alpha1.Tool
 
 	var result runtime.ToolExecutionResult
 	for attempt := 1; attempt <= executionAttempts(policy); attempt++ {
+		if err := ctx.Err(); err != nil {
+			return result, errors.Join(err, g.finishResilience(ctx, release, key, policy, false, false))
+		}
 		invokeCtx := ctx
 		cancel := func() {}
 		if timeout := executionTimeout(policy); timeout > 0 {
@@ -559,6 +572,10 @@ func (g *Gateway) executeWithResilience(ctx context.Context, tool *v1alpha1.Tool
 				return result, coordinationErr
 			}
 			return result, nil
+		}
+		// Caller cancellation is not a transient failure of the tool.
+		if parentErr := ctx.Err(); parentErr != nil {
+			return result, errors.Join(parentErr, g.finishResilience(ctx, release, key, policy, false, false))
 		}
 		if timedOut {
 			err = &runtime.StructuredToolError{Code: "ToolGatewayTimeout", Message: fmt.Sprintf("gateway invocation exceeded timeout %s", executionTimeout(policy)), Retryable: true}

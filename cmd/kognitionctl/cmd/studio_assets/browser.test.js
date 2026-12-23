@@ -1793,6 +1793,40 @@ test("namespace change clears a dirty draft only after confirmation", async ({ p
   await expect(page.locator("#btn-deploy")).toBeDisabled();
 });
 
+for (const oldStatus of [200, 403]) test(`namespace switch during startup ignores superseded ${oldStatus} lists`, async ({ page }) => {
+  await authoringAPI(page, { mode: "kubernetes" });
+  let releaseResponse;
+  const pendingResponse = new Promise(resolve => { releaseResponse = resolve; });
+  await page.route("**/api/resources/agents?namespace=default", async route => {
+    await pendingResponse;
+    return route.fulfill({ status: oldStatus, json: oldStatus === 200 ? { items: [] } : { error: "old namespace forbidden" } });
+  });
+  const oldResponse = page.waitForResponse(response => response.url().endsWith("/api/resources/agents?namespace=default"));
+  try {
+    await page.reload();
+    await expect(page.locator("#namespace-select option[value='team-a']")).toBeAttached();
+    await page.locator("#namespace-select").selectOption("");
+    await expect(page.locator("#list-agents")).toContainText("none");
+  } finally {
+    releaseResponse();
+  }
+  await (await oldResponse).finished();
+  await expect(page.locator("#status")).toHaveText("ready");
+  await expect(page.locator("li.banner.error")).toHaveCount(0);
+});
+
+test("namespace refresh reports current failures and clears them after a successful switch", async ({ page }) => {
+  await authoringAPI(page, { mode: "kubernetes" });
+  await page.route("**/api/resources/secretrefs?namespace=", route =>
+    route.fulfill({ status: 403, json: { error: "forbidden" } }));
+  await page.locator("#namespace-select").selectOption("");
+  await expect(page.locator("#status")).toContainText("Some resource lists failed");
+  await expect(page.locator("#list-secretrefs")).toContainText("403");
+  await page.locator("#namespace-select").selectOption("team-a");
+  await expect(page.locator("#status")).toHaveText("ready");
+  await expect(page.locator("li.banner.error")).toHaveCount(0);
+});
+
 test("namespace change ignores a resource selection still loading", async ({ page }) => {
   const oldPrompt = { apiVersion: "kognition.dev/v1alpha1", kind: "Prompt",
     metadata: { name: "old-prompt", namespace: "default" }, spec: { content: "Old workspace" } };

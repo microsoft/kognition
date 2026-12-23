@@ -15,6 +15,7 @@ $global:SampleProfileTestFailure = ''
 $global:SampleProfileTestInstance = $null
 $global:SampleProfileTestEnrollment = 'kognition-work'
 $global:SampleProfileTestProviders = @{ gateway = 'ready'; adapter = 'ready' }
+$global:SampleProfileTestTeamFailure = ''
 
 function Assert-True([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }
@@ -33,7 +34,7 @@ function Assert-Throws([scriptblock]$Action, [string]$Pattern) {
 function global:kubectl {
     $command = $args -join ' '
     $body = @($input) -join "`n"
-    $documents = if ($body -and $command -match '^(apply|label) ') { @(ConvertFrom-Yaml -Yaml $body -AllDocuments) } else { @() }
+    $documents = if ($body -and $command -match '^(apply|label|create -f) ') { @(ConvertFrom-Yaml -Yaml $body -AllDocuments) } else { @() }
     $global:SampleProfileTestEvents.Add(@{ command = $command; documents = $documents })
     $global:LASTEXITCODE = 0
     if ($command -like 'get pods *' -and $command -match 'app\.kubernetes\.io/component=(knowledge-gateway|knowledge-pgvector)') {
@@ -63,6 +64,35 @@ function global:kubectl {
         return
     }
     if ($command -like 'get namespace *') { return 'namespace/test' }
+    if ($command -eq 'create -f - -o json --request-timeout=30s') {
+        $run = ConvertFrom-Json -InputObject $body -AsHashtable
+        $run.metadata.uid = "uid-$($run.metadata.name)"
+        $global:SampleProfileTestRun = $run
+        return ($run | ConvertTo-Json -Depth 20 -Compress)
+    }
+    if ($command -like 'get workflowrun * --request-timeout=30s') {
+        if ($global:SampleProfileTestTeamFailure -eq 'read') { $global:LASTEXITCODE = 1; return }
+        $run = $global:SampleProfileTestRun
+        $phase = if ($global:SampleProfileTestTeamFailure -eq 'failed') { 'Failed' } else { 'Ready' }
+        $output = if ($global:SampleProfileTestTeamFailure -eq 'empty') { '' } else { 'Synthetic migration review.' }
+        $step = if ($run.spec.workflowRef.name -eq 'wfdemo-team-parallel') { 'review-request' } else { 'prepare-answer' }
+        $run.status = @{ phase = $phase; output = $output; stepStatuses = @(@{ name = $step; phase = $phase; output = $output }) }
+        if ($global:SampleProfileTestTeamFailure -eq 'replaced') { $run.metadata.uid = 'replacement' }
+        if ($global:SampleProfileTestTeamFailure -eq 'pending') { $run.status.phase = 'Running' }
+        return ($run | ConvertTo-Json -Depth 20 -Compress)
+    }
+    if ($command -like 'get agentjobs * --request-timeout=30s') {
+        if ($global:SampleProfileTestTeamFailure -eq 'jobsread') { $global:LASTEXITCODE = 1; return }
+        $run = $global:SampleProfileTestRun
+        $jobs = @('analyst', 'reviewer', 'writer') | ForEach-Object {
+            $uid = if ($global:SampleProfileTestTeamFailure -eq 'foreign') { 'different-run' } else { $run.metadata.uid }
+            if ($global:SampleProfileTestTeamFailure -ne 'missing' -or $_ -ne 'reviewer') {
+                @{ metadata = @{ ownerReferences = @(@{ kind = 'WorkflowRun'; uid = $uid }) }
+                   spec = @{ agentRef = @{ name = "wfteam-$_" } }; status = @{ phase = $(if ($global:SampleProfileTestTeamFailure -eq 'memberfailed') { 'Failed' } else { 'Ready' }) } }
+            }
+        }
+        return (@{ items = @($jobs) } | ConvertTo-Json -Depth 20 -Compress)
+    }
     if ($command -like 'rollout status*') {
         if ($global:SampleProfileTestFailure -eq 'rollout') { $global:LASTEXITCODE = 1 }
         return
@@ -79,8 +109,12 @@ function global:kubectl {
         if ($global:SampleProfileTestFailure -eq 'credentials' -and @($documents | Where-Object { $_.kind -eq 'SecretRef' }).Count -gt 0) { $global:LASTEXITCODE = 1 }
         return
     }
-    if ($command -match '^get (\S+) -A -l kognition\.dev/sample-bundle=compatible -o json$') {
+    if ($command -match '^get (\S+) -A -l kognition\.dev/sample-bundle=compatible(?<withoutQualification>,kognition\.dev/sample-qualification!=collaboration)? -o json$') {
+        $withoutQualification = $Matches['withoutQualification']
         $listed = @($global:SampleProfileTestResources[$Matches[1]] | Where-Object { $_ })
+        if ($withoutQualification) {
+            $listed = @($listed | Where-Object { $_.metadata.labels.'kognition.dev/sample-qualification' -ne 'collaboration' })
+        }
         return (@{ items = $listed } | ConvertTo-Json -Depth 10 -Compress)
     }
     throw "Unexpected Kubernetes operation: $command"
@@ -315,6 +349,39 @@ spec:
     Assert-True ((Get-AzureSampleCapabilitySkipReason -Path $externalManifest -Capabilities $collaborationOnly) -like '*externalAgents*') 'The external-agent sample needs external agents, not just collaboration.'
     Assert-True (-not (Get-AzureSampleCapabilitySkipReason -Path $collaborationManifest -Capabilities $collaborationOnly) -and -not (Get-AzureSampleCapabilitySkipReason -Path $externalManifest -Capabilities $both)) 'Samples are applied once their capability is enabled.'
     Assert-True (-not (Get-AzureSampleCapabilitySkipReason -Path (Join-Path $repoRoot 'samples\workflows\parallel-dispatch.yaml') -Capabilities $none)) 'Ordinary samples never depend on optional capabilities.'
+    Assert-Throws { Assert-AzureSampleCollaborationCapabilities -Capabilities $none } '*workflowExecutor*'
+    Assert-Throws { Assert-AzureSampleCollaborationCapabilities -Capabilities $collaborationOnly } '*workflowExecutor*'
+    Assert-AzureSampleCollaborationCapabilities -Capabilities @{ executor = $true; collaboration = $true }
+    $configured = Get-AzureSampleCapabilities -ControllerDeployment (& $deployment @(
+        @{ name = 'KOGNITION_WORKFLOW_EXECUTOR_PRINCIPALS'; value = '[{"kind":"ServiceAccount","namespace":"kognition-system","name":"kognition-k8s-controller"}]' },
+        @{ name = 'KOGNITION_WORKFLOW_COLLABORATION_ENABLED'; value = 'true' }
+    ))
+    Assert-AzureSampleCollaborationCapabilities -Capabilities $configured
+    Assert-True (-not (Get-AzureSampleCapabilities -ControllerDeployment (& $deployment @(@{ name = 'KOGNITION_WORKFLOW_EXECUTOR_PRINCIPALS'; value = '[]' }))).executor) 'An empty executor principal list does not enable execution.'
+    $global:SampleProfileTestEvents.Clear()
+    Invoke-AzureSampleCollaborationQualification -Namespace 'kognition-work' -TimeoutSeconds 10
+    $runs = @($global:SampleProfileTestEvents | Where-Object { $_.command -like 'create -f -*' } | ForEach-Object { $_.documents })
+    Assert-True ($runs.Count -eq 2) 'Qualification creates both team WorkflowRuns.'
+    Assert-True (($runs.spec.workflowRef.name -join ',') -eq 'wfdemo-team-parallel,wfdemo-team-supervisor') 'Both team strategies are exercised.'
+    Assert-True (@($runs | Where-Object { $_.metadata.namespace -ne 'kognition-work' }).Count -eq 0) 'Team qualification uses the mapped workload namespace.'
+    Assert-True (@($runs | Where-Object { $_.metadata.labels.'kognition.dev/sample-bundle' -eq 'compatible' }).Count -eq 0) 'Qualification runs are excluded from the reusable sample bundle readiness gate.'
+    Assert-True (@($runs | Where-Object { $_.metadata.labels.'kognition.dev/sample-qualification' -eq 'collaboration' }).Count -eq 2) 'Qualification runs retain their own evidence label.'
+    foreach ($case in @(
+        @{ failure = 'failed'; message = '*Failed*' },
+        @{ failure = 'empty'; message = '*output*' },
+        @{ failure = 'missing'; message = '*wfteam-reviewer*' },
+        @{ failure = 'foreign'; message = '*wfteam-analyst*' },
+        @{ failure = 'read'; message = '*read*' },
+        @{ failure = 'jobsread'; message = '*read member AgentJobs*' },
+        @{ failure = 'memberfailed'; message = '*wfteam-analyst*' },
+        @{ failure = 'replaced'; message = '*replaced*' }
+    )) {
+        $global:SampleProfileTestTeamFailure = $case.failure
+        Assert-Throws { Invoke-AzureSampleCollaborationQualification -Namespace 'kognition-work' -TimeoutSeconds 10 } $case.message
+    }
+    $global:SampleProfileTestTeamFailure = 'pending'
+    Assert-Throws { Invoke-AzureSampleCollaborationQualification -Namespace 'kognition-work' -TimeoutSeconds 1 } '*did not complete within 1s*'
+    $global:SampleProfileTestTeamFailure = ''
     $global:SampleProfileTestFailure = 'nobackendcrd'
     Assert-Throws { Assert-AzureSampleBackendPrerequisites -Namespaces @('kognition-work') } '*kognition-knowledge-pgvector*'
     $global:SampleProfileTestFailure = ''
@@ -358,6 +425,18 @@ spec:
         Assert-Throws $scan "*unhealthy $kind resources: kognition-work/hello-agent-quality=Failed*"
         $global:SampleProfileTestResources[$kind] = $healthy
     }
+    $historicalQualification = & $sampleResource 'previous-team-qualification' 'Failed'
+    $historicalQualification.metadata.labels = @{
+        'kognition.dev/sample-bundle' = 'compatible'
+        'kognition.dev/sample-qualification' = 'collaboration'
+    }
+    $global:SampleProfileTestResources.workflowruns = @(
+        $historicalQualification
+        (& $sampleResource 'ordinary-bundle-run' 'Ready')
+    )
+    Assert-True (@(& $scan).Count -eq 0) 'Historical qualification failures do not block retries, even when they retain the old bundle label.'
+    $global:SampleProfileTestResources.workflowruns[1].status.phase = 'Failed'
+    Assert-Throws $scan '*unhealthy workflowruns resources: kognition-work/ordinary-bundle-run=Failed*'
     $global:SampleProfileTestResources = @{}
 
     New-Item -ItemType Directory -Path (Join-Path $scratch 'samples') | Out-Null
@@ -374,6 +453,8 @@ AZURE_CLIENT_SECRET=fake-test-only
 '@ | Set-Content -LiteralPath (Join-Path $scratch '.env')
     $env:KOGNITION_SAMPLE_PROFILE_PATH = $null
     $global:SampleProfileTestEvents.Clear()
+    Assert-Throws { & (Join-Path $scratch 'make.ps1') samples-full-qualify "KUBECONFIG=$(Join-Path $scratch 'missing-kubeconfig')" } '*KUBECONFIG must identify*'
+    Assert-True ($global:SampleProfileTestEvents.Count -eq 0) 'Qualification validates its explicit target even without a profile before accessing Kubernetes.'
     Assert-Throws { & (Join-Path $scratch 'make.ps1') samples-full-install "SAMPLE_PROFILE=$profilePath" } '*kognition-samples-demo*'
     Assert-True (-not $env:KOGNITION_SAMPLE_PROFILE_PATH) 'Profile process environment is restored after failure.'
     Assert-True ($global:SampleProfileTestEvents.Count -eq 1 -and $global:SampleProfileTestEvents[0].command -like 'get deployment *') 'Enrollment refusal precedes every sample write.'
@@ -398,6 +479,9 @@ AZURE_CLIENT_SECRET=fake-test-only
     Copy-Item (Join-Path $repoRoot 'samples\workflows\tool-sandbox.yaml') (Join-Path $workflowDirectory.FullName 'tool-sandbox.yaml')
     Set-Content -LiteralPath (Join-Path $workflowDirectory.FullName 'a-dependent-workflow.yaml') -Value 'kind: Workflow'
     $global:SampleProfileTestEnrollment = @($map.Values | Select-Object -Unique) -join ','
+    $global:SampleProfileTestEvents.Clear()
+    Assert-Throws { & (Join-Path $scratch 'make.ps1') samples-full-qualify "SAMPLE_PROFILE=$profilePath" } '*workflowExecutor*'
+    Assert-True (@($global:SampleProfileTestEvents | Where-Object { $_.command -notlike 'get *' }).Count -eq 0) 'Full qualification refuses missing team capabilities before any sample write.'
     $global:SampleProfileTestFailure = 'rollout'
     $global:SampleProfileTestEvents.Clear()
     Assert-Throws { & (Join-Path $scratch 'make.ps1') samples-full-install "SAMPLE_PROFILE=$profilePath" } '*Tool fixture did not become ready*'
@@ -464,5 +548,5 @@ AZURE_CLIENT_SECRET=fake-test-only
     Remove-Item Function:\kubectl -ErrorAction SilentlyContinue
     Remove-Item Function:\helm -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $scratch -Recurse -Force
-    Remove-Variable SampleProfileTestEvents, SampleProfileTestFailure, SampleProfileTestInstance, SampleProfileTestEnrollment, SampleProfileTestProviders -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable SampleProfileTestEvents, SampleProfileTestFailure, SampleProfileTestInstance, SampleProfileTestEnrollment, SampleProfileTestProviders, SampleProfileTestTeamFailure, SampleProfileTestRun -Scope Global -ErrorAction SilentlyContinue
 }
