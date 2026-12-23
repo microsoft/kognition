@@ -1058,7 +1058,7 @@ func (e *Engine) joinParallel(st *State) {
 		st.SynthStarted = true
 		e.newTask(st, taskSpec{
 			Recipient: e.def.Synthesizer, Required: true, Final: true,
-			Goal: Content{Origins: origins}, Inputs: ids,
+			Goal: Content{Text: st.Input.Text, Origins: origins}, Inputs: ids,
 		})
 		return
 	}

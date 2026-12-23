@@ -396,8 +396,10 @@ async function boot() {
     }
     populateNamespacePicker();
     const refreshed = await refreshAll();
-    if (refreshed) setStatus(namespaceWarning || "ready", namespaceWarning ? "error" : "");
-    else setStatus("Some resource lists failed. See the explorer for details.", "error");
+    if (refreshed !== null) {
+      if (refreshed) setStatus(namespaceWarning || "ready", namespaceWarning ? "error" : "");
+      else setStatus("Some resource lists failed. See the explorer for details.", "error");
+    }
     await StudioTutorial.restore();
   } catch (e) {
     setStatus(`init failed: ${e.message}`, "error");
@@ -434,7 +436,9 @@ function populateNamespacePicker() {
 }
 
 async function refreshAll() {
+  const revision = namespaceRevision;
   const results = await Promise.all(StudioResources.targets().map((t) => refreshOne(t)));
+  if (revision !== namespaceRevision) return null;
   return results.every(Boolean);
 }
 
@@ -6441,9 +6445,11 @@ document.addEventListener("DOMContentLoaded", () => {
     state.selectedEdge = null;
     resetWorkflowHistory();
     closeInspector();
-    setStatus("", "");
+    setStatus("loading…", "info");
     renderEditor();
-    await refreshAll();
+    const refreshed = await refreshAll();
+    if (refreshed === null) return;
+    setStatus(refreshed ? "ready" : "Some resource lists failed. See the explorer for details.", refreshed ? "" : "error");
     refreshSidebarActive();
   });
 
