@@ -6,7 +6,7 @@
 	deploy-standalone deploy-kubernetes undeploy-standalone undeploy-kubernetes \
 	install uninstall fresh-kubernetes-demo foundry-creds kind-load cert-manager \
 	docker-k8s docker-standalone publish-images \
-	samples-list samples-install samples-full-install samples-provision-azure samples-uninstall \
+	samples-list samples-install samples-full-install samples-full-qualify samples-provision-azure samples-uninstall \
 	status logs port-forward studio e2e e2e-kubernetes-memory e2e-kubernetes-audit e2e-kubernetes-access e2e-kubernetes-access-chart e2e-kubernetes-tool e2e-kubernetes-tool-resilience e2e-kubernetes-tool-monitoring e2e-kubernetes-runtime-tool e2e-kubernetes-tool-network-policy e2e-kubernetes-tool-exec-probe e2e-kubernetes-model e2e-kubernetes-capability-rotation e2e-kubernetes-agent-communication quickstart \
 	observability observability-install observability-uninstall jaeger jaeger-install jaeger-ui jaeger-uninstall grafana-ui
 
@@ -420,6 +420,10 @@ samples-install:
 ## samples-full-install: Install and validate every compatible self-contained sample through the strict PowerShell bundle
 samples-full-install:
 	pwsh -NoProfile -File make.ps1 samples-full-install
+
+## samples-full-qualify: Install the compatible bundle and require successful local A2A team runs
+samples-full-qualify:
+	pwsh -NoProfile -File make.ps1 samples-full-qualify "NAMESPACE=$(NAMESPACE)" "RELEASE=$(RELEASE)" "AGENT_NAMESPACE=$(AGENT_NAMESPACE)" $(if $(SAMPLE_PROFILE),"SAMPLE_PROFILE=$(SAMPLE_PROFILE)") $(if $(KUBECONFIG),"KUBECONFIG=$(KUBECONFIG)")
 
 ## samples-provision-azure: Provision local-test Azure Blob storage and write ignored .env settings
 samples-provision-azure:
