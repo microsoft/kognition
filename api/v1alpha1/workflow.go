@@ -293,10 +293,11 @@ type WorkflowApprovalRecord struct {
 
 // WorkflowStepStatus reports the status of an individual workflow step.
 type WorkflowStepStatus struct {
-	Name        string     `json:"name" yaml:"name"`
-	Phase       Phase      `json:"phase,omitempty" yaml:"phase,omitempty"`
-	Output      string     `json:"output,omitempty" yaml:"output,omitempty"`
-	Attempts    int32      `json:"attempts,omitempty" yaml:"attempts,omitempty"`
-	StartedAt   *time.Time `json:"startedAt,omitempty" yaml:"startedAt,omitempty"`
-	NextRetryAt *time.Time `json:"nextRetryAt,omitempty" yaml:"nextRetryAt,omitempty"`
+	Name             string     `json:"name" yaml:"name"`
+	Phase            Phase      `json:"phase,omitempty" yaml:"phase,omitempty"`
+	Output           string     `json:"output,omitempty" yaml:"output,omitempty"`
+	CompletionReason string     `json:"completionReason,omitempty" yaml:"completionReason,omitempty"`
+	Attempts         int32      `json:"attempts,omitempty" yaml:"attempts,omitempty"`
+	StartedAt        *time.Time `json:"startedAt,omitempty" yaml:"startedAt,omitempty"`
+	NextRetryAt      *time.Time `json:"nextRetryAt,omitempty" yaml:"nextRetryAt,omitempty"`
 }

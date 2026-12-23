@@ -243,10 +243,11 @@ func workflowStepStatusesToK8s(in []api.WorkflowStepStatus) []k8s.WorkflowStepSt
 	out := make([]k8s.WorkflowStepStatus, len(in))
 	for i, s := range in {
 		out[i] = k8s.WorkflowStepStatus{
-			Name:     s.Name,
-			Phase:    string(s.Phase),
-			Output:   s.Output,
-			Attempts: s.Attempts,
+			Name:             s.Name,
+			Phase:            string(s.Phase),
+			Output:           s.Output,
+			CompletionReason: s.CompletionReason,
+			Attempts:         s.Attempts,
 		}
 		if s.StartedAt != nil {
 			t := metav1.NewTime(*s.StartedAt)
@@ -267,10 +268,11 @@ func workflowStepStatusesFromK8s(in []k8s.WorkflowStepStatus) []api.WorkflowStep
 	out := make([]api.WorkflowStepStatus, len(in))
 	for i, s := range in {
 		out[i] = api.WorkflowStepStatus{
-			Name:     s.Name,
-			Phase:    api.Phase(s.Phase),
-			Output:   s.Output,
-			Attempts: s.Attempts,
+			Name:             s.Name,
+			Phase:            api.Phase(s.Phase),
+			Output:           s.Output,
+			CompletionReason: s.CompletionReason,
+			Attempts:         s.Attempts,
 		}
 		if s.StartedAt != nil {
 			t := s.StartedAt.Time

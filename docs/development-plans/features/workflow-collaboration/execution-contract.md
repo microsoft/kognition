@@ -465,8 +465,10 @@ settlement obligations.
 - The join waits for the dispositions needed to publish a conclusive outcome.
    It can abort optional work not yet dispatched, but it cannot call an unknown
    remote outcome an optional failure in order to finish early.
-- If configured, the synthesizer receives only approved branch inputs and
-   finalizes the result under its own authority and approval requirements.
+- If configured, the synthesizer receives the original resolved step input as
+   its goal and only approved successful branch results as separately labeled
+   data. It finalizes the requested deliverable under its own authority and
+   approval requirements. Sibling branches do not receive each other's results.
    Otherwise trusted join code produces the declared manifest without an
    undeclared model call. No any-success or quorum fallback is allowed.
 

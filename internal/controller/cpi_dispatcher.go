@@ -385,9 +385,10 @@ func (d *cpiDispatcher) Status(ctx context.Context, instance *v1alpha1.AgentInst
 	resp := result.response
 
 	status := RuntimeStatus{
-		Alive:     true,
-		Completed: true,
-		Output:    resp.Content,
+		Alive:            true,
+		Completed:        true,
+		Output:           resp.Content,
+		CompletionReason: v1alpha1.NormalizeCompletionReason(resp.FinishReason),
 	}
 	if resp.Usage.Reported {
 		totalTokens := resp.Usage.TotalTokens

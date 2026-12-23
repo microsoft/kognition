@@ -1840,6 +1840,40 @@ test("namespace change clears a dirty draft only after confirmation", async ({ p
   await expect(page.locator("#btn-deploy")).toBeDisabled();
 });
 
+for (const oldStatus of [200, 403]) test(`namespace switch during startup ignores superseded ${oldStatus} lists`, async ({ page }) => {
+  await authoringAPI(page, { mode: "kubernetes" });
+  let releaseResponse;
+  const pendingResponse = new Promise(resolve => { releaseResponse = resolve; });
+  await page.route("**/api/resources/agents?namespace=default", async route => {
+    await pendingResponse;
+    return route.fulfill({ status: oldStatus, json: oldStatus === 200 ? { items: [] } : { error: "old namespace forbidden" } });
+  });
+  const oldResponse = page.waitForResponse(response => response.url().endsWith("/api/resources/agents?namespace=default"));
+  try {
+    await page.reload();
+    await expect(page.locator("#namespace-select option[value='team-a']")).toBeAttached();
+    await page.locator("#namespace-select").selectOption("");
+    await expect(page.locator("#list-agents")).toContainText("none");
+  } finally {
+    releaseResponse();
+  }
+  await (await oldResponse).finished();
+  await expect(page.locator("#status")).toHaveText("ready");
+  await expect(page.locator("li.banner.error")).toHaveCount(0);
+});
+
+test("namespace refresh reports current failures and clears them after a successful switch", async ({ page }) => {
+  await authoringAPI(page, { mode: "kubernetes" });
+  await page.route("**/api/resources/secretrefs?namespace=", route =>
+    route.fulfill({ status: 403, json: { error: "forbidden" } }));
+  await page.locator("#namespace-select").selectOption("");
+  await expect(page.locator("#status")).toContainText("Some resource lists failed");
+  await expect(page.locator("#list-secretrefs")).toContainText("403");
+  await page.locator("#namespace-select").selectOption("team-a");
+  await expect(page.locator("#status")).toHaveText("ready");
+  await expect(page.locator("li.banner.error")).toHaveCount(0);
+});
+
 test("namespace change ignores a resource selection still loading", async ({ page }) => {
   const oldPrompt = { apiVersion: "kognition.dev/v1alpha1", kind: "Prompt",
     metadata: { name: "old-prompt", namespace: "default" }, spec: { content: "Old workspace" } };
@@ -2024,6 +2058,33 @@ test("Workflow Team trace status messages match job phases without hiding dispat
       await expect(note).not.toHaveCSS("color", failureColor);
     }
   }
+});
+
+test("Workflow Team separates model token limits from preview clipping", async ({ page }) => {
+  const run = {
+    apiVersion: "kognition.dev/v1alpha1", kind: "WorkflowRun",
+    metadata: { name: "team-limits", namespace: "default" },
+    spec: { workflowRef: { name: "team-workflow" } },
+    status: { phase: "Ready",
+      snapshotSpec: { steps: [{ name: "review", type: "collaboration", collaboration: { strategy: "Parallel" } }] },
+      stepStatuses: [{ name: "review", phase: "Ready", completionReason: "Stop" }] },
+  };
+  await authoringAPI(page, { mode: "kubernetes", records: [run] });
+  await page.route("**/api/workflowruns/team-limits/collaboration?*", route => route.fulfill({
+    json: { steps: [{ step: "review", available: true, strategy: "Parallel", phase: "Succeeded", tasks: [
+      { id: "t1", recipient: "analyst", state: "Succeeded", completionReason: "TokenLimit", result: { text: "short" } },
+      { id: "t2", recipient: "writer", state: "Succeeded", completionReason: "Stop", result: { text: "excerpt", truncated: true } },
+    ], dispatches: [] }] },
+  }));
+  await page.evaluate(() => selectResource("workflowruns", "team-limits", "default"));
+  const card = page.locator(".run-step-card");
+  await expect(card.locator(":scope > .run-step-meta")).toHaveText("Model completion: Stop");
+  await card.locator(".collab-trace > summary").click();
+  const tasks = card.locator(".collab-task");
+  await expect(tasks.first()).toContainText("Model reached its token limit");
+  await expect(tasks.first()).not.toContainText("preview clipped");
+  await expect(tasks.last()).toContainText("Result (preview clipped)");
+  await expect(tasks.last()).not.toContainText("token limit");
 });
 
 test("Workflow Team trace shows bounded corrections without marking running jobs as failed", async ({ page }) => {
@@ -2347,6 +2408,8 @@ test.describe("advisory access (TC-0405)", () => {
       access: ns => advice(ns, { Agent: denied ? verdicts("denied", "denied", "denied") : verdicts("allowed", "allowed", "allowed") }) });
     await openResource(page, "agents", "planner");
     await expect(deployButton(page)).toBeEnabled();
+    // Deploy is enabled with or without advice, so wait for the "allowed" reply before the role changes.
+    await expect.poll(() => mutations.accessRequests).toContain("team-a");
     const requestsBefore = mutations.accessRequests.length;
 
     denied = true;

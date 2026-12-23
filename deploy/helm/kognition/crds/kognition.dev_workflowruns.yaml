@@ -787,6 +787,9 @@ spec:
                         this step.
                       format: int32
                       type: integer
+                    completionReason:
+                      description: CompletionReason is the normalized model finish reason.
+                      type: string
                     name:
                       description: Name is the step identifier.
                       type: string

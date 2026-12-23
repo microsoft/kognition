@@ -448,6 +448,10 @@ type WorkflowStepStatus struct {
 	// +optional
 	Output string `json:"output,omitempty"`
 
+	// CompletionReason is the normalized model finish reason.
+	// +optional
+	CompletionReason string `json:"completionReason,omitempty" yaml:"completionReason,omitempty"`
+
 	// Attempts is the number of execution attempts for this step.
 	// +optional
 	Attempts int32 `json:"attempts,omitempty"`

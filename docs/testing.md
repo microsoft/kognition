@@ -100,9 +100,15 @@ comment and filename changes even when the migration count is unchanged.
 # In-process public API and reconciliation integration suite
 .\make.ps1 integration
 
-# Offline model export integration tests require this pinned YAML module.
-# CI installs it before running the integration suite.
+# Offline model export and sample automation tests require this pinned YAML module.
 Install-Module powershell-yaml -RequiredVersion 0.4.12 -Scope CurrentUser
+
+# CI runs these offline suites in separate processes in the traceability job.
+# They use fixtures and mocks, without Azure credentials, a cluster or model calls.
+foreach ($suite in 'governed-sample-profile', 'azure-sample-settings', 'azure-blob-provisioning') {
+    pwsh -NoProfile -NonInteractive -File ".\deploy\tests\$suite-tests.ps1"
+    if ($LASTEXITCODE -ne 0) { throw "$suite failed with exit code $LASTEXITCODE" }
+}
 
 # Verify the exact identity fixture and its scoped scanner dispositions.
 go run .\tools\securitygate identity-fixture
@@ -223,6 +229,11 @@ go test .\internal\traceability -run HostedStudio
 # revoked-grant provenance filtering, lifecycle/cascade audit, and denied
 # operation audit latency for get/list/search.
 .\make.ps1 e2e-kubernetes-memory NAMESPACE=kognition-system RELEASE=kognition
+
+# Offline: caller cancellation and deadline exhaustion stop retries, release the
+# concurrency slot and do not count as transient tool failures. A result that
+# arrived before the caller left still replays; an interrupted call stays claimed.
+go test .\internal\toolgateway -run "TestGatewayStopsRetriesWhenCallerEnds|TestToolResultReplaysAfterCallerDisconnect|TestInterruptedToolExecutionStaysUnconfirmed"
 
 # Deployed Tool Gateway session exchange, exact invocation, replay-safe receipt, durable ledger, and revocation.
 # Requires the Tool Sandbox sample from .\make.ps1 samples-install.
@@ -514,7 +525,7 @@ Those remain separate end-to-end gates.
 | Runtime memory policy | Capability binding, grant revocation, raw-service isolation, cross-namespace Secret mirror, NetworkPolicy enforcement | Unit, Python runtime, Kind |
 | Tool Gateway | Gateway-only runtime metadata omits target endpoints; active and previous capability-key overlap; session capability exchange; exact tool/version/invocation binding; ToolGrant, AgentRole, and enforced AgentPolicy authorization; replay-safe durable invocation receipts; private target egress allowlist rendering; returned Tool result in bounded `AgentInstance.status.toolCallsDetail`; durable start/completion events; policy revocation | Unit, Python runtime, Helm, Kind |
 | Runtime Tool Gateway | Model-selected Tool call traverses dispatcher session capability delivery, the runtime gateway client, exact capability exchange, gateway execution, final model response, bounded status detail, and durable events | Deterministic Kind |
-| Agent Communication Gateway | Source-session exchange, exact target binding, cross-workspace grant and policy enforcement, cross-replica receipt replay safety, immediate policy revocation, and Prometheus request metrics | Unit, Helm, Kind |
+| Agent Communication Gateway | Source-session exchange, exact target binding, cross-workspace grant and policy enforcement, cross-replica receipt replay safety, immediate policy revocation, and Prometheus request metrics. Unit tests verify that a disconnect after a target reply preserves the receipt for replay. A lost or cancelled reply keeps the claim pending to prevent duplicate dispatch, while a refused connection, which never dispatched, records a definitive failure. | Unit, Helm, Kind |
 | Tool Gateway resilience | Per-Tool timeout, idempotent transient retry, concurrency rejection, circuit opening, and Prometheus metric emission | Unit and Helm |
 | Tool execution | MCP and OpenAPI invocation, timeouts, trace propagation, structured errors | Tagged integration and container or Kind |
 | KnowledgeBase | Ingestion, retrieval binding, refresh, failure recovery, deletion cleanup | Tagged integration, Docker Compose, Kind |

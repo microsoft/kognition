@@ -129,6 +129,7 @@ func (r *AgentJobReconciler) Reconcile(ctx context.Context, req Request) (Result
 			job.Status.TokenUsage = cloneTokenUsage(instances[selected].Status.TokenUsage)
 			job.Status.ToolCalls = instances[selected].Status.ToolCalls
 			job.Status.Output = instances[selected].Status.Output
+			job.Status.CompletionReason = instances[selected].Status.CompletionReason
 		}
 		now := time.Now().UTC()
 		job.Status.Phase = v1alpha1.PhaseReady
@@ -449,6 +450,9 @@ func mergeAgentJobStatus(latest *v1alpha1.AgentJobStatus, original, desired v1al
 	}
 	if desired.ToolCalls != original.ToolCalls {
 		latest.ToolCalls = desired.ToolCalls
+	}
+	if desired.CompletionReason != original.CompletionReason {
+		latest.CompletionReason = desired.CompletionReason
 	}
 	if desired.Output != original.Output {
 		latest.Output = desired.Output

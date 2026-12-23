@@ -82,14 +82,15 @@ func agentJobSpecFromK8s(in k8s.AgentJobSpec) api.AgentJobSpec {
 
 func agentJobStatusToK8s(in api.AgentJobStatus) k8s.AgentJobStatus {
 	out := k8s.AgentJobStatus{
-		Phase:          phaseToString(in.Phase),
-		Conditions:     conditionsToK8s(in.Conditions),
-		Succeeded:      in.Succeeded,
-		Failed:         in.Failed,
-		StartTime:      timeToMetav1(in.StartTime),
-		CompletionTime: timeToMetav1(in.CompletionTime),
-		ToolCalls:      in.ToolCalls,
-		Output:         in.Output,
+		CompletionReason: in.CompletionReason,
+		Phase:            phaseToString(in.Phase),
+		Conditions:       conditionsToK8s(in.Conditions),
+		Succeeded:        in.Succeeded,
+		Failed:           in.Failed,
+		StartTime:        timeToMetav1(in.StartTime),
+		CompletionTime:   timeToMetav1(in.CompletionTime),
+		ToolCalls:        in.ToolCalls,
+		Output:           in.Output,
 	}
 	if in.TokenUsage != nil {
 		out.TokenUsage = &k8s.TokenUsage{
@@ -103,14 +104,15 @@ func agentJobStatusToK8s(in api.AgentJobStatus) k8s.AgentJobStatus {
 
 func agentJobStatusFromK8s(in k8s.AgentJobStatus) api.AgentJobStatus {
 	out := api.AgentJobStatus{
-		Phase:          phaseFromString(in.Phase),
-		Conditions:     conditionsFromK8s(in.Conditions),
-		Succeeded:      in.Succeeded,
-		Failed:         in.Failed,
-		StartTime:      timeFromMetav1(in.StartTime),
-		CompletionTime: timeFromMetav1(in.CompletionTime),
-		ToolCalls:      in.ToolCalls,
-		Output:         in.Output,
+		CompletionReason: in.CompletionReason,
+		Phase:            phaseFromString(in.Phase),
+		Conditions:       conditionsFromK8s(in.Conditions),
+		Succeeded:        in.Succeeded,
+		Failed:           in.Failed,
+		StartTime:        timeFromMetav1(in.StartTime),
+		CompletionTime:   timeFromMetav1(in.CompletionTime),
+		ToolCalls:        in.ToolCalls,
+		Output:           in.Output,
 	}
 	if in.TokenUsage != nil {
 		out.TokenUsage = &api.TokenUsage{

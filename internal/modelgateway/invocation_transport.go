@@ -148,8 +148,12 @@ func (s *Server) proxyCPI(w http.ResponseWriter, r *http.Request, body []byte, m
 	}
 	encoded, err := json.Marshal(map[string]any{
 		"id": "chatcmpl-" + uuid.NewString(), "object": "chat.completion", "created": time.Now().Unix(), "model": model.Spec.ModelID,
-		"choices": []map[string]any{{"index": 0, "message": message, "finish_reason": finishReason}},
-		"usage":   map[string]int{"prompt_tokens": response.Usage.PromptTokens, "completion_tokens": response.Usage.CompletionTokens, "total_tokens": response.Usage.TotalTokens},
+		"choices": []map[string]any{{
+			"index": 0, "message": message, "finish_reason": finishReason,
+			// The compatibility finish_reason can be synthesized even when the provider reported nothing.
+			"kognition_completion_reason": api.NormalizeCompletionReason(response.FinishReason),
+		}},
+		"usage": map[string]int{"prompt_tokens": response.Usage.PromptTokens, "completion_tokens": response.Usage.CompletionTokens, "total_tokens": response.Usage.TotalTokens},
 	})
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "model provider response could not be encoded")

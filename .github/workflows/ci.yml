@@ -95,6 +95,19 @@ jobs:
       - name: Test copyright header insertion
         shell: pwsh
         run: ./tools/tests/copyright-headers-tests.ps1
+      - name: Install sample test YAML module
+        shell: pwsh
+        run: Install-Module powershell-yaml -RequiredVersion 0.4.12 -Scope CurrentUser -Force
+      - name: Test offline sample automation
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          foreach ($suite in 'governed-sample-profile', 'azure-sample-settings', 'azure-blob-provisioning') {
+            $script = "./deploy/tests/$suite-tests.ps1"
+            Write-Host "Running $script"
+            pwsh -NoProfile -NonInteractive -File $script
+            if ($LASTEXITCODE -ne 0) { throw "$script failed with exit code $LASTEXITCODE" }
+          }
       - name: Test optional sample server lifecycle
         shell: pwsh
         run: ./samples/workflows/tool-sandbox-tests.ps1
