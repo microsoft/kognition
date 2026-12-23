@@ -207,6 +207,24 @@ spec:
                 - Delete
                 - Retain
                 type: string
+              outputContract:
+                description: Check the published WorkflowRun output without affecting execution.
+                type: object
+                required:
+                - format
+                properties:
+                  format:
+                    type: string
+                    enum:
+                    - JSON
+                  requiredFields:
+                    description: Exact top-level keys. Null values count as present.
+                    type: array
+                    maxItems: 64
+                    items:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
               parameters:
                 additionalProperties:
                   type: string
@@ -678,6 +696,9 @@ spec:
                         this step.
                       format: int32
                       type: integer
+                    completionReason:
+                      description: CompletionReason is the normalized model finish reason.
+                      type: string
                     name:
                       description: Name is the step identifier.
                       type: string

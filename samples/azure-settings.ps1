@@ -400,6 +400,14 @@ function Get-AzureSampleTeamLedger {
     return ($cm.data.state | ConvertFrom-Json -AsHashtable)
 }
 
+function Test-AzureSampleMemberSucceeded {
+    param($Jobs, [string]$Member, [string]$Uid)
+    return [bool]($Jobs | Where-Object {
+        $_.spec.agentRef.name -ceq $Member -and $_.status.phase -eq 'Ready' -and
+        @($_.metadata.ownerReferences | Where-Object { $_.kind -ceq 'WorkflowRun' -and $_.uid -ceq $Uid }).Count -gt 0
+    })
+}
+
 function Get-AzureSampleTeamJobs {
     param($Run, $Step, $Ledger)
     $ns = $Run.metadata.namespace
@@ -408,21 +416,21 @@ function Get-AzureSampleTeamJobs {
     $selector = "app.kubernetes.io/component=workflow-collaboration,kognition.dev/collaboration-run=$label"
     $raw = & kubectl get agentjobs -n $ns -l $selector -o json --request-timeout=30s
     if ($LASTEXITCODE -ne 0) { throw "Could not read member AgentJobs for $ns/$($Run.metadata.name)." }
-    $jobs = ($raw | Out-String) | ConvertFrom-Json -AsHashtable
-    # During a rolling upgrade only some jobs may carry the run label.
-    $byName = @{}
-    foreach ($item in $jobs.items) { $byName[$item.metadata.name] = $item }
+    $jobs = @((($raw | Out-String) | ConvertFrom-Json -AsHashtable).items)
+
+    # Jobs created by an older controller lack the run label. Read the rest by name from the ledger; never scan the namespace.
+    $listed = @($jobs | ForEach-Object { $_.metadata.name })
     foreach ($dispatch in $Ledger.dispatches) {
         if ($dispatch.kind -notin 'Start', 'Continue' -or $dispatch.status -cne 'Reported') { continue }
         $hash = Get-AzureSampleCollaborationHash -Parts @($ns, $uid, $Step.name, $Step.attempts, $dispatch.id)
-        if ($byName.ContainsKey("wfcj-$hash")) {
-            $byName["wfcj-$hash"]
-            continue
-        }
-        $job = & kubectl get agentjob "wfcj-$hash" -n $ns -o json --request-timeout=30s
+        if ($listed -ccontains "wfcj-$hash") { continue }
+        $job = & kubectl get agentjob "wfcj-$hash" -n $ns -o json --ignore-not-found --request-timeout=30s
         if ($LASTEXITCODE -ne 0) { throw "Could not read member AgentJob wfcj-$hash." }
-        ($job | Out-String) | ConvertFrom-Json -AsHashtable
+        # A deleted job leaves no evidence; the member and dispatch checks report it.
+        $text = ($job | Out-String).Trim()
+        if ($text) { $jobs += $text | ConvertFrom-Json -AsHashtable }
     }
+    return $jobs
 }
 
 function Assert-AzureSampleTeamFlow {
@@ -466,7 +474,8 @@ function Assert-AzureSampleTeamFlow {
         $prompt = [string]$job[0].spec.input
         if (-not $prompt.Contains("`nGoal:`n$($task.goal.text)`n")) { throw "$Strategy dispatch $($turn.id) lost its goal." }
         if ($turn.recipient -cne 'writer') {
-            if ($turn.inputs.Count -or $prompt.Contains("`nResults from other members.")) { throw 'Specialist dispatches must be independent of sibling results.' }
+            # Match both headings so a controller upgrade cannot silently disable this check.
+            if ($turn.inputs.Count -or $prompt -cmatch '\nResults( received)? from other members') { throw 'Specialist dispatches must be independent of sibling results.' }
             continue
         }
         foreach ($source in $turn.inputs) {
@@ -551,11 +560,9 @@ function Invoke-AzureSampleCollaborationQualification {
         if ($ledger.dispatches.Count -gt 32) { throw 'Too many dispatches for a sample team.' }
         $jobs = @(Get-AzureSampleTeamJobs -Run $run -Step $steps[0] -Ledger $ledger)
         foreach ($member in @('wfteam-analyst', 'wfteam-reviewer', 'wfteam-writer')) {
-            $completed = @($jobs | Where-Object {
-                $_.spec.agentRef.name -ceq $member -and $_.status.phase -eq 'Ready' -and
-                @($_.metadata.ownerReferences | Where-Object { $_.kind -ceq 'WorkflowRun' -and $_.uid -ceq $uid }).Count -gt 0
-            })
-            if ($completed.Count -eq 0) { throw "Team qualification WorkflowRun $Namespace/$name has no successful member AgentJob for $member." }
+            if (-not (Test-AzureSampleMemberSucceeded -Jobs $jobs -Member $member -Uid $uid)) {
+                throw "Team qualification WorkflowRun $Namespace/$name has no successful member AgentJob for $member."
+            }
         }
         Assert-AzureSampleTeamFlow -Run $run -Step $steps[0] -Ledger $ledger -Jobs $jobs -Strategy $demo.strategy
         Write-Host "Qualified $($demo.workflow): member jobs, information flow and final output verified." -ForegroundColor Green

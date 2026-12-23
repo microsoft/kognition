@@ -2557,8 +2557,9 @@ func TestAgentInstanceReconciler_RunningCompletedTransitionsToReady(t *testing.T
 	dispatcher := &mockDispatcher{
 		statusSet: true,
 		status: RuntimeStatus{
-			Alive:     true,
-			Completed: true,
+			CompletionReason: "TokenLimit",
+			Alive:            true,
+			Completed:        true,
 			TokenUsage: &v1alpha1.TokenUsage{
 				PromptTokens:     10,
 				CompletionTokens: 5,
@@ -2586,6 +2587,9 @@ func TestAgentInstanceReconciler_RunningCompletedTransitionsToReady(t *testing.T
 	}
 
 	got := getInstance(t, s, "default", "ready-inst")
+	if got.Status.CompletionReason != "TokenLimit" {
+		t.Fatalf("lost completion reason: %q", got.Status.CompletionReason)
+	}
 	if got.Status.Phase != v1alpha1.PhaseReady {
 		t.Fatalf("expected phase Ready, got %s", got.Status.Phase)
 	}

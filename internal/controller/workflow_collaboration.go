@@ -46,6 +46,7 @@ func (r *WorkflowReconciler) advanceCollaborationStep(ctx context.Context, wf *v
 			ss.Attempts++
 			ss.Phase = v1alpha1.PhaseRunning
 			ss.Output = ""
+			ss.CompletionReason = ""
 			ss.StartedAt = &startedAt
 			ss.NextRetryAt = nil
 		}
@@ -83,12 +84,14 @@ func (r *WorkflowReconciler) advanceCollaborationStep(ctx context.Context, wf *v
 	case progress.Succeeded:
 		ss.Phase = v1alpha1.PhaseReady
 		ss.Output = progress.Output
+		ss.CompletionReason = progress.CompletionReason
 		if err := r.emitEvent(ctx, wf, "CollaborationStepCompleted", fmt.Sprintf("collaboration step %q completed", step.Name), map[string]string{"step": step.Name}); err != nil {
 			return collaborationSucceeded, 0, fmt.Errorf("append workflow event: %w", err)
 		}
 		return collaborationSucceeded, 0, nil
 	}
 	ss.Output = ""
+	ss.CompletionReason = ""
 	details := map[string]string{"step": step.Name, "reason": progress.Reason}
 	if inputErr == nil && retryEligible(step.Retry, ss.Attempts) {
 		delay := computeBackoff(step.Retry, ss.Attempts)
@@ -123,10 +126,11 @@ type WorkflowCollaborationRun struct {
 
 // WorkflowCollaborationProgress is the state of a collaboration step after one pass.
 type WorkflowCollaborationProgress struct {
-	Done      bool
-	Succeeded bool
-	Output    string
-	Reason    string
+	CompletionReason string
+	Done             bool
+	Succeeded        bool
+	Output           string
+	Reason           string
 }
 
 // WorkflowCollaborationRunner drives collaboration steps. Advance is idempotent

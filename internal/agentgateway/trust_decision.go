@@ -62,6 +62,9 @@ func (s *Server) recordCommunicationDecision(ctx context.Context, input communic
 		Approval:      approval,
 		Execution:     observability.TrustDecisionExecution{Status: executionStatus, TargetReached: communicationBoolPointer(targetReached)},
 	}
+	if executionStatus == "unavailable" {
+		decision.Execution.TargetReached = nil
+	}
 	if identity != nil {
 		decision.Identity = &observability.TrustDecisionIdentity{AgentIdentity: identity.Spec.SPIFFEID, AgentIdentityRef: &observability.TrustDecisionResourceRef{Kind: "AgentIdentity", Namespace: input.namespace, Name: identity.ObjectMeta.Name, ResourceVersion: fmt.Sprint(identity.ObjectMeta.ResourceVersion), UID: identity.ObjectMeta.UID}}
 	} else {

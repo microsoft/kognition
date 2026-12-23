@@ -727,6 +727,13 @@ optional circuit breaker. Only Tools declared `idempotent: true` may configure
 more than one retry attempt. Circuit breakers open only after transient target
 errors and fail fast until their cooldown expires.
 
+A caller that cancels or times out stops further retries. If the Tool had
+already returned a result, the gateway still records it, within a five-second
+settlement budget, so a replay with the same invocation ID returns that result.
+If the caller left while the Tool was executing, the outcome is unknown: the
+invocation stays claimed, and a replay reports it as in progress instead of
+executing it again.
+
 The Tool Gateway exposes `/metrics` on its existing HTTP Service port. Enable
 `toolGateway.monitoring.serviceMonitor` and
 `toolGateway.monitoring.prometheusRule` only on clusters with Prometheus

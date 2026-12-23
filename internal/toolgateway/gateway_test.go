@@ -358,6 +358,96 @@ func testRequest() Request {
 	return Request{Namespace: "team-a", Principal: "planner", SubjectKind: "AgentInstance", SubjectName: "planner-r1", ToolName: "crm-update", ToolResourceVersion: 7, Input: map[string]any{"ticket": "42"}}
 }
 
+type cancellationAwareReceipts struct {
+	store.ToolInvocationReceiptStore
+}
+
+func (s cancellationAwareReceipts) CompleteToolInvocation(ctx context.Context, receipt store.ToolInvocationReceipt) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 5*time.Second {
+		return errors.New("unbounded settlement")
+	}
+	return s.ToolInvocationReceiptStore.CompleteToolInvocation(ctx, receipt)
+}
+
+func TestToolResultReplaysAfterCallerDisconnect(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	executor := &gatewayExecutor{before: cancel, output: map[string]any{"updated": true}}
+	ledger := &gatewayLedger{}
+	g := testGateway(t, &gatewayAuthorizer{}, &gatewayQuota{}, executor, ledger, 7)
+	g.receipts = cancellationAwareReceipts{g.receipts}
+	req := testRequest()
+	req.InvocationID = "settle-once"
+	_, first := g.Invoke(ctx, req)
+	restarted := testGateway(t, &gatewayAuthorizer{}, &gatewayQuota{}, executor, ledger, 7)
+	restarted.receipts = g.receipts
+	replay, err := restarted.Invoke(context.Background(), req)
+	if first != nil || err != nil || replay.Output["updated"] != true || executor.calls != 1 || len(ledger.completions) != 1 {
+		t.Fatalf("first=%v replay=%v output=%v calls=%d completions=%d", first, err, replay.Output, executor.calls, len(ledger.completions))
+	}
+}
+
+func TestInterruptedToolExecutionStaysUnconfirmed(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	executor := &gatewayExecutor{before: cancel, err: context.Canceled}
+	ledger := &gatewayLedger{}
+	g := testGateway(t, &gatewayAuthorizer{}, &gatewayQuota{}, executor, ledger, 7)
+	g.receipts = cancellationAwareReceipts{g.receipts}
+	req := testRequest()
+	req.InvocationID = "interrupted"
+	first, err := g.Invoke(ctx, req)
+	_, replayErr := g.Invoke(context.Background(), req)
+	if !errors.Is(err, context.Canceled) || first.ErrorCode != "ToolOutcomeUnconfirmed" || !errors.Is(replayErr, ErrToolInvocationInProgress) || executor.calls != 1 || len(ledger.completions) != 0 {
+		t.Fatalf("err=%v code=%q replay=%v calls=%d completions=%d", err, first.ErrorCode, replayErr, executor.calls, len(ledger.completions))
+	}
+}
+
+func TestGatewayStopsRetriesWhenCallerEnds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want error
+	}{
+		{"parent deadline", context.DeadlineExceeded},
+		{"cancel during transient failure", context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer cancel()
+			executor := &gatewayExecutor{err: &runtime.StructuredToolError{Code: "Busy", Retryable: true}}
+			executor.before = func() {
+				if errors.Is(tc.want, context.Canceled) {
+					cancel()
+				}
+				<-ctx.Done()
+			}
+			g := testGateway(t, &gatewayAuthorizer{}, &gatewayQuota{}, executor, &gatewayLedger{}, 7)
+			policy := &v1alpha1.ToolExecutionPolicy{
+				Idempotent: true, RetryMaxAttempts: 3, Timeout: "10s", MaxConcurrent: 1,
+				CircuitBreaker: &v1alpha1.ToolCircuitBreaker{FailureThreshold: 1, Cooldown: "1m"},
+			}
+			tool := v1alpha1.Tool{
+				ObjectMeta: v1alpha1.ObjectMeta{Name: "crm-update", Namespace: "team-a", ResourceVersion: 7},
+				Spec:       v1alpha1.ToolSpec{ExecutionPolicy: policy},
+			}
+			storeGatewayObject(t, g.store.(*gatewayStore), "Tool", "team-a", "crm-update", tool)
+			_, err := g.Invoke(ctx, testRequest())
+			if !errors.Is(err, tc.want) || executor.calls != 1 {
+				t.Fatalf("calls=%d err=%v, want one call and %v", executor.calls, err, tc.want)
+			}
+			executor.before, executor.err = nil, nil
+			next := testRequest()
+			next.InvocationID = "next"
+			if _, err := g.Invoke(context.Background(), next); err != nil || executor.calls != 2 {
+				t.Fatalf("caller cancellation blocked the next invocation: calls=%d err=%v", executor.calls, err)
+			}
+		})
+	}
+}
+
 func TestGatewayInvokesOnlyAfterDurableAuthorizationRecord(t *testing.T) {
 	authorizer := &gatewayAuthorizer{decision: AuthorizationDecision{GrantRef: "team-a/planner-crm", RoleRefs: []string{"team-a/tool-writer"}, PolicyRefs: []string{"team-a/agent-policy@7"}}}
 	quota := &gatewayQuota{}

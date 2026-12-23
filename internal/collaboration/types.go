@@ -126,20 +126,21 @@ type Content struct {
 
 // Task is one logical unit of work addressed to one member.
 type Task struct {
-	ID        string    `json:"id"`
-	ParentID  string    `json:"parentId,omitempty"`
-	Requester string    `json:"requester,omitempty"` // empty means the trusted executor
-	Recipient string    `json:"recipient"`
-	Depth     int32     `json:"depth"`
-	Required  bool      `json:"required"`
-	Final     bool      `json:"final,omitempty"` // completes the step through finalize
-	Epoch     uint64    `json:"epoch"`
-	State     TaskState `json:"state"`
-	Turns     int32     `json:"turns"`
-	Goal      Content   `json:"goal"`
-	Result    *Content  `json:"result,omitempty"`
-	Reason    string    `json:"reason,omitempty"`
-	ClientOp  string    `json:"clientOp,omitempty"`
+	ID               string    `json:"id"`
+	ParentID         string    `json:"parentId,omitempty"`
+	Requester        string    `json:"requester,omitempty"` // empty means the trusted executor
+	Recipient        string    `json:"recipient"`
+	Depth            int32     `json:"depth"`
+	Required         bool      `json:"required"`
+	Final            bool      `json:"final,omitempty"` // completes the step through finalize
+	Epoch            uint64    `json:"epoch"`
+	State            TaskState `json:"state"`
+	Turns            int32     `json:"turns"`
+	Goal             Content   `json:"goal"`
+	Result           *Content  `json:"result,omitempty"`
+	Reason           string    `json:"reason,omitempty"`
+	ClientOp         string    `json:"clientOp,omitempty"`
+	CompletionReason string    `json:"-"` // Observational only. The AgentJob retains this across restarts.
 
 	// Children are the delegated tasks this task waits for. Delivered lists the
 	// children whose results were already released to this task.
@@ -155,6 +156,9 @@ type Task struct {
 	PayloadRetries int32  `json:"payloadRetries,omitempty"`
 	RetryOf        string `json:"retryOf,omitempty"`
 }
+
+// LastDispatchID identifies the latest member turn, excluding cancellation and transfer preparation.
+func (t Task) LastDispatchID() string { return dispatchID(t.ID, t.Turns) }
 
 // DispatchKind classifies a dispatch intent.
 type DispatchKind string
@@ -248,9 +252,10 @@ type Counters struct {
 
 // Outcome is the pending or final disposition of the activation.
 type Outcome struct {
-	Phase  Phase    `json:"phase"`
-	Reason string   `json:"reason,omitempty"`
-	Result *Content `json:"result,omitempty"`
+	Phase            Phase    `json:"phase"`
+	Reason           string   `json:"reason,omitempty"`
+	Result           *Content `json:"result,omitempty"`
+	CompletionReason string   `json:"-"` // Never change the version-one execution ledger or its size.
 }
 
 // State is the complete, serializable collaboration ledger for one activation.

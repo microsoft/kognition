@@ -126,6 +126,7 @@ function global:kubectl {
         $owner = @{ kind = 'WorkflowRun'; uid = $run.metadata.uid; name = $run.metadata.name }
         $ledger = New-TeamTestLedger $run $failure
         $dispatches = $ledger.dispatches
+        if ($failure -eq 'toomany') { $ledger.dispatches = @(1..33 | ForEach-Object { @{ id = "t$_.1"; recipient = 'writer'; kind = 'Start'; status = 'Reported' } }) }
         if ($command -like 'get configmap *') {
             $key = @('kognition-work',$run.metadata.uid,$run.metadata.name,$step,1) -join "`0"
             Assert-True ($args[2] -ceq ('wfc-' + (& $hash $key).Substring(0,24))) 'Ledger lookup must identify the exact attempt.'
@@ -135,6 +136,7 @@ function global:kubectl {
         if ($failure -eq 'foreign') { $owner.uid = 'other' }
         $jobs = foreach ($d in $dispatches) {
             if ($failure -eq 'missing' -and $d.recipient -eq 'reviewer') { continue }
+            if ($failure -eq 'deletedjob' -and $d.id -eq 't3.1' -and $step -eq 'prepare-answer') { continue }
             $key = @('kognition-work',$run.metadata.uid,$step,1,$d.id) -join "`0"
             $task = $ledger.tasks | Where-Object id -eq $d.taskId
             $prompt = "`nGoal:`n$($task.goal.text)`n"
@@ -143,19 +145,26 @@ function global:kubectl {
                 $prompt += "`n[task $source, member `"$($child.recipient)`", state Succeeded, required=true]`n$($child.result.text)`n"
             }
             if ($failure -eq 'losttext' -and $d.recipient -eq 'writer') { $prompt = $prompt.Replace('Independent check 831','') }
+            if ($failure -eq 'leakedprompt' -and $d.recipient -eq 'reviewer') { $prompt += "`nResults from other members. Synthetic finding 472`n" }
+            if ($failure -eq 'leakedprompt2' -and $d.recipient -eq 'reviewer') { $prompt += "`nResults received from other members so far. Synthetic finding 472`n" }
             @{metadata=@{name=('wfcj-' + (& $hash $key).Substring(0,24));ownerReferences=@($owner); annotations=@{'kognition.dev/collaboration-dispatch'=$d.id}}
               spec=@{agentRef=@{name="wfteam-$($d.recipient)"};input=$prompt}; status=@{phase=$(if ($failure -eq 'memberfailed') {'Failed'} else {'Ready'})}}
         }
         if ($command -like 'get agentjob *') {
+            if ($failure -eq 'jobread') { $global:LASTEXITCODE = 1; return }
             $jobName = $args[2]
             $job = $jobs | Where-Object { $_.metadata.name -ceq $jobName }
-            if (-not $job) { $global:LASTEXITCODE = 1; return }
+            if (-not $job) {
+                if ($args -notcontains '--ignore-not-found') { $global:LASTEXITCODE = 1 }
+                return
+            }
             return ($job | ConvertTo-Json -Depth 10 -Compress)
         }
         if ($failure -eq 'jobsread') { $global:LASTEXITCODE = 1; return }
         $selector = $args[[array]::IndexOf($args,'-l') + 1]
         Assert-True ($selector -ceq "app.kubernetes.io/component=workflow-collaboration,kognition.dev/collaboration-run=$label") 'Do not list historical team jobs.'
-        if ($failure -eq 'legacy') { return '{"items":[]}' }
+        if ($failure -in 'legacy','foreignledger','deletedjob','toomany','jobread') { return '{"items":[]}' }
+        # A run that spanned a controller upgrade: only its first job carries the run label.
         if ($failure -eq 'mixed') { $jobs = @($jobs[0]) }
         return (@{ items = @($jobs) } | ConvertTo-Json -Depth 20 -Compress)
     }
@@ -434,22 +443,34 @@ spec:
     Assert-True (@($runs | Where-Object { $_.metadata.labels.'kognition.dev/sample-qualification' -eq 'collaboration' }).Count -eq 2) 'Qualification runs retain their own evidence label.'
     $global:SampleProfileTestTeamFailure = 'legacy'
     Invoke-AzureSampleCollaborationQualification -Namespace 'kognition-work' -TimeoutSeconds 10
-    $global:SampleProfileTestTeamFailure = 'mixed'
-    Invoke-AzureSampleCollaborationQualification -Namespace 'kognition-work' -TimeoutSeconds 10
     $global:SampleProfileTestTeamFailure = 'correction'
     Invoke-AzureSampleCollaborationQualification -Namespace 'kognition-work' -TimeoutSeconds 10
+    # A run that spanned a controller upgrade reads only the unlabeled jobs by name.
+    $global:SampleProfileTestTeamFailure = 'mixed'
+    $global:SampleProfileTestEvents.Clear()
+    Invoke-AzureSampleCollaborationQualification -Namespace 'kognition-work' -TimeoutSeconds 10
+    $reads = @($global:SampleProfileTestEvents | Where-Object { $_.command -like 'get agentjob wfcj-*' })
+    Assert-True ($reads.Count -eq 6) "Only unlabeled jobs are read by name, not $($reads.Count)."
+    $global:SampleProfileTestTeamFailure = 'toomany'
+    $global:SampleProfileTestEvents.Clear()
+    Assert-Throws { Invoke-AzureSampleCollaborationQualification -Namespace 'kognition-work' -TimeoutSeconds 10 } '*Too many dispatches*'
+    Assert-True (@($global:SampleProfileTestEvents | Where-Object { $_.command -like 'get agentjob wfcj-*' }).Count -eq 0) 'The dispatch limit applies before any named job read.'
     foreach ($case in @(
         @{ failure = 'sibling'; message = '*independent*' },
+        @{ failure = 'leakedprompt'; message = '*independent*' },
+        @{ failure = 'leakedprompt2'; message = '*independent*' },
         @{ failure = 'wronggoal'; message = '*original goal*' },
         @{ failure = 'missinginput'; message = '*both specialist*' },
         @{ failure = 'losttext'; message = '*missing result*' },
         @{ failure = 'unrelated'; message = '*analyst findings*' },
         @{ failure = 'earlyreview'; message = '*ordered review*' },
         @{ failure = 'nohandoff'; message = '*ordered review*' },
+        @{ failure = 'deletedjob'; message = '*dispatch t3.1 lacks a matching Ready job*' },
         @{ failure = 'foreignledger'; message = '*ledger does not belong*' },
+        @{ failure = 'jobread'; message = '*read member AgentJob wfcj-*' },
         @{ failure = 'failed'; message = '*Failed*' },
         @{ failure = 'empty'; message = '*output*' },
-        @{ failure = 'missing'; message = '*Could not read member AgentJob wfcj-*' },
+        @{ failure = 'missing'; message = '*wfteam-reviewer*' },
         @{ failure = 'foreign'; message = '*wfteam-analyst*' },
         @{ failure = 'read'; message = '*read*' },
         @{ failure = 'jobsread'; message = '*read member AgentJobs*' },

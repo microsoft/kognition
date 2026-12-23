@@ -226,7 +226,7 @@ try {
     [IO.File]::WriteAllText($temporary, "# Test settings`nAZURE_CLIENT_SECRET='fake value with = and spaces'`n")
     Assert-Equal (Get-AzureSampleSettings -Path $temporary)['AZURE_CLIENT_SECRET'] 'fake value with = and spaces' 'Quoted environment values are preserved'
 } finally {
-    if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary }
+    if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force }
 }
 
 Write-Output "PASS: Windows/Linux/macOS interpreter and process contracts, bounded-test arguments, fixture upload failure/cleanup safeguards, $modelCount Azure Model bindings, stable resource aliases, Helm settings, environment parsing, and unconfigured compatibility."

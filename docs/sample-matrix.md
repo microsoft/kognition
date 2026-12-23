@@ -145,8 +145,11 @@ nonempty run and team-step output plus successful AgentJobs owned by that exact
 run UID for the analyst, reviewer and writer. The job query uses the ledger's
 `kognition.dev/collaboration-run` label and verifies the full owner UID separately.
 Qualification requires read access to the exact attempt's ledger ConfigMap and
-member AgentJobs. If an older controller omitted the run label on some or all
-jobs, the verifier fetches those jobs by dispatch name instead of listing history.
+member AgentJobs. It takes labeled jobs from the selector and fetches any other
+reported turn's job by name, for at most 32 dispatches, so older controllers and
+runs that spanned an upgrade still qualify. It never lists all historical team
+jobs. A deleted job counts as missing evidence; other read errors fail
+qualification.
 
 For these two samples, qualification checks one successful task per role and
 matches reported dispatches to their owned jobs and actual prompts:
