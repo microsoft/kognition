@@ -65,6 +65,12 @@ hands off to one of them. Members reach each other only through this protocol:
 the AgentService `delegate_to_agent` tool is withheld from collaboration runs, so
 the interactions, limits and ledger cannot be bypassed.
 
+Each turn is a new AgentJob with its own session, so a member does not remember
+earlier turns. When a member continues after delegating, its prompt repeats every
+result it has received so far, not only the latest ones. A coordinator can then
+combine results from different specialists. Each delegation makes later prompts,
+and their token use, larger, so size `limits.maxTokens` accordingly.
+
 Each delegation or handoff edge must also be allowed by an
 `AgentCommunicationPolicy` (default deny). `allowedInteractions` narrows the
 policy but never widens it. The sample defines the policies it needs.
