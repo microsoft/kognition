@@ -144,14 +144,28 @@ WorkflowRun for each team and waits up to 660 seconds per run. It requires
 nonempty run and team-step output plus successful AgentJobs owned by that exact
 run UID for the analyst, reviewer and writer. The job query uses the ledger's
 `kognition.dev/collaboration-run` label and verifies the full owner UID separately.
-If a member has no successful job among the labeled ones, for example because the
-run spanned a controller upgrade or an older controller did not label jobs,
-qualification reads the exact attempt's owned ConfigMap and fetches the remaining
-jobs by name, for at most 32 dispatches. Grant read access to those ConfigMaps for
-this fallback. A deleted job counts as missing evidence; other read errors fail
-qualification. It never lists all historical team jobs.
-Runs and member jobs remain
-available for inspection. Historical qualification runs are excluded from bundle
+Qualification requires read access to the exact attempt's ledger ConfigMap and
+member AgentJobs. It takes labeled jobs from the selector and fetches any other
+reported turn's job by name, for at most 32 dispatches, so older controllers and
+runs that spanned an upgrade still qualify. It never lists all historical team
+jobs. A deleted job counts as missing evidence; other read errors fail
+qualification.
+
+For these two samples, qualification checks one successful task per role and
+matches reported dispatches to their owned jobs and actual prompts:
+
+- Parallel branches must independently receive the original goal. The writer
+  must receive that goal and both labeled results. A controller that drops the
+  synthesis goal fails this check even if the writer reconstructs the request.
+- The Supervisor writer must receive the analysis before requesting review.
+  The reviewer goal must include the analyst's findings verbatim apart from
+  whitespace. A paraphrase does not qualify. The final writer turn must receive
+  the review. Payload corrections may repeat a handoff.
+- The writer's result must match the ledger outcome, step and published output.
+  This verifies delivery, not factual accuracy or whether the model used the
+  evidence correctly. It does not change workflow execution or retry model calls.
+
+Runs and member jobs remain available for inspection. Historical qualification runs are excluded from bundle
 readiness, including older runs that retain the bundle label, so failures do not
 block retries. This executes real model calls and consumes tokens.
 A supervisor that finishes without exercising both specialists fails

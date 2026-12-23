@@ -109,7 +109,11 @@ when collaboration is enabled, together with their member Agents and
 ModelGrants. For release qualification, use `samples-full-qualify` instead of
 manually applying every manifest. It requires executor and collaboration
 capabilities before writes, installs the bundle and verifies real parallel and
-supervisor runs, including successful execution of all three members. See
+supervisor runs. It checks the actual member prompts against the run ledger,
+including independent branch inputs, ordered review and final result delivery.
+Run `go test ./internal/collaboration/jobtransport -run TestSampleTeamInformationFlow`
+from the repository root with PowerShell 7 for an offline check using the sample
+manifests, real dispatch code and synthetic replies. See
 [local Agent Team qualification](../../docs/sample-matrix.md#require-local-agent-team-qualification)
 for profile prerequisites, token costs and retained run evidence.
 
