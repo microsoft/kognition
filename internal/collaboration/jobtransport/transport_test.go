@@ -297,7 +297,7 @@ func TestSupervisorCorrectsMalformedDelegationBeforeReviewerDispatch(t *testing.
 		return string(raw)
 	}
 	writerTurns, reviewerJobs := 0, 0
-	const final = "Scientific article: LLMs can support conjecture exploration; proof requires verification."
+	const final = `{"summary":"kognition.collaboration/v1","result":"proof requires verification"}`
 	for pass := 0; pass < 12; pass++ {
 		st, finished, err := d.Step(ctx)
 		if err != nil {

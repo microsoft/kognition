@@ -131,6 +131,12 @@ subject to the step timeout, content limit and dispatch authorization.
 
 JSON validation remains strict: code fences, XML tags, trailing data, unknown
 fields and invalid operation shapes are rejected, not stripped or executed.
+A plain-text reply is read as coordination when it is valid JSON whose top level,
+or array item, has a `schemaVersion` starting `kognition.collaboration/`. If the
+reply is not valid JSON, any object member like that, for example inside a code
+fence, before trailing text or in a truncated envelope, also sends it to strict
+validation. Prose that mentions the protocol, and valid JSON that only nests it,
+is published unchanged.
 Only completed text or coordination replies rejected by content or coordination
 validation are eligible for correction. Execution failures, refusals, ambiguous
 sends, cancellation, external wire-response violations and engine-level
