@@ -92,6 +92,9 @@ function global:kubectl {
             $i++
             @{ id = "t$i.1"; recipient = $_; kind = 'Start'; status = 'Reported' }
         }
+        # An earlier writer turn whose job was deleted after the ledger recorded it.
+        if ($failure -eq 'deletedjob') { $dispatches = @(@{ id = 't0.1'; recipient = 'writer'; kind = 'Start'; status = 'Reported' }) + $dispatches }
+        if ($failure -eq 'toomany') { $dispatches = @(1..33 | ForEach-Object { @{ id = "t$_.1"; recipient = 'writer'; kind = 'Start'; status = 'Reported' } }) }
         if ($command -like 'get configmap *') {
             $key = @('kognition-work',$run.metadata.uid,$run.metadata.name,$step,1) -join "`0"
             Assert-True ($args[2] -ceq ('wfc-' + (& $hash $key).Substring(0,24))) 'Ledger lookup must identify the exact attempt.'
@@ -101,19 +104,27 @@ function global:kubectl {
         if ($failure -eq 'foreign') { $owner.uid = 'other' }
         $jobs = foreach ($d in $dispatches) {
             if ($failure -eq 'missing' -and $d.recipient -eq 'reviewer') { continue }
+            if ($failure -eq 'deletedjob' -and $d.id -eq 't0.1') { continue }
             $key = @('kognition-work',$run.metadata.uid,$step,1,$d.id) -join "`0"
             @{metadata=@{name=('wfcj-' + (& $hash $key).Substring(0,24));ownerReferences=@($owner)}
               spec=@{agentRef=@{name="wfteam-$($d.recipient)"}}; status=@{phase=$(if ($failure -eq 'memberfailed') {'Failed'} else {'Ready'})}}
         }
         if ($command -like 'get agentjob *') {
+            if ($failure -eq 'jobread') { $global:LASTEXITCODE = 1; return }
             $jobName = $args[2]
             $job = $jobs | Where-Object { $_.metadata.name -ceq $jobName }
+            if (-not $job) {
+                if ($args -notcontains '--ignore-not-found') { $global:LASTEXITCODE = 1 }
+                return
+            }
             return ($job | ConvertTo-Json -Depth 10 -Compress)
         }
         if ($failure -eq 'jobsread') { $global:LASTEXITCODE = 1; return }
         $selector = $args[[array]::IndexOf($args,'-l') + 1]
         Assert-True ($selector -ceq "app.kubernetes.io/component=workflow-collaboration,kognition.dev/collaboration-run=$label") 'Do not list historical team jobs.'
-        if ($failure -in 'legacy','foreignledger') { return '{"items":[]}' }
+        if ($failure -in 'legacy','foreignledger','deletedjob','toomany','jobread') { return '{"items":[]}' }
+        # A run that spanned a controller upgrade: only the later writer job carries the run label.
+        if ($failure -eq 'upgraded') { $jobs = @($jobs | Where-Object { $_.spec.agentRef.name -eq 'wfteam-writer' }) }
         return (@{ items = @($jobs) } | ConvertTo-Json -Depth 20 -Compress)
     }
     if ($command -like 'rollout status*') {
@@ -392,7 +403,22 @@ spec:
     $global:SampleProfileTestTeamFailure = 'legacy'
     Invoke-AzureSampleCollaborationQualification -Namespace 'kognition-work' -TimeoutSeconds 10
     foreach ($case in @(
+        @{ failure = 'upgraded'; namedReads = 4 },
+        @{ failure = 'deletedjob'; namedReads = 8 }
+    )) {
+        $global:SampleProfileTestTeamFailure = $case.failure
+        $global:SampleProfileTestEvents.Clear()
+        Invoke-AzureSampleCollaborationQualification -Namespace 'kognition-work' -TimeoutSeconds 10
+        $reads = @($global:SampleProfileTestEvents | Where-Object { $_.command -like 'get agentjob wfcj-*' })
+        Assert-True ($reads.Count -eq $case.namedReads) "$($case.failure) reads only unlabeled jobs by name, not $($reads.Count)."
+    }
+    $global:SampleProfileTestTeamFailure = 'toomany'
+    $global:SampleProfileTestEvents.Clear()
+    Assert-Throws { Invoke-AzureSampleCollaborationQualification -Namespace 'kognition-work' -TimeoutSeconds 10 } '*Too many dispatches*'
+    Assert-True (@($global:SampleProfileTestEvents | Where-Object { $_.command -like 'get agentjob wfcj-*' }).Count -eq 0) 'The dispatch limit applies before any named job read.'
+    foreach ($case in @(
         @{ failure = 'foreignledger'; message = '*ledger does not belong*' },
+        @{ failure = 'jobread'; message = '*read member AgentJob wfcj-*' },
         @{ failure = 'failed'; message = '*Failed*' },
         @{ failure = 'empty'; message = '*output*' },
         @{ failure = 'missing'; message = '*wfteam-reviewer*' },
