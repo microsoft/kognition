@@ -20,8 +20,34 @@ type Workflow struct {
 	Status            WorkflowStatus `json:"status,omitempty"`
 }
 
+// WorkflowOutputContract checks the published WorkflowRun output without affecting execution.
+type WorkflowOutputContract struct {
+	// +kubebuilder:validation:Enum=JSON
+	Format string `json:"format"`
+	// RequiredFields names exact top-level keys. Null values count as present.
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MaxLength=128
+	// +kubebuilder:validation:items:MinLength=1
+	// +optional
+	RequiredFields []string `json:"requiredFields,omitempty"`
+}
+
+// WorkflowOutputValidation reports structural checks independently of the run phase.
+type WorkflowOutputValidation struct {
+	// +kubebuilder:validation:Enum=Passed;Failed
+	Status string `json:"status"`
+	Reason string `json:"reason"`
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MaxLength=128
+	// +optional
+	MissingFields []string `json:"missingFields,omitempty"`
+}
+
 // WorkflowSpec defines the desired state of a Workflow.
 type WorkflowSpec struct {
+	// +optional
+	OutputContract *WorkflowOutputContract `json:"outputContract,omitempty"`
+
 	// Steps defines the workflow steps (agent invocations).
 	Steps []WorkflowStep `json:"steps"`
 
@@ -347,6 +373,9 @@ type WorkflowRunSpec struct {
 
 // WorkflowRunStatus describes the observed state of a WorkflowRun.
 type WorkflowRunStatus struct {
+	// +optional
+	Validation *WorkflowOutputValidation `json:"validation,omitempty"`
+
 	// Phase is the current lifecycle phase.
 	// +optional
 	Phase string `json:"phase,omitempty"`

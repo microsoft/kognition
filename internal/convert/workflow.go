@@ -4,6 +4,8 @@
 package convert
 
 import (
+	"slices"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	k8s "github.com/kognition-ai/kognition/api/k8s/v1alpha1"
@@ -157,6 +159,9 @@ func WorkflowRunToK8s(in *api.WorkflowRun) *k8s.WorkflowRun {
 			ApprovalRecords: workflowApprovalRecordsToK8s(in.Status.ApprovalRecords),
 		},
 	}
+	if v := in.Status.Validation; v != nil {
+		out.Status.Validation = &k8s.WorkflowOutputValidation{Status: v.Status, Reason: v.Reason, MissingFields: slices.Clone(v.MissingFields)}
+	}
 	if in.Status.SnapshotSpec != nil {
 		out.Status.SnapshotSpec = workflowSpecToK8s(in.Status.SnapshotSpec)
 	}
@@ -187,6 +192,9 @@ func WorkflowRunFromK8s(in *k8s.WorkflowRun) *api.WorkflowRun {
 			Output:          in.Status.Output,
 			ApprovalRecords: workflowApprovalRecordsFromK8s(in.Status.ApprovalRecords),
 		},
+	}
+	if v := in.Status.Validation; v != nil {
+		out.Status.Validation = &api.WorkflowOutputValidation{Status: v.Status, Reason: v.Reason, MissingFields: slices.Clone(v.MissingFields)}
 	}
 	if in.Status.SnapshotSpec != nil {
 		out.Status.SnapshotSpec = workflowSpecFromK8s(in.Status.SnapshotSpec)
@@ -294,6 +302,9 @@ func workflowSpecToK8s(in *api.WorkflowSpec) *k8s.WorkflowSpec {
 		MemoryClaim:           workflowMemoryClaimToK8s(in.MemoryClaim),
 		MemoryRetentionPolicy: k8s.WorkflowMemoryRetentionPolicy(in.MemoryRetentionPolicy),
 	}
+	if c := in.OutputContract; c != nil {
+		out.OutputContract = &k8s.WorkflowOutputContract{Format: c.Format, RequiredFields: slices.Clone(c.RequiredFields)}
+	}
 	if in.Emergent != nil {
 		out.Emergent = &k8s.WorkflowEmergentSpec{
 			Enabled: in.Emergent.Enabled,
@@ -358,6 +369,9 @@ func workflowSpecFromK8s(in *k8s.WorkflowSpec) *api.WorkflowSpec {
 		HistoryLimit:          in.HistoryLimit,
 		MemoryClaim:           workflowMemoryClaimFromK8s(in.MemoryClaim),
 		MemoryRetentionPolicy: api.WorkflowMemoryRetentionPolicy(in.MemoryRetentionPolicy),
+	}
+	if c := in.OutputContract; c != nil {
+		out.OutputContract = &api.WorkflowOutputContract{Format: c.Format, RequiredFields: slices.Clone(c.RequiredFields)}
 	}
 	if in.Emergent != nil {
 		out.Emergent = &api.WorkflowEmergentSpec{

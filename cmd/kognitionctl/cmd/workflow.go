@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/kognition-ai/kognition/api/v1alpha1"
 )
 
 var workflowCmd = &cobra.Command{
@@ -25,7 +27,8 @@ var workflowLogsCmd = &cobra.Command{
 	Use:   "logs <run-name>",
 	Short: "Show timeline of step executions for a workflow run",
 	Long: `Display the per-step timeline of a WorkflowRun, including phase, attempts,
-start/finish timestamps, and duration. Step rows are derived from the child
+start/finish timestamps, and duration. Output validation is shown separately
+when configured and reported. Step rows are derived from the child
 AgentJobs whose ownerReferences point at the WorkflowRun.`,
 	Args: cobra.ExactArgs(1),
 	RunE: runWorkflowLogs,
@@ -51,6 +54,7 @@ type workflowRunDoc struct {
 			StartedAt        *time.Time `json:"startedAt,omitempty"`
 			NextRetryAt      *time.Time `json:"nextRetryAt,omitempty"`
 		} `json:"stepStatuses"`
+		Validation *v1alpha1.WorkflowOutputValidation `json:"validation,omitempty"`
 	} `json:"status"`
 }
 
@@ -181,6 +185,12 @@ func runWorkflowLogs(_ *cobra.Command, args []string) error {
 	})
 
 	_, _ = fmt.Fprintf(os.Stdout, "WorkflowRun: %s/%s   Phase: %s\n\n", run.Metadata.Namespace, run.Metadata.Name, run.Status.Phase)
+	if v := run.Status.Validation; v != nil {
+		_, _ = fmt.Fprintf(os.Stdout, "Output validation: %s (%s)\n", v.Status, v.Reason)
+		if len(v.MissingFields) != 0 {
+			_, _ = fmt.Fprintf(os.Stdout, "Missing fields: %q\n", v.MissingFields)
+		}
+	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "STEP\tPHASE\tATTEMPTS\tSTARTED\tFINISHED\tDURATION\tMODEL STOP")
 	for _, r := range rows {
