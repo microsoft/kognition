@@ -155,6 +155,15 @@ go test -race .\internal\studiohosted\...
 go test .\cmd\kognitionctl\cmd -run 'Hosted'
 go test .\internal\traceability -run HostedStudio
 
+# Output contracts end to end (ADR-0036): a real kube-apiserver with the shipped
+# CRDs, the production controllers and external dispatcher, the real Python agent
+# runtime and Model Gateway, and a fake model provider that records every request.
+# Needs the envtest binaries and a Python with runtime/agent/requirements.txt.
+# CI runs it in the integration-test job, where a missing dependency fails it.
+$env:KUBEBUILDER_ASSETS = (setup-envtest use 1.30.x -p path)
+$env:KOGNITION_E2E_PYTHON = (Get-Command python).Source
+go test -tags integration -count=1 .\tests\e2e
+
 # The same roles on a disposable kind cluster with two credential types (a client
 # certificate from the CSR API and a ServiceAccount token), through install, a
 # helm upgrade that aggregates into the built-in view and edit roles, an upgrade
