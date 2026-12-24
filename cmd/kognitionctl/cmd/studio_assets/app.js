@@ -1779,7 +1779,9 @@ function renderAgentBuilder(host) {
   }, false, true));
 
   // ---- Output contract ----
-  host.appendChild(outputContractSection(a.spec, "The default for direct calls to this Agent (Studio chat, AgentJobs and instances). Kognition asks the model for this format, then checks the reply. Workflow steps and team members are not affected."));
+  host.appendChild(outputContractSection(a.spec, state.mode === "kubernetes"
+    ? "The default for direct calls to this Agent (Studio chat, AgentJobs and instances). Kognition asks the model for this format, then checks the reply. Workflow steps and team members are not affected."
+    : "The default for AgentJobs that use this Agent. Standalone mode checks their output but does not yet ask the model for the format, and chat replies are not checked."));
 
   // ---- Autonomy ----
   host.appendChild(section("Autonomy", "Autonomy class that governs this agent.", (body) => {
@@ -3020,7 +3022,9 @@ function renderWorkflowBuilder(host) {
     body.appendChild(kvField("Parameters", wf.spec.parameters || {}, (m) => { wf.spec.parameters = Object.keys(m).length ? m : undefined; markDirty(); }));
   }, true));
 
-  host.appendChild(outputContractSection(wf.spec, "Kognition asks the step that writes the final output for this format, then checks the result. It never changes the run's phase or retries."));
+  host.appendChild(outputContractSection(wf.spec, state.mode === "kubernetes"
+    ? "Kognition asks the step that writes the final output for this format, then checks the result. It never changes the run's phase or retries."
+    : "Standalone mode checks the final output but does not yet ask the model for the format. It never changes the run's phase or retries."));
 
   host.appendChild(section("Budgets", "Hard limits on workflow execution.", (body) => {
     wf.spec.budgets = wf.spec.budgets || {};

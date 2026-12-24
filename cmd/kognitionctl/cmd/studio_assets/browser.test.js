@@ -388,6 +388,25 @@ test("Workflow output contract is optional and deploys literal JSON keys", async
   expect(mutations[0].body.spec.outputContract).toEqual({ format: "JSON", requiredFields: ["summary.title"], validateOnly: true });
 });
 
+for (const [mode, promise] of [["kubernetes", "Kognition asks the model for this format"], ["standalone", "does not yet ask the model"]]) {
+  test(`Agent output contract is edited in the ${mode} builder and says what it does`, async ({ page }) => {
+    const agent = { apiVersion: "kognition.dev/v1alpha1", kind: "Agent",
+      metadata: { name: "support", namespace: "default", resourceVersion: "1" },
+      spec: { modelRef: { name: "model" }, instructions: { inline: "Help." } } };
+    const mutations = await authoringAPI(page, { mode, records: [agent] });
+    await openResource(page, "agents", "support");
+    const contract = builderSection(page, "Output contract");
+    await contract.locator("summary").click();
+    await expect(contract.locator(".section-desc")).toContainText(promise);
+    await contract.getByLabel("Final output check").selectOption("JSON");
+    await contract.getByRole("button", { name: "+ add entry" }).click();
+    await contract.getByRole("textbox", { name: "Required top-level keys: entry 1", exact: true }).fill("summary");
+    await page.locator("#btn-deploy").click();
+    await expect.poll(() => mutations.length).toBe(1);
+    expect(mutations[0].body.spec.outputContract).toEqual({ format: "JSON", requiredFields: ["summary"] });
+  });
+}
+
 test("Agent run can ask for JSON and shows how it was checked", async ({ page }) => {
   const agent = { apiVersion: "kognition.dev/v1alpha1", kind: "Agent",
     metadata: { name: "support", namespace: "default" }, spec: { modelRef: { name: "model" } } };
