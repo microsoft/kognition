@@ -88,6 +88,8 @@ through the action API (Agent defaults apply).
   Set `validateOnly: true` to keep the earlier behavior.
 - Output can still fail: a token limit can cut it short, a model can refuse,
   and neither mechanism guarantees the required keys.
-- A provider that refuses JSON mode costs one rejected request per turn.
+- A provider that refuses JSON mode costs one rejected request per invocation.
+- `AgentJob` authorization treats a changed contract like a changed input,
+  because its required keys reach the model.
 - Custom external runtimes receive the contract in the invocation body and may
   ignore it. The check still runs.

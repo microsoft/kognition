@@ -239,9 +239,9 @@ apply updated CRDs with `kubectl apply` when upgrading an existing cluster.
 
 Set `spec.outputContract` on a Workflow or choose **Output contract** in Studio
 to ask for a JSON object and check the run's published output. Only the step that
-writes the output is asked: the team step itself needs a `Parallel` synthesizer
-for that. See [output contracts](output-contracts.md) for the fields, results and
-what each team strategy supports.
+writes the output is asked. When that is a team step, only a `Parallel`
+synthesizer is asked; other strategies are checked but not yet asked. See
+[output contracts](output-contracts.md) for the fields and results.
 
 ```yaml
 spec:

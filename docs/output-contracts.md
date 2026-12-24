@@ -29,7 +29,7 @@ types, facts or quality are checked. The design is recorded in
 | A Workflow or WorkflowRun | `spec.outputContract` on the Workflow, or **Output contract** in the Studio workflow editor | The step that writes the output |
 | One `AgentJob` | `spec.outputContract` | That job |
 | An Agent in Studio | **Reply as a JSON object** above the chat (Kubernetes mode) | That message |
-| An Agent every time | `spec.outputContract` on the Agent, or **Output contract** in the Studio agent editor | Every direct call |
+| An Agent every time | `spec.outputContract` on the Agent, or **Output contract** in the Studio agent editor | Every direct call on a [covered path](#what-is-covered) |
 
 ```yaml
 apiVersion: kognition.dev/v1alpha1
@@ -50,7 +50,9 @@ spec:
 1. A contract given for the call (the `AgentJob`, the Studio chat option or the
    Workflow) wins.
 2. Otherwise the Agent's `spec.outputContract` applies to **direct calls only**:
-   Studio chat, `AgentJob` and `AgentInstance`.
+   `AgentJob`, `AgentInstance`, and chat from Studio or `kognitionctl chat` in
+   Kubernetes mode. Evaluation runs and Solutions create `AgentJob`s, so they
+   use it too.
 3. Workflow steps and team members **never** use the Agent's default. Only the
    Workflow's contract applies to them.
 
@@ -97,7 +99,8 @@ have it:
 
 If a provider or the Model Gateway refuses JSON mode (for example, an older
 deployment or a [model invocation profile](model-invocation-profiles.md) that
-forbids structured output), the same turn continues with the instruction only.
+forbids structured output), the turn continues with the instruction only, and so
+does the rest of that invocation.
 
 ## Read the result
 
@@ -111,8 +114,9 @@ validation:
   formatRequest: JSONMode         # JSONMode, Instruction or absent
 ```
 
-Studio shows it under the run or reply, and `kognitionctl workflow logs` prints
-it for workflow runs.
+Studio shows it under a workflow run or a chat reply, and
+`kognitionctl workflow logs` prints it for workflow runs. For an `AgentJob`, read
+it with `kubectl get agentjob <name> -o jsonpath='{.status.validation}'`.
 
 | `reason` | Meaning |
 | --- | --- |
@@ -122,8 +126,9 @@ it for workflow runs.
 | `MissingRequiredFields` | See `missingFields`. |
 | `MissingTerminalOutput` | No step that writes the output produced any. |
 
-`formatRequest` is absent with `validateOnly: true`, and on the paths listed
-under [what is not covered yet](#what-is-covered).
+`formatRequest` is absent with `validateOnly: true`, with
+`MissingTerminalOutput`, and on the paths listed under
+[what is covered](#what-is-covered) that do not ask the model yet.
 
 A missing `validation` means nothing was checked, not that the output passed.
 Failed executions, unfinished runs and runs without a contract have none.
@@ -167,9 +172,13 @@ model call.
 
 ## Upgrade
 
-Apply the updated CRDs (Helm does not upgrade them), and deploy the controller,
-Model Gateway and agent runtime images from the same release. Previously
-completed runs are not checked again.
+Apply the updated CRDs (Helm does not upgrade them) and deploy every Kognition
+image from the same release. Previously completed runs are not checked again.
+
+If you roll images one at a time, upgrade the Model Gateway before the agent
+runtimes, and roll it back after them. An older gateway reports a refused JSON
+mode as an outage, so a newer runtime would retry and then fail the run instead
+of continuing with the instruction.
 
 A Workflow that already has `outputContract` will now ask its last step for the
 format. Set `validateOnly: true` to keep the earlier, check-only behavior.
