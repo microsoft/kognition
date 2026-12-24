@@ -10,7 +10,6 @@ import (
 	"reflect"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/kognition-ai/kognition/api/v1alpha1"
 	"github.com/kognition-ai/kognition/internal/runtimeapproval"
@@ -75,22 +74,7 @@ func (v *WorkflowValidator) Validate(_ context.Context, req *Request) *Response 
 		}
 	}
 
-	if contract := wf.Spec.OutputContract; contract != nil {
-		if contract.Format != "JSON" {
-			errs = append(errs, "spec.outputContract.format must be JSON")
-		}
-		if len(contract.RequiredFields) > 64 {
-			errs = append(errs, "spec.outputContract.requiredFields allows at most 64 fields")
-		} else {
-			seen := make(map[string]bool)
-			for i, name := range contract.RequiredFields {
-				if strings.TrimSpace(name) == "" || utf8.RuneCountInString(name) > 128 || seen[name] {
-					errs = append(errs, fmt.Sprintf("spec.outputContract.requiredFields[%d] must be unique, nonblank and at most 128 characters", i))
-				}
-				seen[name] = true
-			}
-		}
-	}
+	errs = append(errs, outputContractErrors("spec.outputContract", wf.Spec.OutputContract)...)
 
 	// At least one step must exist.
 	if len(wf.Spec.Steps) == 0 {

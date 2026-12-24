@@ -11,6 +11,9 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+
+	"github.com/kognition-ai/kognition/api/v1alpha1"
+	"github.com/kognition-ai/kognition/internal/controller"
 )
 
 type interactiveAgentResult struct {
@@ -19,6 +22,7 @@ type interactiveAgentResult struct {
 	TokenUsage      map[string]any
 	ToolCalls       int64
 	ToolCallsDetail []map[string]any
+	Validation      *v1alpha1.OutputValidation
 }
 
 // invokeInteractiveAgentK8s starts one chat turn. When the cluster serves the action API it goes there,
@@ -26,17 +30,25 @@ type interactiveAgentResult struct {
 // client needs no right on apiservices, and an unavailable action API is an error and never a reason to
 // fall back (ADR-0035, decisions 6 and 7). Without the action API it creates and reads an AgentInstance.
 func invokeInteractiveAgentK8s(ctx context.Context, namespace, agentName, message, conversationID, createdBy string) (interactiveAgentResult, error) {
+	return invokeAgentWithContract(ctx, namespace, agentName, message, conversationID, createdBy, nil)
+}
+
+// invokeAgentWithContract is invokeInteractiveAgentK8s with an output contract for this turn only.
+func invokeAgentWithContract(ctx context.Context, namespace, agentName, message, conversationID, createdBy string, contract *v1alpha1.OutputContract) (interactiveAgentResult, error) {
 	listed, err := actionAPIListed(ctx)
 	if err != nil {
 		return interactiveAgentResult{}, fmt.Errorf("find out whether this cluster serves the Kognition action API: %w", err)
 	}
 	if listed {
+		if contract != nil {
+			return interactiveAgentResult{}, fmt.Errorf("this cluster serves the action API, which does not take an output contract per call; set spec.outputContract on the Agent instead")
+		}
 		return invokeThroughActionAPI(ctx, namespace, agentName, message, conversationID)
 	}
-	return invokeThroughInstances(ctx, namespace, agentName, message, conversationID, createdBy)
+	return invokeThroughInstances(ctx, namespace, agentName, message, conversationID, createdBy, contract)
 }
 
-func invokeThroughInstances(ctx context.Context, namespace, agentName, message, conversationID, createdBy string) (interactiveAgentResult, error) {
+func invokeThroughInstances(ctx context.Context, namespace, agentName, message, conversationID, createdBy string, contract *v1alpha1.OutputContract) (interactiveAgentResult, error) {
 	revision, err := interactiveAgentRevision(ctx, namespace, agentName)
 	if err != nil {
 		return interactiveAgentResult{}, explainChatForbidden(err, namespace, "get", "agents", "read the Agent it will talk to")
@@ -45,6 +57,13 @@ func invokeThroughInstances(ctx context.Context, namespace, agentName, message, 
 	sessionContext := map[string]any{"input": message}
 	if conversationID != "" {
 		sessionContext["conversation_id"] = conversationID
+	}
+	if contract != nil {
+		raw, err := json.Marshal(contract)
+		if err != nil {
+			return interactiveAgentResult{}, fmt.Errorf("encode output contract: %w", err)
+		}
+		sessionContext[controller.OutputContractContextKey] = string(raw)
 	}
 	obj := map[string]any{
 		"apiVersion": "kognition.dev/v1alpha1",
@@ -101,13 +120,14 @@ func awaitInvocation(ctx context.Context, what string, read func(context.Context
 		}
 		var instance struct {
 			Status struct {
-				Phase           string           `json:"phase"`
-				SessionID       string           `json:"sessionID"`
-				Output          string           `json:"output"`
-				TokenUsage      map[string]any   `json:"tokenUsage"`
-				ToolCalls       int64            `json:"toolCalls"`
-				ToolCallsDetail []map[string]any `json:"toolCallsDetail"`
-				Conditions      []chatCondition  `json:"conditions"`
+				Phase           string                     `json:"phase"`
+				SessionID       string                     `json:"sessionID"`
+				Output          string                     `json:"output"`
+				TokenUsage      map[string]any             `json:"tokenUsage"`
+				ToolCalls       int64                      `json:"toolCalls"`
+				ToolCallsDetail []map[string]any           `json:"toolCallsDetail"`
+				Validation      *v1alpha1.OutputValidation `json:"validation"`
+				Conditions      []chatCondition            `json:"conditions"`
 			} `json:"status"`
 		}
 		if err := json.Unmarshal(raw, &instance); err != nil {
@@ -131,6 +151,7 @@ func awaitInvocation(ctx context.Context, what string, read func(context.Context
 				TokenUsage:      instance.Status.TokenUsage,
 				ToolCalls:       instance.Status.ToolCalls,
 				ToolCallsDetail: instance.Status.ToolCallsDetail,
+				Validation:      instance.Status.Validation,
 			}, nil
 		case "failed":
 			return interactiveAgentResult{}, fmt.Errorf("%s", failureMessage(instance.Status.Conditions))

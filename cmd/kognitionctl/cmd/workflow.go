@@ -54,7 +54,7 @@ type workflowRunDoc struct {
 			StartedAt        *time.Time `json:"startedAt,omitempty"`
 			NextRetryAt      *time.Time `json:"nextRetryAt,omitempty"`
 		} `json:"stepStatuses"`
-		Validation *v1alpha1.WorkflowOutputValidation `json:"validation,omitempty"`
+		Validation *v1alpha1.OutputValidation `json:"validation,omitempty"`
 	} `json:"status"`
 }
 
@@ -189,6 +189,9 @@ func runWorkflowLogs(_ *cobra.Command, args []string) error {
 		_, _ = fmt.Fprintf(os.Stdout, "Output validation: %s (%s)\n", v.Status, v.Reason)
 		if len(v.MissingFields) != 0 {
 			_, _ = fmt.Fprintf(os.Stdout, "Missing fields: %q\n", v.MissingFields)
+		}
+		if v.FormatRequest != "" {
+			_, _ = fmt.Fprintf(os.Stdout, "Format requested with: %s\n", v.FormatRequest)
 		}
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)

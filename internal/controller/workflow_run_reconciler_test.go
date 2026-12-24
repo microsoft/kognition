@@ -371,7 +371,7 @@ func TestWorkflowRunFallbackDoesNotValidateIntermediateDraft(t *testing.T) {
 		es := newEventMemStore()
 		wf := makeWorkflow("default", "review")
 		if contracted {
-			wf.Spec.OutputContract = &v1alpha1.WorkflowOutputContract{Format: "JSON", RequiredFields: []string{"summary"}}
+			wf.Spec.OutputContract = &v1alpha1.OutputContract{Format: "JSON", RequiredFields: []string{"summary"}}
 		}
 		storeWorkflow(t, es.memStore, wf)
 		storeWorkflowRun(t, es, makeWorkflowRun("default", "probe", "review"))
@@ -386,9 +386,9 @@ func TestWorkflowRunFallbackDoesNotValidateIntermediateDraft(t *testing.T) {
 		markWorkflowRunStepReady(t, es, "default", "probe", "execute", "")
 		reconcileRunN(t, r, "default", "probe", 5)
 		got := getWorkflowRun(t, es, "default", "probe").Status
-		var want *v1alpha1.WorkflowOutputValidation
+		var want *v1alpha1.OutputValidation
 		if contracted {
-			want = &v1alpha1.WorkflowOutputValidation{Status: "Failed", Reason: "MissingTerminalOutput"}
+			want = &v1alpha1.OutputValidation{Status: "Failed", Reason: "MissingTerminalOutput"}
 		}
 		if got.Phase != v1alpha1.PhaseReady || got.Output != draft || !reflect.DeepEqual(got.Validation, want) {
 			t.Fatalf("contract=%t phase=%s output=%s validation=%+v", contracted, got.Phase, got.Output, got.Validation)
@@ -397,9 +397,9 @@ func TestWorkflowRunFallbackDoesNotValidateIntermediateDraft(t *testing.T) {
 }
 
 func TestWorkflowRunOutputSelection(t *testing.T) {
-	contract := &v1alpha1.WorkflowOutputContract{Format: "JSON"}
-	missing := &v1alpha1.WorkflowOutputValidation{Status: "Failed", Reason: "MissingTerminalOutput"}
-	passed := &v1alpha1.WorkflowOutputValidation{Status: "Passed", Reason: "ContractSatisfied"}
+	contract := &v1alpha1.OutputContract{Format: "JSON"}
+	missing := &v1alpha1.OutputValidation{Status: "Failed", Reason: "MissingTerminalOutput"}
+	passed := &v1alpha1.OutputValidation{Status: "Passed", Reason: "ContractSatisfied"}
 	step := func(name, output string) v1alpha1.WorkflowStepStatus {
 		return v1alpha1.WorkflowStepStatus{Name: name, Phase: v1alpha1.PhaseReady, Output: output}
 	}
@@ -410,7 +410,7 @@ func TestWorkflowRunOutputSelection(t *testing.T) {
 		edges      []v1alpha1.WorkflowEdge
 		statuses   []v1alpha1.WorkflowStepStatus
 		output     string
-		validation *v1alpha1.WorkflowOutputValidation
+		validation *v1alpha1.OutputValidation
 	}{
 		{"any populated terminal wins", []string{"plan", "left", "right"}, fork,
 			[]v1alpha1.WorkflowStepStatus{step("plan", `{"draft":1}`), step("left", ""), step("right", `{"final":1}`)}, `{"final":1}`, passed},
@@ -433,12 +433,12 @@ func TestWorkflowRunOutputSelection(t *testing.T) {
 }
 
 func TestWorkflowRunObjectOnlyContract(t *testing.T) {
-	contract := &v1alpha1.WorkflowOutputContract{Format: "JSON"}
-	if got := validateWorkflowOutput(contract, `{}`); got == nil || got.Status != "Passed" {
+	contract := &v1alpha1.OutputContract{Format: "JSON"}
+	if got := validateOutput(contract, `{}`); got == nil || got.Status != "Passed" {
 		t.Fatalf("empty object should satisfy a shape-only contract: %+v", got)
 	}
 	for _, output := range []string{"", "   ", `{"nested":{"k":1,"k":2}}`, "```json\n{}\n```"} {
-		if got := validateWorkflowOutput(contract, output); got == nil || got.Status != "Failed" || got.Reason != "InvalidJSON" {
+		if got := validateOutput(contract, output); got == nil || got.Status != "Failed" || got.Reason != "InvalidJSON" {
 			t.Errorf("invalid output %q: %+v", output, got)
 		}
 	}
@@ -460,7 +460,7 @@ func TestWorkflowRunOutputContract(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			es := newEventMemStore()
 			wf := makeWorkflow("default", "review")
-			wf.Spec.OutputContract = &v1alpha1.WorkflowOutputContract{Format: "JSON", RequiredFields: []string{"summary", "score"}}
+			wf.Spec.OutputContract = &v1alpha1.OutputContract{Format: "JSON", RequiredFields: []string{"summary", "score"}}
 			storeWorkflow(t, es.memStore, wf)
 			storeWorkflowRun(t, es, makeWorkflowRun("default", "run-review", "review"))
 			r := NewWorkflowRunReconciler(es, zaptest.NewLogger(t))
@@ -476,7 +476,7 @@ func TestWorkflowRunOutputContract(t *testing.T) {
 			markWorkflowRunStepReady(t, es, "default", "run-review", "execute", tc.output)
 			reconcileRunN(t, r, "default", "run-review", 5)
 			got := getWorkflowRun(t, es, "default", "run-review").Status
-			want := &v1alpha1.WorkflowOutputValidation{Status: tc.status, Reason: tc.reason, MissingFields: tc.missing}
+			want := &v1alpha1.OutputValidation{Status: tc.status, Reason: tc.reason, MissingFields: tc.missing}
 			if got.Phase != v1alpha1.PhaseReady || got.Output != tc.output || !reflect.DeepEqual(got.Validation, want) {
 				t.Fatalf("phase=%s output=%q validation=%+v, want Ready with original output and %+v", got.Phase, got.Output, got.Validation, want)
 			}

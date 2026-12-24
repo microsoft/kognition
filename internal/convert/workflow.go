@@ -4,8 +4,6 @@
 package convert
 
 import (
-	"slices"
-
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	k8s "github.com/kognition-ai/kognition/api/k8s/v1alpha1"
@@ -160,7 +158,7 @@ func WorkflowRunToK8s(in *api.WorkflowRun) *k8s.WorkflowRun {
 		},
 	}
 	if v := in.Status.Validation; v != nil {
-		out.Status.Validation = &k8s.WorkflowOutputValidation{Status: v.Status, Reason: v.Reason, MissingFields: slices.Clone(v.MissingFields)}
+		out.Status.Validation = outputValidationToK8s(v)
 	}
 	if in.Status.SnapshotSpec != nil {
 		out.Status.SnapshotSpec = workflowSpecToK8s(in.Status.SnapshotSpec)
@@ -194,7 +192,7 @@ func WorkflowRunFromK8s(in *k8s.WorkflowRun) *api.WorkflowRun {
 		},
 	}
 	if v := in.Status.Validation; v != nil {
-		out.Status.Validation = &api.WorkflowOutputValidation{Status: v.Status, Reason: v.Reason, MissingFields: slices.Clone(v.MissingFields)}
+		out.Status.Validation = outputValidationFromK8s(v)
 	}
 	if in.Status.SnapshotSpec != nil {
 		out.Status.SnapshotSpec = workflowSpecFromK8s(in.Status.SnapshotSpec)
@@ -247,6 +245,7 @@ func workflowStepStatusesToK8s(in []api.WorkflowStepStatus) []k8s.WorkflowStepSt
 			Phase:            string(s.Phase),
 			Output:           s.Output,
 			CompletionReason: s.CompletionReason,
+			FormatRequest:    s.FormatRequest,
 			Attempts:         s.Attempts,
 		}
 		if s.StartedAt != nil {
@@ -272,6 +271,7 @@ func workflowStepStatusesFromK8s(in []k8s.WorkflowStepStatus) []api.WorkflowStep
 			Phase:            api.Phase(s.Phase),
 			Output:           s.Output,
 			CompletionReason: s.CompletionReason,
+			FormatRequest:    s.FormatRequest,
 			Attempts:         s.Attempts,
 		}
 		if s.StartedAt != nil {
@@ -302,9 +302,7 @@ func workflowSpecToK8s(in *api.WorkflowSpec) *k8s.WorkflowSpec {
 		MemoryClaim:           workflowMemoryClaimToK8s(in.MemoryClaim),
 		MemoryRetentionPolicy: k8s.WorkflowMemoryRetentionPolicy(in.MemoryRetentionPolicy),
 	}
-	if c := in.OutputContract; c != nil {
-		out.OutputContract = &k8s.WorkflowOutputContract{Format: c.Format, RequiredFields: slices.Clone(c.RequiredFields)}
-	}
+	out.OutputContract = outputContractToK8s(in.OutputContract)
 	if in.Emergent != nil {
 		out.Emergent = &k8s.WorkflowEmergentSpec{
 			Enabled: in.Emergent.Enabled,
@@ -370,9 +368,7 @@ func workflowSpecFromK8s(in *k8s.WorkflowSpec) *api.WorkflowSpec {
 		MemoryClaim:           workflowMemoryClaimFromK8s(in.MemoryClaim),
 		MemoryRetentionPolicy: api.WorkflowMemoryRetentionPolicy(in.MemoryRetentionPolicy),
 	}
-	if c := in.OutputContract; c != nil {
-		out.OutputContract = &api.WorkflowOutputContract{Format: c.Format, RequiredFields: slices.Clone(c.RequiredFields)}
-	}
+	out.OutputContract = outputContractFromK8s(in.OutputContract)
 	if in.Emergent != nil {
 		out.Emergent = &api.WorkflowEmergentSpec{
 			Enabled: in.Emergent.Enabled,

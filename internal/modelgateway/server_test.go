@@ -754,6 +754,38 @@ func TestServerRejectsAmbiguousCredentialAndNormalizesProviderErrors(t *testing.
 	}
 }
 
+func TestServerReportsRefusedResponseFormatAsBadRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		body   string
+		status int
+		want   int
+	}{
+		{"json mode refused", `{"model":"mock","messages":[{"role":"user","content":"JSON"}],"response_format":{"type":"json_object"}}`, http.StatusBadRequest, http.StatusBadRequest},
+		{"other refusal", `{"model":"mock","messages":[{"role":"user","content":"hello"}]}`, http.StatusBadRequest, http.StatusBadGateway},
+		{"rate limit with json mode", `{"model":"mock","messages":[{"role":"user","content":"JSON"}],"response_format":{"type":"json_object"}}`, http.StatusTooManyRequests, http.StatusBadGateway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, _, _, issuer, binding, _ := fixture(t)
+			server.client = &http.Client{Transport: modelRoundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: tc.status, Status: http.StatusText(tc.status), Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+			})}
+			capability, err := issuer.Issue(binding)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := completionRequest(capability)
+			request.Body = io.NopCloser(strings.NewReader(tc.body))
+			request.ContentLength = int64(len(tc.body))
+			response := httptest.NewRecorder()
+			server.ServeHTTP(response, request)
+			if response.Code != tc.want {
+				t.Fatalf("status = %d, want %d: %s", response.Code, tc.want, response.Body.String())
+			}
+		})
+	}
+}
+
 func TestServerDeniesCapabilityWhenSessionChanges(t *testing.T) {
 	server, store, _, issuer, binding, _ := fixture(t)
 	capability, err := issuer.Issue(binding)

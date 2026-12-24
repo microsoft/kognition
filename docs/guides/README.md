@@ -14,6 +14,7 @@ their links open the canonical source rather than a second maintained copy.
 | Watch an end-to-end Studio example | [Build, govern and verify an assistant](video-tutorial.md) | Captioned video, chapters, transcript and related written guides. |
 | Build and inspect resources visually | [Kognition Studio](../studio.md) | [CLI reference](../reference/cli.md). |
 | Add model invocation behavior | [Model invocation profiles](../model-invocation-profiles.md) | [Foundry Agent sample](../../samples/foundry-agent/manifests.yaml). |
+| Get structured JSON output | [Output contracts](../output-contracts.md) | [ADR-0036](../adr/0036-output-contract-enforcement.md). |
 | Choose a runtime binding | [Runtime binding profiles](../runtime-binding-profiles.md) | [Standalone runtime limits](../standalone-compose.md#opt-in-http-runtime). |
 | Ground an agent in documents | [Knowledge bases](../knowledge-base.md) and [providers](../knowledge-providers.md) | [Knowledge base sample](../../samples/knowledge-base/README.md). |
 | Use persistent agent memory | [Memory walkthrough](../../samples/memory-in-action/README.md) | [Memory types](../../samples/memory-all-types/README.md). |

@@ -73,6 +73,12 @@ type AgentSpec struct {
 	// RestartLadder defines escalation responses when probes fail.
 	// +optional
 	RestartLadder *RestartLadder `json:"restartLadder,omitempty"`
+
+	// OutputContract is the default contract for direct calls to this Agent.
+	// A contract given for a call replaces it, and it does not apply when the
+	// Agent is a workflow step or a team member.
+	// +optional
+	OutputContract *OutputContract `json:"outputContract,omitempty"`
 }
 
 // AgentInstructions defines the agent's instructions inline or by reference.
@@ -388,6 +394,14 @@ type AgentInstanceStatus struct {
 	// CompletionReason is the normalized model finish reason.
 	// +optional
 	CompletionReason string `json:"completionReason,omitempty" yaml:"completionReason,omitempty"`
+
+	// OutputContract is the contract in effect for this session.
+	// +optional
+	OutputContract *OutputContract `json:"outputContract,omitempty"`
+
+	// Validation is the result of checking Output against OutputContract.
+	// +optional
+	Validation *OutputValidation `json:"validation,omitempty"`
 
 	// ProbeStatus tracks the observed probe state.
 	// +optional

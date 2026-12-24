@@ -24,7 +24,7 @@ func TestRunWorkflowLogs_TimelineTable(t *testing.T) {
 		"metadata": map[string]any{"name": "run-1", "namespace": "default"},
 		"status": map[string]any{
 			"phase":      "Ready",
-			"validation": map[string]any{"status": "Failed", "reason": "MissingRequiredFields", "missingFields": []string{"summary"}},
+			"validation": map[string]any{"status": "Failed", "reason": "MissingRequiredFields", "missingFields": []string{"summary"}, "formatRequest": "Instruction"},
 			"stepStatuses": []map[string]any{
 				{"name": "step-a", "phase": "Ready", "completionReason": "TokenLimit", "attempts": 1, "startedAt": started.Format(time.RFC3339Nano)},
 				{"name": "step-b", "phase": "Ready", "attempts": 1, "startedAt": started.Format(time.RFC3339Nano)},
@@ -98,7 +98,7 @@ func TestRunWorkflowLogs_TimelineTable(t *testing.T) {
 			t.Fatalf("expected output to contain %q, got:\n%s", want, output)
 		}
 	}
-	if !strings.Contains(output, `Missing fields: ["summary"]`) || !strings.Contains(output, "Output validation: Failed (MissingRequiredFields)") {
+	if !strings.Contains(output, `Missing fields: ["summary"]`) || !strings.Contains(output, "Output validation: Failed (MissingRequiredFields)") || !strings.Contains(output, "Format requested with: Instruction") {
 		t.Fatalf("missing validation details: %s", output)
 	}
 }

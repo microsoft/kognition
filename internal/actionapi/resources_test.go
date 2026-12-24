@@ -710,6 +710,7 @@ func readableInstance() *k8s.AgentInstance {
 			TokenUsage:      &k8s.TokenUsage{PromptTokens: 3, CompletionTokens: 4, TotalTokens: 7},
 			ToolCallsDetail: []k8s.ToolCallDetail{{Name: "search", Args: `{"q":"x"}`, Result: `"r"`, DurationMS: 12}},
 			Conditions:      []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Done", Message: "dispatched to http://runtime.internal:8080"}},
+			Validation:      &k8s.OutputValidation{Status: "Failed", Reason: "InvalidJSON", FormatRequest: "Instruction"},
 		},
 	}
 }
@@ -722,7 +723,8 @@ func TestGetInvocationReturnsAProjectionToItsOwner(t *testing.T) {
 	out := decodeInvocation(t, response)
 	if out.Status.Phase != "Ready" || out.Status.Output != "the answer" || out.Status.TokenUsage.TotalTokens != 7 || out.Status.ToolCalls != 1 ||
 		len(out.Status.ToolCallsDetail) != 1 || out.Status.ToolCallsDetail[0].Name != "search" || len(out.Status.Conditions) != 1 ||
-		out.Status.Conditions[0] != (invocationCondition{Type: "Ready", Status: "True", Reason: "Done"}) || out.Spec.ConversationID != "chat-1" || out.Spec.ClientToken != "tok-1" {
+		out.Status.Conditions[0] != (invocationCondition{Type: "Ready", Status: "True", Reason: "Done"}) || out.Spec.ConversationID != "chat-1" || out.Spec.ClientToken != "tok-1" ||
+		out.Status.Validation == nil || out.Status.Validation.Reason != "InvalidJSON" || out.Status.Validation.FormatRequest != "Instruction" {
 		t.Errorf("projection %+v", out)
 	}
 	for _, hidden := range []string{"runtime.internal", "own1:", "derived", "secret prompt", "session-9", "owner-agent", "label", "uid-1", "dispatchAttempts", "restartCount", "annotations", "labels", "message\""} {

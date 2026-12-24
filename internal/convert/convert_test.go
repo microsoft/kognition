@@ -748,8 +748,8 @@ func TestAgentPolicyRoundTrip(t *testing.T) {
 
 func TestWorkflowRunOutputContractRoundTrip(t *testing.T) {
 	run := &api.WorkflowRun{Status: api.WorkflowRunStatus{
-		SnapshotSpec: &api.WorkflowSpec{OutputContract: &api.WorkflowOutputContract{Format: "JSON", RequiredFields: []string{"summary"}}},
-		Validation:   &api.WorkflowOutputValidation{Status: "Failed", Reason: "MissingRequiredFields", MissingFields: []string{"summary"}},
+		SnapshotSpec: &api.WorkflowSpec{OutputContract: &api.OutputContract{Format: "JSON", RequiredFields: []string{"summary"}}},
+		Validation:   &api.OutputValidation{Status: "Failed", Reason: "MissingRequiredFields", MissingFields: []string{"summary"}},
 	}}
 	obj := convert.WorkflowRunToK8s(run)
 	copy := obj.DeepCopy()

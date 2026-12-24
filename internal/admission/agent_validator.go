@@ -12,7 +12,18 @@ import (
 	"github.com/kognition-ai/kognition/api/v1alpha1"
 )
 
-// AgentValidator validates Agent resources on CREATE and UPDATE.
+func validateAgentJobContract(req *Request) *Response {
+	var job v1alpha1.AgentJob
+	if err := json.Unmarshal(req.Object, &job); err != nil {
+		return &Response{Allowed: false, Reason: fmt.Sprintf("invalid agent job JSON: %v", err)}
+	}
+	if errs := outputContractErrors("spec.outputContract", job.Spec.OutputContract); len(errs) > 0 {
+		return &Response{Allowed: false, Reason: strings.Join(errs, "; ")}
+	}
+	return &Response{Allowed: true}
+}
+
+// AgentValidator validates Agent resources, and AgentJob output contracts, on CREATE and UPDATE.
 type AgentValidator struct{}
 
 // NewAgentValidator creates a new AgentValidator.
@@ -23,10 +34,13 @@ func NewAgentValidator() *AgentValidator {
 func (v *AgentValidator) Name() string { return "agent-validator" }
 
 func (v *AgentValidator) Handles(kind string, op Operation) bool {
-	return kind == "Agent" && (op == OperationCreate || op == OperationUpdate)
+	return (kind == "Agent" || kind == "AgentJob") && (op == OperationCreate || op == OperationUpdate)
 }
 
 func (v *AgentValidator) Validate(_ context.Context, req *Request) *Response {
+	if req.Kind == "AgentJob" {
+		return validateAgentJobContract(req)
+	}
 	var agent v1alpha1.Agent
 	if err := json.Unmarshal(req.Object, &agent); err != nil {
 		return &Response{Allowed: false, Reason: fmt.Sprintf("invalid agent JSON: %v", err)}
@@ -74,6 +88,8 @@ func (v *AgentValidator) Validate(_ context.Context, req *Request) *Response {
 			errs = append(errs, fmt.Sprintf("spec.knowledgeBaseClaims[%d].name is required", i))
 		}
 	}
+
+	errs = append(errs, outputContractErrors("spec.outputContract", agent.Spec.OutputContract)...)
 
 	if len(errs) > 0 {
 		return &Response{Allowed: false, Reason: strings.Join(errs, "; ")}

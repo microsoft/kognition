@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/google/uuid"
@@ -130,6 +131,7 @@ func (r *AgentJobReconciler) Reconcile(ctx context.Context, req Request) (Result
 			job.Status.ToolCalls = instances[selected].Status.ToolCalls
 			job.Status.Output = instances[selected].Status.Output
 			job.Status.CompletionReason = instances[selected].Status.CompletionReason
+			job.Status.Validation = instances[selected].Status.Validation
 		}
 		now := time.Now().UTC()
 		job.Status.Phase = v1alpha1.PhaseReady
@@ -304,6 +306,14 @@ func (r *AgentJobReconciler) createInstance(ctx context.Context, job *v1alpha1.A
 		},
 		Status: v1alpha1.AgentInstanceStatus{Phase: v1alpha1.PhasePending},
 	}
+	// Workflow steps and team members never fall back to the Agent's default contract.
+	if job.Spec.OutputContract != nil || ownedByWorkflow(job.ObjectMeta) {
+		value, err := outputContractContextValue(job.Spec.OutputContract)
+		if err != nil {
+			return err
+		}
+		instance.Spec.SessionContext[OutputContractContextKey] = value
+	}
 
 	data, err := json.Marshal(instance)
 	if err != nil {
@@ -316,6 +326,15 @@ func (r *AgentJobReconciler) createInstance(ctx context.Context, job *v1alpha1.A
 		return fmt.Errorf("store instance: %w", err)
 	}
 	return nil
+}
+
+func ownedByWorkflow(meta v1alpha1.ObjectMeta) bool {
+	for _, owner := range meta.OwnerReferences {
+		if owner.Kind == "Workflow" || owner.Kind == "WorkflowRun" {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *AgentJobReconciler) listOwnedInstances(ctx context.Context, job *v1alpha1.AgentJob) ([]v1alpha1.AgentInstance, error) {
@@ -453,6 +472,9 @@ func mergeAgentJobStatus(latest *v1alpha1.AgentJobStatus, original, desired v1al
 	}
 	if desired.CompletionReason != original.CompletionReason {
 		latest.CompletionReason = desired.CompletionReason
+	}
+	if !reflect.DeepEqual(desired.Validation, original.Validation) {
+		latest.Validation = desired.Validation
 	}
 	if desired.Output != original.Output {
 		latest.Output = desired.Output

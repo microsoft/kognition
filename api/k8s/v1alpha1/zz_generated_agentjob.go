@@ -63,6 +63,7 @@ func (in *AgentJobSpec) DeepCopyInto(out *AgentJobSpec) {
 		out.MemoryClaimRef = new(LocalObjectReference)
 		*out.MemoryClaimRef = *in.MemoryClaimRef
 	}
+	out.OutputContract = in.OutputContract.DeepCopy()
 }
 
 // DeepCopy returns a deep copy.
@@ -94,6 +95,7 @@ func (in *AgentJobStatus) DeepCopyInto(out *AgentJobStatus) {
 		out.TokenUsage = new(TokenUsage)
 		*out.TokenUsage = *in.TokenUsage
 	}
+	out.Validation = in.Validation.DeepCopy()
 }
 
 // DeepCopy returns a deep copy.

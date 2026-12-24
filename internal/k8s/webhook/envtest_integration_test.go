@@ -239,7 +239,7 @@ func registerWebhooks(ctx context.Context, kube kubernetes.Interface, baseURL st
 		Rule: admissionregv1.Rule{
 			APIGroups:   []string{"kognition.dev"},
 			APIVersions: []string{"v1alpha1"},
-			Resources:   []string{"agents", "trustprofiles", "runtimeapprovals", "runtimeapprovals/status", "workflowruns", "autonomyreviews", "autonomyreviews/status"},
+			Resources:   []string{"agents", "agentjobs", "trustprofiles", "runtimeapprovals", "runtimeapprovals/status", "workflowruns", "autonomyreviews", "autonomyreviews/status"},
 			Scope:       &scopeAll,
 		},
 	}}
@@ -490,6 +490,46 @@ func TestEnvtest_AgentMissingModelRef_RejectedByAPIServer(t *testing.T) {
 	}
 	if !apierrors.IsForbidden(err) && !apierrors.IsInvalid(err) {
 		t.Fatalf("expected Forbidden/Invalid from apiserver, got: %v", err)
+	}
+}
+
+func TestEnvtest_OutputContractsAreCheckedThroughTheAPIServer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	waitForWebhookReady(t, ctx)
+	installHooks(nil, []intadmission.ValidatingHook{intadmission.NewAgentValidator()})
+	duplicate := &k8sapi.OutputContract{Format: "JSON", RequiredFields: []string{"summary", "summary"}}
+	agent := func(name string, contract *k8sapi.OutputContract) *k8sapi.Agent {
+		return &k8sapi.Agent{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}, Spec: k8sapi.AgentSpec{
+			ModelRef: k8sapi.LocalObjectReference{Name: "model"}, Instructions: k8sapi.AgentInstructions{Inline: "test"}, OutputContract: contract,
+		}}
+	}
+	job := func(name string, contract *k8sapi.OutputContract) *k8sapi.AgentJob {
+		return &k8sapi.AgentJob{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}, Spec: k8sapi.AgentJobSpec{
+			AgentRef: &k8sapi.LocalObjectReference{Name: "writer"}, Input: "x", OutputContract: contract,
+		}}
+	}
+	for _, object := range []client.Object{agent("contract-duplicate", duplicate), job("contract-duplicate", duplicate)} {
+		if err := envState.ctrlClient.Create(ctx, object); err == nil || !strings.Contains(err.Error(), "requiredFields[1]") {
+			t.Fatalf("%T with duplicate keys: %v", object, err)
+		}
+	}
+	unsupported := job("contract-format", &k8sapi.OutputContract{Format: "XML"})
+	if err := envState.ctrlClient.Create(ctx, unsupported); !apierrors.IsInvalid(err) {
+		t.Fatalf("unsupported format: %v", err)
+	}
+	valid := &k8sapi.OutputContract{Format: "JSON", RequiredFields: []string{"summary"}, ValidateOnly: true}
+	for _, object := range []client.Object{agent("contract-valid", valid), job("contract-valid", valid)} {
+		if err := envState.ctrlClient.Create(ctx, object); err != nil {
+			t.Fatalf("%T with a valid contract: %v", object, err)
+		}
+	}
+	var stored k8sapi.AgentJob
+	if err := envState.ctrlClient.Get(ctx, client.ObjectKey{Namespace: "default", Name: "contract-valid"}, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if c := stored.Spec.OutputContract; c == nil || !c.ValidateOnly || len(c.RequiredFields) != 1 {
+		t.Fatalf("stored contract = %+v", c)
 	}
 }
 

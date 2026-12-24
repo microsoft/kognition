@@ -17,22 +17,44 @@ type Workflow struct {
 func (w *Workflow) GetTypeMeta() TypeMeta      { return w.TypeMeta }
 func (w *Workflow) GetObjectMeta() *ObjectMeta { return &w.ObjectMeta }
 
-// WorkflowOutputContract checks the published WorkflowRun output without affecting execution.
-type WorkflowOutputContract struct {
+// OutputContract declares the format an output must have. Kognition asks the
+// model for that format and then checks the result, without changing the run
+// phase or retrying. See docs/output-contracts.md.
+type OutputContract struct {
 	Format         string   `json:"format" yaml:"format"`
 	RequiredFields []string `json:"requiredFields,omitempty" yaml:"requiredFields,omitempty"`
+	// ValidateOnly checks the output without asking the model for the format.
+	ValidateOnly bool `json:"validateOnly,omitempty" yaml:"validateOnly,omitempty"`
 }
 
-// WorkflowOutputValidation reports structural checks independently of the run phase.
-type WorkflowOutputValidation struct {
+// OutputValidation reports structural checks independently of the run phase.
+type OutputValidation struct {
 	Status        string   `json:"status" yaml:"status"`
 	Reason        string   `json:"reason" yaml:"reason"`
 	MissingFields []string `json:"missingFields,omitempty" yaml:"missingFields,omitempty"`
+	// FormatRequest records how the model was asked for the format. It is empty
+	// when nothing was requested or the runtime did not report it.
+	FormatRequest string `json:"formatRequest,omitempty" yaml:"formatRequest,omitempty"`
+}
+
+// How a model was asked for an output contract's format.
+const (
+	FormatRequestJSONMode    = "JSONMode"
+	FormatRequestInstruction = "Instruction"
+)
+
+// NormalizeFormatRequest drops values a runtime may not report.
+func NormalizeFormatRequest(value string) string {
+	switch value {
+	case FormatRequestJSONMode, FormatRequestInstruction:
+		return value
+	}
+	return ""
 }
 
 // WorkflowSpec defines the desired state of a Workflow.
 type WorkflowSpec struct {
-	OutputContract *WorkflowOutputContract `json:"outputContract,omitempty" yaml:"outputContract,omitempty"`
+	OutputContract *OutputContract `json:"outputContract,omitempty" yaml:"outputContract,omitempty"`
 
 	// Steps defines the nodes in the workflow graph.
 	Steps []WorkflowStep `json:"steps" yaml:"steps"`
@@ -263,13 +285,13 @@ type WorkflowRunSpec struct {
 
 // WorkflowRunStatus describes the observed state of a WorkflowRun.
 type WorkflowRunStatus struct {
-	Validation     *WorkflowOutputValidation `json:"validation,omitempty" yaml:"validation,omitempty"`
-	Phase          Phase                     `json:"phase,omitempty" yaml:"phase,omitempty"`
-	Conditions     []Condition               `json:"conditions,omitempty" yaml:"conditions,omitempty"`
-	CompletedSteps []string                  `json:"completedSteps,omitempty" yaml:"completedSteps,omitempty"`
-	ActiveStep     string                    `json:"activeStep,omitempty" yaml:"activeStep,omitempty"`
-	ActiveSteps    []string                  `json:"activeSteps,omitempty" yaml:"activeSteps,omitempty"`
-	StepStatuses   []WorkflowStepStatus      `json:"stepStatuses,omitempty" yaml:"stepStatuses,omitempty"`
+	Validation     *OutputValidation    `json:"validation,omitempty" yaml:"validation,omitempty"`
+	Phase          Phase                `json:"phase,omitempty" yaml:"phase,omitempty"`
+	Conditions     []Condition          `json:"conditions,omitempty" yaml:"conditions,omitempty"`
+	CompletedSteps []string             `json:"completedSteps,omitempty" yaml:"completedSteps,omitempty"`
+	ActiveStep     string               `json:"activeStep,omitempty" yaml:"activeStep,omitempty"`
+	ActiveSteps    []string             `json:"activeSteps,omitempty" yaml:"activeSteps,omitempty"`
+	StepStatuses   []WorkflowStepStatus `json:"stepStatuses,omitempty" yaml:"stepStatuses,omitempty"`
 	// SnapshotSpec is the resolved WorkflowSpec snapshotted on first execution.
 	// Used to continue execution if the parent Workflow template is deleted.
 	SnapshotSpec   *WorkflowSpec `json:"snapshotSpec,omitempty" yaml:"snapshotSpec,omitempty"`
@@ -297,6 +319,7 @@ type WorkflowStepStatus struct {
 	Phase            Phase      `json:"phase,omitempty" yaml:"phase,omitempty"`
 	Output           string     `json:"output,omitempty" yaml:"output,omitempty"`
 	CompletionReason string     `json:"completionReason,omitempty" yaml:"completionReason,omitempty"`
+	FormatRequest    string     `json:"formatRequest,omitempty" yaml:"formatRequest,omitempty"`
 	Attempts         int32      `json:"attempts,omitempty" yaml:"attempts,omitempty"`
 	StartedAt        *time.Time `json:"startedAt,omitempty" yaml:"startedAt,omitempty"`
 	NextRetryAt      *time.Time `json:"nextRetryAt,omitempty" yaml:"nextRetryAt,omitempty"`

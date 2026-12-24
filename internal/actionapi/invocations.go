@@ -64,6 +64,14 @@ type invocationStatus struct {
 	TokenUsage      *tokenUsage           `json:"tokenUsage,omitempty"`
 	ToolCalls       int32                 `json:"toolCalls,omitempty"`
 	ToolCallsDetail []toolCallDetail      `json:"toolCallsDetail,omitempty"`
+	Validation      *outputValidation     `json:"validation,omitempty"`
+}
+
+type outputValidation struct {
+	Status        string   `json:"status"`
+	Reason        string   `json:"reason"`
+	MissingFields []string `json:"missingFields,omitempty"`
+	FormatRequest string   `json:"formatRequest,omitempty"`
 }
 
 // invocationCondition has no message: controllers fill it with internal names and endpoints.
@@ -107,6 +115,9 @@ func project(instance *k8s.AgentInstance) invocation {
 	}
 	if usage := instance.Status.TokenUsage; usage != nil {
 		out.Status.TokenUsage = &tokenUsage{PromptTokens: usage.PromptTokens, CompletionTokens: usage.CompletionTokens, TotalTokens: usage.TotalTokens}
+	}
+	if v := instance.Status.Validation; v != nil {
+		out.Status.Validation = &outputValidation{Status: v.Status, Reason: v.Reason, MissingFields: v.MissingFields, FormatRequest: v.FormatRequest}
 	}
 	for _, detail := range instance.Status.ToolCallsDetail {
 		out.Status.ToolCallsDetail = append(out.Status.ToolCallsDetail, toolCallDetail{

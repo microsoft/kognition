@@ -141,6 +141,12 @@ func invocationStatusSchema() *spec.Schema {
 			"durationMs": spec.Int64Property().WithDescription("How long the call took, in milliseconds."),
 			"error":      text("Why the call failed, when it did."),
 		})),
+		"validation": object("The answer checked against its output contract.", []string{"status", "reason"}, map[string]*spec.Schema{
+			"status":        text("Passed or Failed.").WithEnum("Passed", "Failed"),
+			"reason":        text("Why, in CamelCase."),
+			"missingFields": spec.ArrayProperty(spec.StringProperty()).WithDescription("Required keys the answer did not have."),
+			"formatRequest": text("How the model was asked for the format.").WithEnum("JSONMode", "Instruction"),
+		}),
 	})
 }
 

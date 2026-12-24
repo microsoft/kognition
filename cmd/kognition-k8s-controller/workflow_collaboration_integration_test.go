@@ -89,6 +89,15 @@ func TestTeamSamplesCompleteAcrossControllerRestarts(t *testing.T) {
 						continue
 					}
 					status := api.AgentJobStatus{Phase: api.PhaseReady, CompletionReason: "Stop", TokenUsage: &api.TokenUsage{TotalTokens: 100}}
+					// Only the Parallel synthesizer writes the step's output, so only it is asked.
+					asked := tc.workflow == "wfdemo-team-parallel" && job.Spec.AgentRef.Name == "wfteam-writer"
+					if (job.Spec.OutputContract != nil) != asked {
+						t.Fatalf("job %s for %s has output contract %+v, asked=%t", job.Name, job.Spec.AgentRef.Name, job.Spec.OutputContract, asked)
+					}
+					if asked {
+						// What the AgentJob reconciler records from the runtime.
+						status.Validation = &api.OutputValidation{Status: "Passed", Reason: "ContractSatisfied", FormatRequest: "JSONMode"}
+					}
 					switch job.Spec.AgentRef.Name {
 					case "wfteam-analyst":
 						status.Output = findings
@@ -123,8 +132,15 @@ func TestTeamSamplesCompleteAcrossControllerRestarts(t *testing.T) {
 			if v := run.Status.Validation; v == nil || v.Status != "Passed" {
 				t.Fatalf("validation = %+v", v)
 			}
+			wantRequest := ""
+			if tc.workflow == "wfdemo-team-parallel" {
+				wantRequest = "JSONMode"
+			}
 			if len(run.Status.StepStatuses) != 1 || run.Status.StepStatuses[0].CompletionReason != "TokenLimit" {
 				t.Fatalf("step statuses = %+v", run.Status.StepStatuses)
+			}
+			if got := run.Status.Validation.FormatRequest; got != wantRequest || run.Status.StepStatuses[0].FormatRequest != wantRequest {
+				t.Fatalf("format request = %q step=%q, want %q", got, run.Status.StepStatuses[0].FormatRequest, wantRequest)
 			}
 			if jobs := listAgentJobs(t, st); len(jobs) != tc.jobs {
 				t.Fatalf("restarts changed the dispatch count: %d jobs, want %d", len(jobs), tc.jobs)

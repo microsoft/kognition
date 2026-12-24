@@ -373,6 +373,7 @@ async function boot() {
   try {
     const meta = await apiMeta();
     state.mode = meta.mode;
+    state.outputContractPerRun = meta.outputContractPerRun === true;
     state.namespace = meta.namespace || "";
     document.getElementById("meta-mode").textContent = meta.hosted && meta.person ? `${meta.mode} · ${meta.person}` : meta.mode;
     StudioHosted.enabled = meta.hosted === true;
@@ -1777,6 +1778,11 @@ function renderAgentBuilder(host) {
     }
   }, false, true));
 
+  // ---- Output contract ----
+  host.appendChild(outputContractSection(a.spec, state.mode === "kubernetes"
+    ? "The default for direct calls to this Agent (Studio chat, AgentJobs and instances). Kognition asks the model for this format, then checks the reply. Workflow steps and team members are not affected."
+    : "The default for AgentJobs that use this Agent. Standalone mode checks their output but does not yet ask the model for the format, and chat replies are not checked."));
+
   // ---- Autonomy ----
   host.appendChild(section("Autonomy", "Autonomy class that governs this agent.", (body) => {
     body.appendChild(refSelect("Autonomy Class", a.spec.autonomyClassRef?.name || "", state.lists.autonomyclasses || [], (v) => {
@@ -2360,6 +2366,42 @@ function section(title, desc, build, openByDefault = false, advanced = false) {
   return s;
 }
 
+function outputContractSection(spec, description) {
+  return section("Output contract", description, (body) => {
+    const fields = document.createElement("div");
+    const showFields = () => {
+      fields.replaceChildren();
+      const contract = spec.outputContract;
+      if (contract?.format !== "JSON") return;
+      fields.appendChild(stringListField("Required top-level keys", contract.requiredFields, (names) => {
+        contract.requiredFields = names.length ? names : undefined;
+        markDirty();
+      }, "summary"));
+      fields.appendChild(checkboxField("Only check the result (don't ask the model for JSON)", contract.validateOnly, (only) => {
+        contract.validateOnly = only || undefined;
+        markDirty();
+      }));
+    };
+    body.appendChild(selectField("Final output check", spec.outputContract?.format || "", [
+      { value: "", label: "None" }, { value: "JSON", label: "JSON object" },
+    ], (format) => {
+      spec.outputContract = format ? { format } : undefined;
+      showFields();
+      markDirty();
+    }));
+    showFields();
+    body.appendChild(fields);
+  });
+}
+
+function outputValidationText(validation) {
+  let text = `Output validation: ${validation.status} (${validation.reason})`;
+  if (validation.missingFields?.length) text += ` · Missing fields: ${JSON.stringify(validation.missingFields)}`;
+  if (validation.formatRequest === "JSONMode") text += " · asked with JSON mode";
+  if (validation.formatRequest === "Instruction") text += " · asked with an instruction";
+  return text;
+}
+
 let generatedFieldID = 0;
 
 function field(label, control, opts = {}) {
@@ -2411,8 +2453,9 @@ function textareaField(label, value, onChange, placeholder) {
 function checkboxField(label, value, onChange) {
   const wrap = document.createElement("div"); wrap.className = "field-row";
   const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = !!value;
+  cb.id = `studio-field-${++generatedFieldID}`;
   cb.addEventListener("change", () => onChange(cb.checked));
-  const l = document.createElement("label"); l.textContent = label;
+  const l = document.createElement("label"); l.textContent = label; l.htmlFor = cb.id;
   wrap.appendChild(cb); wrap.appendChild(l);
   const f = document.createElement("div"); f.className = "field"; f.appendChild(wrap);
   return f;
@@ -2979,27 +3022,9 @@ function renderWorkflowBuilder(host) {
     body.appendChild(kvField("Parameters", wf.spec.parameters || {}, (m) => { wf.spec.parameters = Object.keys(m).length ? m : undefined; markDirty(); }));
   }, true));
 
-  host.appendChild(section("Output contract", "Check the final WorkflowRun output without changing execution or retrying.", (body) => {
-    const fields = document.createElement("div");
-    const showFields = () => {
-      fields.replaceChildren();
-      const contract = wf.spec.outputContract;
-      if (contract?.format !== "JSON") return;
-      fields.appendChild(stringListField("Required top-level keys", contract.requiredFields, (names) => {
-        contract.requiredFields = names.length ? names : undefined;
-        markDirty();
-      }, "summary"));
-    };
-    body.appendChild(selectField("Final output check", wf.spec.outputContract?.format || "", [
-      { value: "", label: "None" }, { value: "JSON", label: "JSON object" },
-    ], (format) => {
-      wf.spec.outputContract = format ? { format } : undefined;
-      showFields();
-      markDirty();
-    }));
-    showFields();
-    body.appendChild(fields);
-  }));
+  host.appendChild(outputContractSection(wf.spec, state.mode === "kubernetes"
+    ? "Kognition asks the step that writes the final output for this format, then checks the result. It never changes the run's phase or retries."
+    : "Standalone mode checks the final output but does not yet ask the model for the format. It never changes the run's phase or retries."));
 
   host.appendChild(section("Budgets", "Hard limits on workflow execution.", (body) => {
     wf.spec.budgets = wf.spec.budgets || {};
@@ -4973,6 +4998,10 @@ function renderAgentChat(host) {
   });
   header.appendChild(title); header.appendChild(clear);
   wrap.appendChild(header);
+  // A per-run contract travels with the AgentInstance; the action API does not take one.
+  if (state.outputContractPerRun) {
+    wrap.appendChild(checkboxField("Reply as a JSON object", chat.json, (on) => { chat.json = on; }));
+  }
 
   const history = document.createElement("div"); history.className = "chat-history";
   if (chat.history.length === 0) {
@@ -5014,6 +5043,7 @@ function renderAgentChat(host) {
         message: text,
         sessionID: chat.sessionID || undefined,
         conversationID: chat.conversationID,
+        outputContract: state.outputContractPerRun && chat.json ? { format: "JSON" } : undefined,
       }, ns);
       chat.pending = false;
       if (resp.sessionID) chat.sessionID = resp.sessionID;
@@ -5024,6 +5054,7 @@ function renderAgentChat(host) {
         toolCalls: resp.toolCalls || 0,
         toolCallsDetail: Array.isArray(resp.toolCallsDetail) ? resp.toolCallsDetail : [],
         usage: resp.usage,
+        validation: resp.validation,
       });
     } catch (err) {
       chat.pending = false;
@@ -5057,6 +5088,12 @@ function renderChatMessage(msg) {
     bubble.textContent = msg.content || "";
   }
   row.appendChild(bubble);
+  if (msg.validation) {
+    const note = document.createElement("div");
+    note.className = `run-step-note ${msg.validation.status === "Failed" ? "bad" : ""}`;
+    note.textContent = outputValidationText(msg.validation);
+    row.appendChild(note);
+  }
   const meta = [];
   // Per-turn detail list is the single source of truth. msg.toolCalls is a
   // cumulative pod-lifetime counter and must not be used for the badge.
@@ -5973,8 +6010,7 @@ function renderRunStatus(run, openKeyPrefix, ns) {
     const v = status.validation;
     const note = document.createElement("div");
     note.className = `run-step-note ${v.status === "Failed" ? "bad" : ""}`;
-    note.textContent = `Output validation: ${v.status} (${v.reason})`;
-    if (v.missingFields?.length) note.textContent += ` · Missing fields: ${JSON.stringify(v.missingFields)}`;
+    note.textContent = outputValidationText(v);
     wrap.appendChild(note);
   }
   if (status.output) {

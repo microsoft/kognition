@@ -278,6 +278,27 @@ spec:
                         - expectedOutcome
                         type: object
                     type: object
+                  outputContract:
+                    description: The default output contract for direct calls to this Agent.
+                    type: object
+                    required:
+                    - format
+                    properties:
+                      format:
+                        type: string
+                        enum:
+                        - JSON
+                      requiredFields:
+                        description: Exact top-level keys. Null values count as present.
+                        type: array
+                        maxItems: 64
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 128
+                      validateOnly:
+                        description: Check the output without asking the model for the format.
+                        type: boolean
                   replicas:
                     default: 1
                     description: 'Replicas is the desired number of agent instances
@@ -391,10 +412,57 @@ spec:
                 required:
                 - name
                 type: object
+              outputContract:
+                description: The output contract for this job. It replaces the Agent's default.
+                type: object
+                required:
+                - format
+                properties:
+                  format:
+                    type: string
+                    enum:
+                    - JSON
+                  requiredFields:
+                    description: Exact top-level keys. Null values count as present.
+                    type: array
+                    maxItems: 64
+                    items:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                  validateOnly:
+                    description: Check the output without asking the model for the format.
+                    type: boolean
             type: object
           status:
             description: AgentJobStatus describes the observed state of an AgentJob.
             properties:
+              validation:
+                description: Result of checking the output against the output contract.
+                type: object
+                required:
+                - status
+                - reason
+                properties:
+                  status:
+                    type: string
+                    enum:
+                    - Passed
+                    - Failed
+                  reason:
+                    type: string
+                  missingFields:
+                    type: array
+                    maxItems: 64
+                    items:
+                      type: string
+                      maxLength: 128
+                  formatRequest:
+                    description: How the model was asked for the format.
+                    type: string
+                    enum:
+                    - JSONMode
+                    - Instruction
               completionReason:
                 description: CompletionReason is the normalized model finish reason.
                 type: string
