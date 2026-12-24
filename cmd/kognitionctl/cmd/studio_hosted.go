@@ -341,17 +341,16 @@ func newHostedStudioHandler(manager *studiohosted.Manager, kube hostedKube, asse
 // handleHostedMeta is the metadata a hosted Studio gives its page. Practice runs a
 // local server, so it is not offered here.
 func handleHostedMeta(w http.ResponseWriter, r *http.Request) {
-	person := ""
+	meta := dashboardMetadata(r.Context())
 	if session, ok := studiohosted.SessionFrom(r.Context()); ok {
-		person = session.Username()
+		meta.Person = session.Username()
 	}
 	writeJSON(w, http.StatusOK, struct {
 		dashboardMeta
-		Hosted            bool   `json:"hosted"`
-		Person            string `json:"person,omitempty"`
-		TutorialAvailable bool   `json:"tutorialAvailable"`
-		TutorialDismissed bool   `json:"tutorialDismissed"`
-	}{dashboardMetadata(r.Context()), true, person, false, true})
+		Hosted            bool `json:"hosted"`
+		TutorialAvailable bool `json:"tutorialAvailable"`
+		TutorialDismissed bool `json:"tutorialDismissed"`
+	}{meta, true, false, true})
 }
 
 func serveHostedStudio(ctx context.Context, handler http.Handler) error {

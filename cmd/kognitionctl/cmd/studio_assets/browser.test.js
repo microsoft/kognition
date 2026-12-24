@@ -1803,7 +1803,7 @@ test("workflow approval gate edits are undoable and text input is coalesced", as
         { name: "execute", type: "agent", agentRef: { name: "executor" } },
       ],
       edges: [{ from: "plan", to: "execute" }],
-      approvalGates: [{ from: "plan", to: "execute", requiredApprovers: [] }],
+      approvalGates: [{ from: "plan", to: "execute", requiredApprovers: 1 }],
     },
   };
   await page.route("**/api/**", async (route) => {
@@ -1852,6 +1852,99 @@ test("workflow approval gate edits are undoable and text input is coalesced", as
   await undo();
   await openGates();
   await expect(page.getByRole("button", { name: "Remove gate" })).toHaveCount(1);
+
+  await page.getByLabel("Required approvers").fill("2");
+  await page.getByRole("button", { name: "+ add gate" }).click();
+  expect(await page.evaluate(() => state.draft.spec.approvalGates)).toEqual([
+    { from: "plan", to: "execute", requiredApprovers: 2 },
+    { from: "", to: "" },
+  ]);
+});
+
+const quorumRunName = "wfdemo-quorum-publish-studio-1798149426878047000";
+
+function quorumRun(status) {
+  return {
+    apiVersion: "kognition.dev/v1alpha1",
+    kind: "WorkflowRun",
+    metadata: { name: quorumRunName, namespace: "default" },
+    spec: { workflowRef: { name: "wfdemo-quorum-publish" } },
+    status: {
+      phase: "Pending",
+      activeStep: "publisher",
+      snapshotSpec: {
+        steps: [{ name: "drafter" }, { name: "publisher" }],
+        approvalGates: [{ from: "drafter", to: "publisher", requiredApprovers: 2 }],
+      },
+      stepStatuses: [{ name: "drafter", phase: "Ready", output: "draft" }],
+      conditions: [{ type: "Ready", status: "False", reason: "WaitingApproval" }],
+      ...status,
+    },
+  };
+}
+
+async function openQuorumRun(page, run, decisions = []) {
+  const posted = [];
+  await page.route("**/api/**", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.pathname === "/api/meta") return route.fulfill({ json: { mode: "kubernetes", namespace: "default", person: "alice" } });
+    if (url.pathname === "/api/namespaces") return route.fulfill({ json: ["default"] });
+    if (url.pathname === `/api/resources/workflowruns/${quorumRunName}`) return route.fulfill({ json: run });
+    if (url.pathname === "/api/resources/approvaldecisions" && request.method() === "POST") {
+      const body = request.postDataJSON();
+      body.spec.approver = "alice";
+      posted.push(body);
+      decisions.push(body);
+      return route.fulfill({ status: 201, json: body });
+    }
+    if (url.pathname === "/api/resources/approvaldecisions") return route.fulfill({ json: { items: decisions } });
+    if (url.pathname.startsWith("/api/resources/")) return route.fulfill({ json: { items: [] } });
+    return route.fulfill({ status: 404, json: { error: "not found" } });
+  });
+  await page.goto("/");
+  await expect(page.locator("#status")).toHaveText("ready");
+  await page.evaluate((name) => selectResource("workflowruns", name, "default"), quorumRunName);
+  return posted;
+}
+
+test("a gate needing two approvers shows progress and takes one vote per person", async ({ page }) => {
+  const decisions = [];
+  const posted = await openQuorumRun(page, quorumRun(), decisions);
+  const prompt = page.locator(".run-approval-gate");
+  await expect(prompt).toContainText("2 different people");
+
+  await prompt.getByRole("button", { name: "Approve" }).click();
+
+  await expect(prompt).toContainText("Approved by alice (1 of 2). 1 more approval from a different person needed.");
+  await expect(prompt.getByRole("button", { name: "Approved" })).toBeDisabled();
+  await expect(prompt.getByRole("button", { name: "Reject" })).toBeEnabled();
+  // The run name alone fills 63 characters; the unique suffix must survive.
+  expect(posted[0].metadata.name.length).toBeLessThanOrEqual(63);
+  expect(posted[0].metadata.name).toMatch(/^studio-approve-wfdemo-quorum.*-[a-z0-9]{1,6}$/);
+  expect(posted[0].metadata.name).not.toContain("1798149426878047000");
+
+  decisions.push({ spec: { workflowRunRef: { name: quorumRunName }, step: "publisher", decision: "approve", approver: "bob" } });
+  await expect(prompt).toContainText("Approved by alice, bob (2 of 2). Waiting for the run to continue.");
+  await expect(prompt.getByRole("button", { name: "Reject" })).toBeDisabled();
+});
+
+test("a finished run offers no approval", async ({ page }) => {
+  await openQuorumRun(page, quorumRun({ phase: "Failed", conditions: [{ type: "Ready", status: "False", reason: "ApprovalRejected", message: "approval rejected" }] }));
+  await expect(page.locator(".run-phase").filter({ hasText: "Failed" }).first()).toBeVisible();
+  await expect(page.locator(".run-approval-gate")).toHaveCount(0);
+});
+
+test("a loop iteration waiting for approval records the iteration", async ({ page }) => {
+  const posted = await openQuorumRun(page, quorumRun({
+    activeStep: "publisher@2",
+    stepStatuses: [{ name: "drafter", phase: "Ready" }, { name: "publisher", phase: "Ready" }],
+  }));
+
+  await page.locator(".run-approval-gate").getByRole("button", { name: "Approve" }).click();
+
+  await expect.poll(() => posted.length).toBe(1);
+  expect(posted[0].spec).toMatchObject({ step: "publisher", iteration: 2, decision: "approve" });
 });
 
 test("namespace change clears a dirty draft only after confirmation", async ({ page }) => {
