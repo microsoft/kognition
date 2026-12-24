@@ -68,6 +68,8 @@ state private on every platform.
 
 - [CLI reference](reference/cli.md): explicit backend selection, authentication
   and common commands.
+- [Output contracts](output-contracts.md): ask an Agent or Workflow for a JSON
+  object and check the result.
 - [Reference index](reference/README.md): resource definitions, configuration and
   architecture sources.
 - [Documentation map](content-map.md): current reader paths and the distinction

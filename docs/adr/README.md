@@ -49,6 +49,7 @@ This directory holds Architecture Decision Records for the Kognition platform.
 - [ADR-0033: Auditor access to evidence stored outside CRDs](0033-auditor-access-to-evidence.md), Accepted, 2026-12-02.
 - [ADR-0034: Standalone-mode client credentials, identity and authorization](0034-standalone-client-identity-authorization.md), Accepted, 2026-12-02.
 - [ADR-0035: An aggregated action API for end-user invocation and approval](0035-aggregated-action-api.md), Accepted, 2026-12-04.
+- [ADR-0036: Ask the model for output that meets an output contract](0036-output-contract-enforcement.md), Accepted, 2026-12-24.
 
 ## Related
 
