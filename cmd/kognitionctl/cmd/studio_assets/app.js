@@ -374,6 +374,7 @@ async function boot() {
     const meta = await apiMeta();
     state.mode = meta.mode;
     state.outputContractPerRun = meta.outputContractPerRun === true;
+    state.person = meta.person || "";
     state.namespace = meta.namespace || "";
     document.getElementById("meta-mode").textContent = meta.hosted && meta.person ? `${meta.mode} · ${meta.person}` : meta.mode;
     StudioHosted.enabled = meta.hosted === true;
@@ -3109,11 +3110,9 @@ function approvalGatesWidget(gates, onChange) {
           next[i].timeout = v || undefined;
         }, `approval:${i}:timeout`), false, "1h"),
       ]));
-      sec.appendChild(textField("Required approvers (comma-separated)",
-        Array.isArray(g.requiredApprovers) ? g.requiredApprovers.join(", ") : "",
-        (v) => update("edit approval gate approvers", (next) => {
-          next[i].requiredApprovers = v ? v.split(",").map((x) => x.trim()).filter(Boolean) : undefined;
-        }, `approval:${i}:approvers`)));
+      sec.appendChild(numberField("Required approvers", g.requiredApprovers, (v) => update("edit approval gate approvers", (next) => {
+        next[i].requiredApprovers = Number.isInteger(v) && v >= 1 ? v : undefined;
+      }, `approval:${i}:approvers`), "How many different people must approve. Blank means 1."));
       const rm = document.createElement("button");
       rm.type = "button"; rm.className = "action danger"; rm.textContent = "Remove gate";
       rm.addEventListener("click", () => update("remove approval gate", (next) => { next.splice(i, 1); }, null, true));
@@ -3122,7 +3121,7 @@ function approvalGatesWidget(gates, onChange) {
     }
     const add = document.createElement("button"); add.type = "button"; add.className = "add-row"; add.textContent = "+ add gate";
     add.addEventListener("click", () => update("add approval gate", (next) => {
-      next.push({ from: "", to: "", requiredApprovers: [] });
+      next.push({ from: "", to: "" });
     }, null, true));
     wrap.appendChild(add);
   }
@@ -4896,7 +4895,7 @@ function renderEdgeInspector(edge) {
       wf.spec.approvalGates = wf.spec.approvalGates || [];
       if (v) {
         if (!wf.spec.approvalGates.find((gate) => gate.from === e.from && gate.to === e.to)) {
-          wf.spec.approvalGates.push({ from: e.from, to: e.to, requiredApprovers: [] });
+          wf.spec.approvalGates.push({ from: e.from, to: e.to });
         }
       } else {
         wf.spec.approvalGates = wf.spec.approvalGates.filter((gate) => !(gate.from === e.from && gate.to === e.to));
@@ -5818,29 +5817,60 @@ function renderRunParams(host, run) {
   host.appendChild(add);
 }
 
-// Detect approval gates that are currently blocking the run. Returns an array
-// of {from, to, iteration} objects. A gate is "pending" when its `to` step is
-// active but has no stepStatus entry — the controller records
-// `kognition.dev/gate-entered.<step>` while it waits for an ApprovalDecision.
+const TERMINAL_RUN_PHASES = ["Ready", "Succeeded", "Failed", "Cancelled", "Canceled"];
+
+// Returns the approval gates blocking a run as {from, to, iteration,
+// requiredApprovers, independent}. A gate blocks while its `to` step is active
+// and has not started; loop iterations appear as "step@N" in the active steps.
 function detectPendingApprovalGates(status) {
   const snap = status && status.snapshotSpec;
   const gates = (snap && snap.approvalGates) || [];
-  if (!gates.length) return [];
+  if (!gates.length || TERMINAL_RUN_PHASES.includes(status.phase)) return [];
   const active = new Set([
     ...(status.activeSteps || []),
     ...(status.activeStep ? [status.activeStep] : []),
   ]);
-  if (!active.size) return [];
-  const stepStatuses = status.stepStatuses || [];
-  const started = new Set(stepStatuses.map((s) => s.name));
+  const waiting = (status.conditions || []).some((c) => c.type === "Ready" && c.reason === "WaitingApproval");
+  const started = new Set((status.stepStatuses || []).map((s) => s.name));
   const out = [];
-  for (const g of gates) {
-    if (!g || !g.to) continue;
-    if (!active.has(g.to)) continue;
-    if (started.has(g.to)) continue; // step has already begun executing
-    out.push({ from: g.from || "", to: g.to, requiredApprovers: g.requiredApprovers || 0 });
+  for (const name of active) {
+    const [step, at] = name.split("@");
+    const iteration = Number(at) || 0;
+    // A loop keeps the previous iteration's step status, so trust the waiting condition there.
+    if (started.has(step) && !(waiting && iteration)) continue;
+    const g = gates.find((gate) => gate && gate.to === step);
+    if (!g) continue;
+    out.push({
+      from: g.from || "", to: g.to, iteration,
+      requiredApprovers: Number(g.requiredApprovers) || 1,
+      independent: g.requireIndependentApprover === true,
+    });
   }
   return out;
+}
+
+// Votes already recorded per pending gate, so a re-render shows them at once.
+const approvalVotes = new Map();
+
+async function listVotes(runName, ns, gate) {
+  const r = await studioFetch(`/api/resources/approvaldecisions${StudioResources.query("approvaldecisions", ns)}`, { background: true });
+  if (!r.ok) throw new Error(`list approvaldecisions: ${r.status}`);
+  const votes = ((await r.json()).items || [])
+    .map((item) => item.spec || {})
+    .filter((spec) => spec.workflowRunRef?.name === runName && spec.step === gate.to
+      && (spec.iteration || 0) === gate.iteration && spec.approver);
+  return {
+    approvers: [...new Set(votes.filter((spec) => spec.decision === "approve").map((spec) => spec.approver))].sort(),
+    rejectedBy: votes.find((spec) => spec.decision === "deny")?.approver || "",
+  };
+}
+
+// A run name can fill all 63 characters, so room for the suffix is reserved first.
+function approvalDecisionName(decision, runName, step) {
+  const suffix = Math.random().toString(36).slice(2, 8);
+  const base = `studio-${decision}-${runName}-${step}`.toLowerCase()
+    .replace(/[^a-z0-9-]/g, "-").slice(0, 62 - suffix.length).replace(/-+$/, "");
+  return `${base}-${suffix}`;
 }
 
 // Render a prominent banner + Approve/Reject buttons for a single pending
@@ -5854,9 +5884,16 @@ function renderApprovalGatePrompt(runName, ns, gate, onDone) {
   title.innerHTML = `⏸ Awaiting approval: ${arrow}<strong>${escapeHtml(gate.to)}</strong>`;
   box.appendChild(title);
 
+  const required = gate.requiredApprovers;
   const hint = document.createElement("div"); hint.className = "run-approval-gate-hint";
-  hint.textContent = "This step will not execute until an approval is recorded. Choose Approve or Reject below.";
+  hint.textContent = (required > 1
+    ? `This step will not execute until ${required} different people approve it. One rejection fails the run.`
+    : "This step will not execute until an approval is recorded. Choose Approve or Reject below.")
+    + (gate.independent ? " The person who started the run cannot approve it." : "");
   box.appendChild(hint);
+  const progress = document.createElement("div"); progress.className = "run-approval-gate-hint";
+  progress.setAttribute("aria-live", "polite");
+  box.appendChild(progress);
 
   const reasonRow = document.createElement("div"); reasonRow.className = "run-approval-gate-reason";
   const reasonLbl = document.createElement("label"); reasonLbl.textContent = "Reason (optional)";
@@ -5873,34 +5910,78 @@ function renderApprovalGatePrompt(runName, ns, gate, onDone) {
   const err = document.createElement("div"); err.className = "preview-banner bad"; err.style.display = "none"; err.style.marginTop = "8px";
   box.appendChild(err);
 
+  const key = JSON.stringify([ns, runName, gate.to, gate.iteration]);
+  const recorded = () => approvalVotes.get(key) || { approvers: [], rejectedBy: "" };
+  let submitting = false;
+  const showVotes = ({ approvers, rejectedBy }) => {
+    // One rejection fails the run, so there is nothing left to decide here.
+    if (rejectedBy) {
+      title.textContent = `✕ Rejected: ${gate.from ? `${gate.from} → ` : ""}${gate.to}`;
+      progress.textContent = `Rejected by ${rejectedBy}. The run is stopping.`;
+      hint.remove(); reasonRow.remove(); actions.remove();
+      return;
+    }
+    const met = approvers.length >= required;
+    const missing = required - approvers.length;
+    progress.textContent = !approvers.length ? "" : `Approved by ${approvers.join(", ")} (${Math.min(approvers.length, required)} of ${required}). `
+      + (met ? "Waiting for the run to continue." : `${missing} more approval${missing > 1 ? "s" : ""} from a different person needed.`);
+    if (submitting) return;
+    const voted = approvers.includes(state.person);
+    approve.disabled = voted || met;
+    approve.textContent = voted ? "Approved" : "Approve";
+    reject.disabled = met;
+  };
+  const refresh = async () => {
+    try {
+      const votes = await listVotes(runName, ns, gate);
+      approvalVotes.set(key, votes);
+      showVotes(votes);
+    } catch {
+      // Voting still works when the tally cannot be read.
+    }
+  };
+  showVotes(recorded());
+  refresh();
+  // Other people's approvals do not change the run status, so poll for them.
+  const timer = setInterval(() => { if (box.isConnected) refresh(); else clearInterval(timer); }, 3000);
+
   const submit = async (decision) => {
+    submitting = true;
     approve.disabled = true; reject.disabled = true;
     err.style.display = "none"; err.textContent = "";
     const label = decision === "approve" ? "Approving…" : "Rejecting…";
     if (decision === "approve") approve.textContent = label; else reject.textContent = label;
     try {
-      // Deterministic name so retries collapse into a single object rather than
-      // spamming duplicates that all count toward the same approver.
-      const suffix = Math.random().toString(36).slice(2, 8);
+      // The controller counts each approver once, however many decisions they record.
       const body = {
         apiVersion: "kognition.dev/v1alpha1",
         kind: "ApprovalDecision",
-        metadata: {
-          name: `studio-${decision}-${runName}-${gate.to}-${suffix}`.toLowerCase().replace(/[^a-z0-9-]/g, "-").slice(0, 63),
-          namespace: ns,
-        },
+        metadata: { name: approvalDecisionName(decision, runName, gate.to), namespace: ns },
         spec: {
           workflowRunRef: { name: runName },
           step: gate.to,
+          iteration: gate.iteration || undefined,
           decision,
           reason: reasonIn.value || undefined,
         },
       };
-      await apiCreate("approvaldecisions", body, ns);
+      const created = await apiCreate("approvaldecisions", body, ns);
+      // After a rejection the buttons stay off until the run shows as failed.
+      submitting = decision !== "approve";
+      const approver = created?.spec?.approver;
+      if (approver) {
+        const votes = recorded();
+        const next = decision === "approve"
+          ? { ...votes, approvers: [...new Set([...votes.approvers, approver])].sort() }
+          : { ...votes, rejectedBy: approver };
+        approvalVotes.set(key, next);
+        showVotes(next);
+      }
       onDone && onDone();
     } catch (e) {
-      approve.disabled = false; reject.disabled = false;
-      approve.textContent = "Approve"; reject.textContent = "Reject";
+      submitting = false;
+      reject.textContent = "Reject";
+      showVotes(recorded());
       err.textContent = String(e.message || e);
       err.style.display = "block";
     }
@@ -5918,7 +5999,7 @@ function renderRunStatus(run, openKeyPrefix, ns) {
   const prefix = openKeyPrefix || run.runName || metadata.name || "run";
   const phase = status.phase || (run.polling ? "Pending" : "—");
   const phaseClass = phaseClassFor(phase);
-  const isTerminal = ["Ready", "Succeeded", "Failed", "Cancelled", "Canceled"].includes(phase);
+  const isTerminal = TERMINAL_RUN_PHASES.includes(phase);
 
   const head = document.createElement("div"); head.className = "run-phase-row";
   head.innerHTML = `<span class="run-phase ${phaseClass}">${escapeHtml(phase)}</span>`;
@@ -6395,6 +6476,14 @@ function runPresentationKey(resource) {
 
 function startRunPolling(key, runName, ns, plural = "workflowruns") {
   stopRunPolling(key);
+  const rerender = () => {
+    // Re-render if user is currently looking at preview.
+    if (state.view === "preview" && previewKey() === key) {
+      renderPreview(document.getElementById("preview-host"));
+    } else if (state.view === "builder" && previewKey() === key && state.draft && state.draft.kind === "Evaluation") {
+      renderEditor();
+    }
+  };
   // The first poll answers something the person just did; the ones on the timer do not.
   const tick = async (background = true) => {
     try {
@@ -6403,32 +6492,22 @@ function startRunPolling(key, runName, ns, plural = "workflowruns") {
       if (!run || run.runName !== runName) { stopRunPolling(key); return; }
       const previousPresentation = runPresentationKey({ metadata: run.metadata, status: run.status });
       const wasPolling = run.polling;
+      const hadError = !!run.error;
+      run.error = "";
       run.status = obj.status || {};
       run.metadata = obj.metadata || {};
-      const phase = run.status.phase;
-      if (phase === "Ready" || phase === "Succeeded" || phase === "Failed" || phase === "Cancelled") {
-        run.polling = false;
-        stopRunPolling(key);
-      }
+      run.polling = !TERMINAL_RUN_PHASES.includes(run.status.phase);
+      if (!run.polling) stopRunPolling(key);
       const presentationChanged = previousPresentation !== runPresentationKey({ metadata: run.metadata, status: run.status }) || wasPolling !== run.polling;
-      // Re-render if user is currently looking at preview.
-      if (presentationChanged && state.view === "preview" && previewKey() === key) {
-        renderPreview(document.getElementById("preview-host"));
-      } else if (presentationChanged && state.view === "builder" && previewKey() === key && state.draft && state.draft.kind === "Evaluation") {
-        renderEditor();
-      }
+      if (presentationChanged || hadError) rerender();
     } catch (err) {
+      // A restart or a dropped connection must not freeze the view, so polling goes on.
       const run = state.preview.runs[key];
-      if (run) {
-        run.error = String(err.message || err);
-        run.polling = false;
-      }
-      stopRunPolling(key);
-      if (state.view === "preview" && previewKey() === key) {
-        renderPreview(document.getElementById("preview-host"));
-      } else if (state.view === "builder" && previewKey() === key && state.draft && state.draft.kind === "Evaluation") {
-        renderEditor();
-      }
+      const message = String(err.message || err);
+      if (!run || run.runName !== runName || run.error === message) return;
+      run.error = message;
+      run.polling = false;
+      rerender();
     }
   };
   tick(false);

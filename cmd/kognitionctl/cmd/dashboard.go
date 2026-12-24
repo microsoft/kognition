@@ -187,6 +187,8 @@ type dashboardMeta struct {
 	Observability  dashboardObservability `json:"observability"`
 	// OutputContractPerRun is set when an agent run can carry its own output contract.
 	OutputContractPerRun bool `json:"outputContractPerRun,omitempty"`
+	// Person is who approval decisions are recorded as.
+	Person string `json:"person,omitempty"`
 }
 
 type dashboardObservability struct {
@@ -206,7 +208,17 @@ func dashboardPublicURL(raw string) string {
 }
 
 func handleDashMeta(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, dashboardMetadata(r.Context()))
+	meta := dashboardMetadata(r.Context())
+	// Without it the approval box only loses the "already approved" state.
+	meta.Person, _ = approvalIdentity(r.Context())
+	writeJSON(w, http.StatusOK, meta)
+}
+
+func approvalIdentity(ctx context.Context) (string, error) {
+	if !k8sMode {
+		return "studio-user", nil
+	}
+	return k8sCurrentUsername(ctx)
 }
 
 func dashboardMetadata(ctx context.Context) dashboardMeta {
@@ -489,13 +501,9 @@ func bindApprovalDecisionApprover(ctx context.Context, obj map[string]any) error
 	if !ok {
 		return fmt.Errorf("ApprovalDecision spec must be an object")
 	}
-	approver := "studio-user"
-	if k8sMode {
-		var err error
-		approver, err = k8sCurrentUsername(ctx)
-		if err != nil {
-			return err
-		}
+	approver, err := approvalIdentity(ctx)
+	if err != nil {
+		return err
 	}
 	spec["approver"] = approver
 	return nil
