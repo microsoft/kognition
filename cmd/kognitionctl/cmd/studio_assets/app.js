@@ -5849,18 +5849,20 @@ function detectPendingApprovalGates(status) {
   return out;
 }
 
-// Approvers already recorded per pending gate, so a re-render shows them at once.
+// Votes already recorded per pending gate, so a re-render shows them at once.
 const approvalVotes = new Map();
 
-async function listApprovers(runName, ns, gate) {
+async function listVotes(runName, ns, gate) {
   const r = await studioFetch(`/api/resources/approvaldecisions${StudioResources.query("approvaldecisions", ns)}`, { background: true });
   if (!r.ok) throw new Error(`list approvaldecisions: ${r.status}`);
-  const approvers = ((await r.json()).items || [])
+  const votes = ((await r.json()).items || [])
     .map((item) => item.spec || {})
     .filter((spec) => spec.workflowRunRef?.name === runName && spec.step === gate.to
-      && (spec.iteration || 0) === gate.iteration && spec.decision === "approve" && spec.approver)
-    .map((spec) => spec.approver);
-  return [...new Set(approvers)].sort();
+      && (spec.iteration || 0) === gate.iteration && spec.approver);
+  return {
+    approvers: [...new Set(votes.filter((spec) => spec.decision === "approve").map((spec) => spec.approver))].sort(),
+    rejectedBy: votes.find((spec) => spec.decision === "deny")?.approver || "",
+  };
 }
 
 // A run name can fill all 63 characters, so room for the suffix is reserved first.
@@ -5909,8 +5911,16 @@ function renderApprovalGatePrompt(runName, ns, gate, onDone) {
   box.appendChild(err);
 
   const key = JSON.stringify([ns, runName, gate.to, gate.iteration]);
+  const recorded = () => approvalVotes.get(key) || { approvers: [], rejectedBy: "" };
   let submitting = false;
-  const showVotes = (approvers) => {
+  const showVotes = ({ approvers, rejectedBy }) => {
+    // One rejection fails the run, so there is nothing left to decide here.
+    if (rejectedBy) {
+      title.textContent = `✕ Rejected: ${gate.from ? `${gate.from} → ` : ""}${gate.to}`;
+      progress.textContent = `Rejected by ${rejectedBy}. The run is stopping.`;
+      hint.remove(); reasonRow.remove(); actions.remove();
+      return;
+    }
     const met = approvers.length >= required;
     const missing = required - approvers.length;
     progress.textContent = !approvers.length ? "" : `Approved by ${approvers.join(", ")} (${Math.min(approvers.length, required)} of ${required}). `
@@ -5923,14 +5933,14 @@ function renderApprovalGatePrompt(runName, ns, gate, onDone) {
   };
   const refresh = async () => {
     try {
-      const approvers = await listApprovers(runName, ns, gate);
-      approvalVotes.set(key, approvers);
-      showVotes(approvers);
+      const votes = await listVotes(runName, ns, gate);
+      approvalVotes.set(key, votes);
+      showVotes(votes);
     } catch {
       // Voting still works when the tally cannot be read.
     }
   };
-  showVotes(approvalVotes.get(key) || []);
+  showVotes(recorded());
   refresh();
   // Other people's approvals do not change the run status, so poll for them.
   const timer = setInterval(() => { if (box.isConnected) refresh(); else clearInterval(timer); }, 3000);
@@ -5959,16 +5969,19 @@ function renderApprovalGatePrompt(runName, ns, gate, onDone) {
       // After a rejection the buttons stay off until the run shows as failed.
       submitting = decision !== "approve";
       const approver = created?.spec?.approver;
-      if (decision === "approve" && approver) {
-        const approvers = [...new Set([...(approvalVotes.get(key) || []), approver])].sort();
-        approvalVotes.set(key, approvers);
-        showVotes(approvers);
+      if (approver) {
+        const votes = recorded();
+        const next = decision === "approve"
+          ? { ...votes, approvers: [...new Set([...votes.approvers, approver])].sort() }
+          : { ...votes, rejectedBy: approver };
+        approvalVotes.set(key, next);
+        showVotes(next);
       }
       onDone && onDone();
     } catch (e) {
       submitting = false;
       reject.textContent = "Reject";
-      showVotes(approvalVotes.get(key) || []);
+      showVotes(recorded());
       err.textContent = String(e.message || e);
       err.style.display = "block";
     }
@@ -6463,6 +6476,14 @@ function runPresentationKey(resource) {
 
 function startRunPolling(key, runName, ns, plural = "workflowruns") {
   stopRunPolling(key);
+  const rerender = () => {
+    // Re-render if user is currently looking at preview.
+    if (state.view === "preview" && previewKey() === key) {
+      renderPreview(document.getElementById("preview-host"));
+    } else if (state.view === "builder" && previewKey() === key && state.draft && state.draft.kind === "Evaluation") {
+      renderEditor();
+    }
+  };
   // The first poll answers something the person just did; the ones on the timer do not.
   const tick = async (background = true) => {
     try {
@@ -6471,32 +6492,22 @@ function startRunPolling(key, runName, ns, plural = "workflowruns") {
       if (!run || run.runName !== runName) { stopRunPolling(key); return; }
       const previousPresentation = runPresentationKey({ metadata: run.metadata, status: run.status });
       const wasPolling = run.polling;
+      const hadError = !!run.error;
+      run.error = "";
       run.status = obj.status || {};
       run.metadata = obj.metadata || {};
-      const phase = run.status.phase;
-      if (phase === "Ready" || phase === "Succeeded" || phase === "Failed" || phase === "Cancelled") {
-        run.polling = false;
-        stopRunPolling(key);
-      }
+      run.polling = !TERMINAL_RUN_PHASES.includes(run.status.phase);
+      if (!run.polling) stopRunPolling(key);
       const presentationChanged = previousPresentation !== runPresentationKey({ metadata: run.metadata, status: run.status }) || wasPolling !== run.polling;
-      // Re-render if user is currently looking at preview.
-      if (presentationChanged && state.view === "preview" && previewKey() === key) {
-        renderPreview(document.getElementById("preview-host"));
-      } else if (presentationChanged && state.view === "builder" && previewKey() === key && state.draft && state.draft.kind === "Evaluation") {
-        renderEditor();
-      }
+      if (presentationChanged || hadError) rerender();
     } catch (err) {
+      // A restart or a dropped connection must not freeze the view, so polling goes on.
       const run = state.preview.runs[key];
-      if (run) {
-        run.error = String(err.message || err);
-        run.polling = false;
-      }
-      stopRunPolling(key);
-      if (state.view === "preview" && previewKey() === key) {
-        renderPreview(document.getElementById("preview-host"));
-      } else if (state.view === "builder" && previewKey() === key && state.draft && state.draft.kind === "Evaluation") {
-        renderEditor();
-      }
+      const message = String(err.message || err);
+      if (!run || run.runName !== runName || run.error === message) return;
+      run.error = message;
+      run.polling = false;
+      rerender();
     }
   };
   tick(false);

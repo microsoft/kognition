@@ -1935,6 +1935,65 @@ test("a finished run offers no approval", async ({ page }) => {
   await expect(page.locator(".run-approval-gate")).toHaveCount(0);
 });
 
+const rejectedStatus = { phase: "Failed", conditions: [{ type: "Ready", status: "False", reason: "ApprovalRejected", message: "approval rejected" }] };
+
+test("a rejection removes the buttons at once and the box once the run fails", async ({ page }) => {
+  const run = quorumRun();
+  await openQuorumRun(page, run);
+  const prompt = page.locator(".run-approval-gate");
+
+  await prompt.getByRole("button", { name: "Reject" }).click();
+
+  // The run is still Pending until the controller acts on the rejection.
+  await expect(prompt).toContainText("Rejected by alice. The run is stopping.");
+  await expect(prompt.getByRole("button")).toHaveCount(0);
+  await expect(prompt.locator("input")).toHaveCount(0);
+
+  Object.assign(run.status, rejectedStatus);
+  await expect(prompt).toHaveCount(0);
+});
+
+test("the workflow preview recovers from a failed poll and drops the approval box", async ({ page }) => {
+  const workflow = {
+    apiVersion: "kognition.dev/v1alpha1",
+    kind: "Workflow",
+    metadata: { name: "wfdemo-quorum-publish", namespace: "default" },
+    spec: {
+      steps: [{ name: "drafter", agentRef: { name: "writer" } }, { name: "publisher", agentRef: { name: "writer" } }],
+      edges: [{ from: "drafter", to: "publisher" }],
+    },
+  };
+  let outage = false;
+  const run = quorumRun();
+  await page.route("**/api/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/meta") return route.fulfill({ json: { mode: "kubernetes", namespace: "default" } });
+    if (url.pathname === "/api/namespaces") return route.fulfill({ json: ["default"] });
+    if (url.pathname === "/api/resources/workflows/wfdemo-quorum-publish") return route.fulfill({ json: workflow });
+    if (url.pathname === "/api/invoke/workflow/wfdemo-quorum-publish") return route.fulfill({ json: run });
+    if (url.pathname === `/api/resources/workflowruns/${quorumRunName}`) {
+      return outage ? route.fulfill({ status: 503, json: { error: "unavailable" } }) : route.fulfill({ json: run });
+    }
+    if (url.pathname.startsWith("/api/resources/")) return route.fulfill({ json: { items: [] } });
+    return route.fulfill({ status: 404, json: { error: "not found" } });
+  });
+  await page.goto("/");
+  await expect(page.locator("#status")).toHaveText("ready");
+  await page.evaluate(() => selectResource("workflows", "wfdemo-quorum-publish", "default"));
+  await page.locator("#tab-preview").click();
+  await page.getByRole("button", { name: "Run workflow" }).click();
+  await expect(page.locator(".run-approval-gate")).toBeVisible();
+
+  outage = true;
+  const error = page.locator(".preview-banner.bad").filter({ hasText: "503" });
+  await expect(error).toBeVisible();
+
+  Object.assign(run.status, rejectedStatus);
+  outage = false;
+  await expect(page.locator(".run-approval-gate")).toHaveCount(0);
+  await expect(error).toHaveCount(0);
+});
+
 test("a loop iteration waiting for approval records the iteration", async ({ page }) => {
   const posted = await openQuorumRun(page, quorumRun({
     activeStep: "publisher@2",
