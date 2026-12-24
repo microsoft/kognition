@@ -71,7 +71,7 @@ func newWorkflowCollaborationRunner(st store.Store, configMaps func(string) core
 	if policy != nil {
 		factory.Authorize = policy.EvaluateDispatch
 	}
-	return runner.New(runner.Config{ConfigMaps: configMaps, Transports: router.Factory{Internal: factory, External: external}, Owners: ledgerOwners, CompletionReason: factory.CompletionReason})
+	return runner.New(runner.Config{ConfigMaps: configMaps, Transports: router.Factory{Internal: factory, External: external}, Owners: ledgerOwners, CompletionReason: factory.CompletionReason, FormatRequest: factory.FormatRequest})
 }
 
 // ledgerOwners makes the ledger ConfigMap a dependent of the Workflow or WorkflowRun, so it is garbage-collected

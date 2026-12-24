@@ -47,6 +47,7 @@ func (r *WorkflowReconciler) advanceCollaborationStep(ctx context.Context, wf *v
 			ss.Phase = v1alpha1.PhaseRunning
 			ss.Output = ""
 			ss.CompletionReason = ""
+			ss.FormatRequest = ""
 			ss.StartedAt = &startedAt
 			ss.NextRetryAt = nil
 		}
@@ -85,6 +86,7 @@ func (r *WorkflowReconciler) advanceCollaborationStep(ctx context.Context, wf *v
 		ss.Phase = v1alpha1.PhaseReady
 		ss.Output = progress.Output
 		ss.CompletionReason = progress.CompletionReason
+		ss.FormatRequest = progress.FormatRequest
 		if err := r.emitEvent(ctx, wf, "CollaborationStepCompleted", fmt.Sprintf("collaboration step %q completed", step.Name), map[string]string{"step": step.Name}); err != nil {
 			return collaborationSucceeded, 0, fmt.Errorf("append workflow event: %w", err)
 		}
@@ -92,6 +94,7 @@ func (r *WorkflowReconciler) advanceCollaborationStep(ctx context.Context, wf *v
 	}
 	ss.Output = ""
 	ss.CompletionReason = ""
+	ss.FormatRequest = ""
 	details := map[string]string{"step": step.Name, "reason": progress.Reason}
 	if inputErr == nil && retryEligible(step.Retry, ss.Attempts) {
 		delay := computeBackoff(step.Retry, ss.Attempts)
@@ -122,11 +125,14 @@ type WorkflowCollaborationRun struct {
 	Attempt   int32
 	Input     string
 	Spec      *v1alpha1.WorkflowCollaboration
+	// OutputContract is set when the step writes the workflow's output.
+	OutputContract *v1alpha1.OutputContract
 }
 
 // WorkflowCollaborationProgress is the state of a collaboration step after one pass.
 type WorkflowCollaborationProgress struct {
 	CompletionReason string
+	FormatRequest    string
 	Done             bool
 	Succeeded        bool
 	Output           string
@@ -154,6 +160,7 @@ func collaborationRunFor(wf *v1alpha1.Workflow, ownerKind string, step v1alpha1.
 	return WorkflowCollaborationRun{
 		Namespace: wf.ObjectMeta.Namespace, OwnerKind: ownerKind, RunName: wf.ObjectMeta.Name, RunUID: wf.ObjectMeta.UID,
 		Step: step.Name, Attempt: attempt, Input: input, Spec: step.Collaboration,
+		OutputContract: stepOutputContract(wf.Spec, step.Name),
 	}
 }
 

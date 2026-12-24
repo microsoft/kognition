@@ -20,8 +20,10 @@ type Workflow struct {
 	Status            WorkflowStatus `json:"status,omitempty"`
 }
 
-// WorkflowOutputContract checks the published WorkflowRun output without affecting execution.
-type WorkflowOutputContract struct {
+// OutputContract declares the format an output must have. Kognition asks the
+// model for that format and then checks the result, without changing the run
+// phase or retrying.
+type OutputContract struct {
 	// +kubebuilder:validation:Enum=JSON
 	Format string `json:"format"`
 	// RequiredFields names exact top-level keys. Null values count as present.
@@ -30,10 +32,13 @@ type WorkflowOutputContract struct {
 	// +kubebuilder:validation:items:MinLength=1
 	// +optional
 	RequiredFields []string `json:"requiredFields,omitempty"`
+	// ValidateOnly checks the output without asking the model for the format.
+	// +optional
+	ValidateOnly bool `json:"validateOnly,omitempty"`
 }
 
-// WorkflowOutputValidation reports structural checks independently of the run phase.
-type WorkflowOutputValidation struct {
+// OutputValidation reports structural checks independently of the run phase.
+type OutputValidation struct {
 	// +kubebuilder:validation:Enum=Passed;Failed
 	Status string `json:"status"`
 	Reason string `json:"reason"`
@@ -41,12 +46,16 @@ type WorkflowOutputValidation struct {
 	// +kubebuilder:validation:items:MaxLength=128
 	// +optional
 	MissingFields []string `json:"missingFields,omitempty"`
+	// FormatRequest records how the model was asked for the format.
+	// +kubebuilder:validation:Enum=JSONMode;Instruction
+	// +optional
+	FormatRequest string `json:"formatRequest,omitempty"`
 }
 
 // WorkflowSpec defines the desired state of a Workflow.
 type WorkflowSpec struct {
 	// +optional
-	OutputContract *WorkflowOutputContract `json:"outputContract,omitempty"`
+	OutputContract *OutputContract `json:"outputContract,omitempty"`
 
 	// Steps defines the workflow steps (agent invocations).
 	Steps []WorkflowStep `json:"steps"`
@@ -374,7 +383,7 @@ type WorkflowRunSpec struct {
 // WorkflowRunStatus describes the observed state of a WorkflowRun.
 type WorkflowRunStatus struct {
 	// +optional
-	Validation *WorkflowOutputValidation `json:"validation,omitempty"`
+	Validation *OutputValidation `json:"validation,omitempty"`
 
 	// Phase is the current lifecycle phase.
 	// +optional
@@ -451,6 +460,10 @@ type WorkflowStepStatus struct {
 	// CompletionReason is the normalized model finish reason.
 	// +optional
 	CompletionReason string `json:"completionReason,omitempty" yaml:"completionReason,omitempty"`
+
+	// FormatRequest records how the model was asked for the output contract's format.
+	// +optional
+	FormatRequest string `json:"formatRequest,omitempty"`
 
 	// Attempts is the number of execution attempts for this step.
 	// +optional

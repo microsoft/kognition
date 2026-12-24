@@ -95,20 +95,37 @@ func JobName(run controller.WorkflowCollaborationRun, dispatchID string) string 
 
 // CompletionReason is a best-effort read, never a second dispatch or an execution precondition.
 func (f Factory) CompletionReason(ctx context.Context, run controller.WorkflowCollaborationRun, dispatch string) string {
+	job, ok := f.finishedJob(ctx, run, dispatch)
+	if !ok || job.Status.CompletionReason == "" {
+		return ""
+	}
+	return api.NormalizeCompletionReason(job.Status.CompletionReason)
+}
+
+// FormatRequest is a best-effort read of how the writer was asked for the output format.
+func (f Factory) FormatRequest(ctx context.Context, run controller.WorkflowCollaborationRun, dispatch string) string {
+	job, ok := f.finishedJob(ctx, run, dispatch)
+	if !ok || job.Status.Validation == nil {
+		return ""
+	}
+	return api.NormalizeFormatRequest(job.Status.Validation.FormatRequest)
+}
+
+func (f Factory) finishedJob(ctx context.Context, run controller.WorkflowCollaborationRun, dispatch string) (api.AgentJob, bool) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	raw, err := f.Store.Get(ctx, "AgentJob", run.Namespace, JobName(run, dispatch))
 	var job api.AgentJob
 	if err != nil || json.Unmarshal(raw, &job) != nil || job.Status.Phase != api.PhaseReady ||
-		job.Annotations[AnnotationDispatch] != dispatch || job.Status.CompletionReason == "" {
-		return ""
+		job.Annotations[AnnotationDispatch] != dispatch {
+		return api.AgentJob{}, false
 	}
 	for _, owner := range job.OwnerReferences {
 		if owner.Kind == run.OwnerKind && owner.UID == run.RunUID && owner.Name == run.RunName {
-			return api.NormalizeCompletionReason(job.Status.CompletionReason)
+			return job, true
 		}
 	}
-	return ""
+	return api.AgentJob{}, false
 }
 
 // Admit implements driver.Transport.
@@ -174,6 +191,10 @@ func (t *Transport) Send(ctx context.Context, msg collaboration.Message) error {
 		},
 		Spec:   api.AgentJobSpec{AgentRef: &api.LocalObjectReference{Name: agent}, Input: a2atransport.Prompt(msg, others, t.team(ctx, others))},
 		Status: api.AgentJobStatus{Phase: api.PhasePending},
+	}
+	// Only the Parallel synthesizer writes the step's output, so only it gets the contract.
+	if spec := run.Spec; spec.Strategy == api.CollaborationStrategyParallel && spec.Parallel != nil && spec.Parallel.Synthesizer == msg.Recipient {
+		job.Spec.OutputContract = run.OutputContract
 	}
 	data, err := json.Marshal(job)
 	if err != nil {

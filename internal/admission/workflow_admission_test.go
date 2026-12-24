@@ -63,7 +63,7 @@ func TestWorkflowValidatorOutputContract(t *testing.T) {
 		{"JSON", strings.Split("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.", ""), false},
 	} {
 		wf := validWorkflow()
-		wf.Spec.OutputContract = &v1alpha1.WorkflowOutputContract{Format: tc.format, RequiredFields: tc.fields}
+		wf.Spec.OutputContract = &v1alpha1.OutputContract{Format: tc.format, RequiredFields: tc.fields}
 		resp := NewWorkflowValidator().Validate(context.Background(), workflowRequest(wf))
 		if resp.Allowed != tc.allowed || (!tc.allowed && !strings.Contains(resp.Reason, "outputContract")) {
 			t.Errorf("contract %+v: allowed=%v reason=%s", wf.Spec.OutputContract, resp.Allowed, resp.Reason)

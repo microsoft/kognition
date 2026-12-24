@@ -454,7 +454,13 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, body []byte, mode
 			writeError(w, http.StatusBadGateway, "model provider is unavailable")
 			return cpi.Usage{}, nil, "", fmt.Errorf("model provider returned %s", response.Status)
 		}
-		writeError(w, http.StatusBadGateway, "model provider rejected the request")
+		// A refused response_format must be distinguishable from an outage, so
+		// the runtime can fall back to the instruction alone.
+		if (response.StatusCode == http.StatusBadRequest || response.StatusCode == http.StatusUnprocessableEntity) && requestsResponseFormat(body) {
+			writeError(w, http.StatusBadRequest, "model provider rejected the request")
+		} else {
+			writeError(w, http.StatusBadGateway, "model provider rejected the request")
+		}
 		return cpi.Usage{}, nil, "", fmt.Errorf("model provider returned %s", response.Status)
 	}
 	contentType := response.Header.Get("Content-Type")
@@ -470,6 +476,13 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, body []byte, mode
 	}
 	s.recordCall(auth, model, start, nil)
 	return usage, responseBody, contentType, nil
+}
+
+func requestsResponseFormat(body []byte) bool {
+	var request struct {
+		ResponseFormat json.RawMessage `json:"response_format"`
+	}
+	return json.Unmarshal(body, &request) == nil && len(request.ResponseFormat) != 0
 }
 
 // recordCall reports a direct provider call; calls through the CPI registry are recorded by the observed drivers.

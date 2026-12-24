@@ -123,12 +123,14 @@ func (r *WorkflowReconciler) syncStepStatuses(wf *v1alpha1.Workflow, jobsByStep 
 			wf.Status.StepStatuses[idx].Phase = job.Status.Phase
 			wf.Status.StepStatuses[idx].Output = output
 			wf.Status.StepStatuses[idx].CompletionReason = job.Status.CompletionReason
+			wf.Status.StepStatuses[idx].FormatRequest = formatRequestOf(job.Status.Validation)
 		} else {
 			wf.Status.StepStatuses = append(wf.Status.StepStatuses, v1alpha1.WorkflowStepStatus{
 				Name:             stepName,
 				Phase:            job.Status.Phase,
 				Output:           output,
 				CompletionReason: job.Status.CompletionReason,
+				FormatRequest:    formatRequestOf(job.Status.Validation),
 			})
 			statusMap[stepName] = len(wf.Status.StepStatuses) - 1
 		}
@@ -160,12 +162,14 @@ func (r *WorkflowReconciler) syncCyclicStepStatuses(wf *v1alpha1.Workflow, jobsB
 			wf.Status.StepStatuses[idx].Phase = latest.Status.Phase
 			wf.Status.StepStatuses[idx].Output = output
 			wf.Status.StepStatuses[idx].CompletionReason = latest.Status.CompletionReason
+			wf.Status.StepStatuses[idx].FormatRequest = formatRequestOf(latest.Status.Validation)
 		} else {
 			wf.Status.StepStatuses = append(wf.Status.StepStatuses, v1alpha1.WorkflowStepStatus{
 				Name:             stepName,
 				Phase:            latest.Status.Phase,
 				Output:           output,
 				CompletionReason: latest.Status.CompletionReason,
+				FormatRequest:    formatRequestOf(latest.Status.Validation),
 			})
 			statusMap[stepName] = len(wf.Status.StepStatuses) - 1
 		}

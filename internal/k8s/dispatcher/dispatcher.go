@@ -447,6 +447,7 @@ func (d *K8sDispatcher) dispatch(ctx context.Context, instance *v1alpha1.AgentIn
 			delegationSessionCapability,
 			instance.Spec.SessionContext["conversation_id"],
 			knowledgeSessionCapability,
+			instance.Spec.SessionContext[intctrl.OutputContractContextKey],
 		)
 		return sessionID, nil
 	}
@@ -526,6 +527,7 @@ func (d *K8sDispatcher) dispatch(ctx context.Context, instance *v1alpha1.AgentIn
 		delegationSessionCapability,
 		instance.Spec.SessionContext["conversation_id"],
 		knowledgeSessionCapability,
+		instance.Spec.SessionContext[intctrl.OutputContractContextKey],
 	)
 
 	return sessionID, nil
@@ -982,7 +984,11 @@ func (d *K8sDispatcher) invokeWhenReady(namespace, workloadKey, agentName, insta
 
 	endpoint := d.runtimeInvokeEndpoint(ctx, namespace, workloadKey, agentName, preferredReplica)
 	spiffeID, memoryCapability, toolSessionCapability, modelSessionCapability, delegationSessionCapability, conversationID, knowledgeSessionCapability := invocationValuesAt(invocationValues)
-	d.invokeAfterSessionActivation(namespace, instanceName, endpoint, agentName, instanceName, sessionID, input, traceparent, spiffeID, memoryCapability, toolSessionCapability, modelSessionCapability, delegationSessionCapability, conversationID, knowledgeSessionCapability)
+	outputContract := ""
+	if len(invocationValues) > 7 {
+		outputContract = invocationValues[7]
+	}
+	d.invokeAfterSessionActivation(namespace, instanceName, endpoint, agentName, instanceName, sessionID, input, traceparent, spiffeID, memoryCapability, toolSessionCapability, modelSessionCapability, delegationSessionCapability, conversationID, knowledgeSessionCapability, outputContract)
 }
 
 func (d *K8sDispatcher) runtimeInvokeEndpoint(ctx context.Context, namespace, workloadKey, agentName, preferredReplica string) string {
@@ -1078,7 +1084,11 @@ func (d *K8sDispatcher) invokeEndpoint(endpoint, agentName, instanceName, sessio
 	if len(invocationValues) > 1 {
 		knowledgeSessionCapability = invocationValues[1]
 	}
-	body, err := json.Marshal(map[string]string{"message": input, "session_id": sessionID, "conversation_id": conversationID, "spiffe_id": spiffeID, "memory_capability": memoryCapability, "tool_session_capability": toolSessionCapability, "model_session_capability": modelSessionCapability, "knowledge_session_capability": knowledgeSessionCapability, "agent_delegation_session_capability": delegationSessionCapability})
+	outputContract := ""
+	if len(invocationValues) > 2 {
+		outputContract = invocationValues[2]
+	}
+	body, err := json.Marshal(map[string]string{"message": input, "session_id": sessionID, "conversation_id": conversationID, "spiffe_id": spiffeID, "memory_capability": memoryCapability, "tool_session_capability": toolSessionCapability, "model_session_capability": modelSessionCapability, "knowledge_session_capability": knowledgeSessionCapability, "agent_delegation_session_capability": delegationSessionCapability, "output_contract": outputContract})
 	if err != nil {
 		log.Error("invokeWhenReady: marshal request body failed", zap.Error(err))
 		return
@@ -1461,6 +1471,7 @@ func (d *K8sDispatcher) queryAgentStatus(ctx context.Context, url string) (intct
 		ToolCallsDetail:      toolCallDetailsFromRuntime(statusResp.ToolCallsDetail),
 		Output:               statusResp.Output,
 		CompletionReason:     statusResp.CompletionReason,
+		FormatRequest:        statusResp.FormatRequest,
 		Error:                statusResp.Error,
 		SPIFFEID:             statusResp.SPIFFEID,
 		RuntimeUptimeSeconds: statusResp.UptimeSeconds,
@@ -1481,6 +1492,7 @@ type agentStatusResponse struct {
 	ToolCallsDetail  []map[string]any     `json:"tool_calls_detail,omitempty"`
 	Output           string               `json:"output"`
 	CompletionReason string               `json:"completion_reason,omitempty"`
+	FormatRequest    string               `json:"format_request,omitempty"`
 	Error            string               `json:"error,omitempty"`
 	SPIFFEID         string               `json:"spiffe_id,omitempty"`
 	TokenUsage       *agentTokenUsageResp `json:"token_usage,omitempty"`

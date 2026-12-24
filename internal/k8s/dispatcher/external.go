@@ -157,6 +157,7 @@ func (d *K8sDispatcher) invokeExternal(instance *v1alpha1.AgentInstance, endpoin
 		"tool_session_capability": tool, "model_session_capability": model,
 		"knowledge_session_capability":        knowledge,
 		"agent_delegation_session_capability": delegation,
+		"output_contract":                     instance.Spec.SessionContext[intctrl.OutputContractContextKey],
 	})
 	namespace, instanceName := instance.ObjectMeta.Namespace, instance.ObjectMeta.Name
 	traceparent := instance.ObjectMeta.Annotations[observability.AnnotationTraceparent]
@@ -256,7 +257,7 @@ func (d *K8sDispatcher) externalStatus(ctx context.Context, instance *v1alpha1.A
 	if status.Phase != "Running" && status.Phase != "Completed" && status.Phase != "Failed" {
 		return intctrl.RuntimeStatus{}, fmt.Errorf("%w: external runtime has no active session", intctrl.ErrDispatchAccountingUncertain)
 	}
-	result := intctrl.RuntimeStatus{Alive: status.Phase != "Failed", Completed: status.Phase == "Completed", Output: status.Output, Error: status.Error, SPIFFEID: status.SPIFFEID, ToolCalls: status.ToolCalls, ToolCallsDetail: toolCallDetailsFromRuntime(status.ToolCallsDetail), CompletionReason: status.CompletionReason}
+	result := intctrl.RuntimeStatus{Alive: status.Phase != "Failed", Completed: status.Phase == "Completed", Output: status.Output, Error: status.Error, SPIFFEID: status.SPIFFEID, ToolCalls: status.ToolCalls, ToolCallsDetail: toolCallDetailsFromRuntime(status.ToolCallsDetail), CompletionReason: status.CompletionReason, FormatRequest: status.FormatRequest}
 	if status.TokenUsage != nil {
 		result.TokenUsage = &v1alpha1.TokenUsage{PromptTokens: status.TokenUsage.PromptTokens, CompletionTokens: status.TokenUsage.CompletionTokens, TotalTokens: status.TokenUsage.TotalTokens}
 	}

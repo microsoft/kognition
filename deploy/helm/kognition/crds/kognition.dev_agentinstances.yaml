@@ -85,6 +85,53 @@ spec:
           status:
             description: AgentInstanceStatus describes the observed state of an AgentInstance.
             properties:
+              outputContract:
+                description: The output contract in effect for this session.
+                type: object
+                required:
+                - format
+                properties:
+                  format:
+                    type: string
+                    enum:
+                    - JSON
+                  requiredFields:
+                    description: Exact top-level keys. Null values count as present.
+                    type: array
+                    maxItems: 64
+                    items:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                  validateOnly:
+                    description: Check the output without asking the model for the format.
+                    type: boolean
+              validation:
+                description: Result of checking the output against the output contract.
+                type: object
+                required:
+                - status
+                - reason
+                properties:
+                  status:
+                    type: string
+                    enum:
+                    - Passed
+                    - Failed
+                  reason:
+                    type: string
+                  missingFields:
+                    type: array
+                    maxItems: 64
+                    items:
+                      type: string
+                      maxLength: 128
+                  formatRequest:
+                    description: How the model was asked for the format.
+                    type: string
+                    enum:
+                    - JSONMode
+                    - Instruction
               completionReason:
                 description: CompletionReason is the normalized model finish reason.
                 type: string

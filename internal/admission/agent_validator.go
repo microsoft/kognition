@@ -75,6 +75,8 @@ func (v *AgentValidator) Validate(_ context.Context, req *Request) *Response {
 		}
 	}
 
+	errs = append(errs, outputContractErrors("spec.outputContract", agent.Spec.OutputContract)...)
+
 	if len(errs) > 0 {
 		return &Response{Allowed: false, Reason: strings.Join(errs, "; ")}
 	}

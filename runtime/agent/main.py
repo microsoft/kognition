@@ -82,6 +82,7 @@ class RuntimeState:
         self.phase: RuntimePhase = RuntimePhase.STARTING
         self.start_time: float = time.time()
         self.completion_reason = "Unknown"
+        self.format_request = ""
         self.token_usage: dict = {
             "prompt_tokens": 0,
             "completion_tokens": 0,
@@ -177,6 +178,7 @@ class StatusResponse(BaseModel):
     invocation_count: int
     token_usage: dict
     completion_reason: str = "Unknown"
+    format_request: str = ""
     tool_calls: int
     tool_calls_detail: list[dict] = []
     output: str
@@ -249,6 +251,7 @@ def status(session_id: Optional[str] = None, authorization: Optional[str] = Head
                 invocation_count=snapshot["invocation_count"],
                 token_usage=snapshot["token_usage"],
                 completion_reason=snapshot.get("completion_reason", "Unknown"),
+                format_request=snapshot.get("format_request", ""),
                 tool_calls=snapshot["tool_calls"],
                 tool_calls_detail=snapshot["tool_calls_detail"],
                 output=snapshot["output"],
@@ -278,6 +281,7 @@ def status(session_id: Optional[str] = None, authorization: Optional[str] = Head
         invocation_count=state.invocation_count,
         token_usage=state.token_usage,
         completion_reason=state.completion_reason,
+        format_request=state.format_request,
         tool_calls=state.tool_calls,
         tool_calls_detail=state.tool_calls_detail,
         output=state.output,
@@ -301,6 +305,8 @@ class InvokeRequest(BaseModel):
     model_session_capability: str = ""
     agent_delegation_session_capability: str = ""
     knowledge_session_capability: str = ""
+    # The invocation's output contract as JSON, or empty to ask for nothing.
+    output_contract: str = ""
     # Optional client-supplied identifier that groups turns into a single
     # multi-turn conversation. When set, the runtime preserves message history
     # across invocations sharing the same conversation_id, so the LLM sees prior
@@ -359,6 +365,7 @@ def _archive_completed_session(session_id: str):
         "error": state.error,
         "token_usage": dict(state.token_usage),
         "completion_reason": state.completion_reason,
+        "format_request": state.format_request,
         "tool_calls": state.tool_calls,
         "tool_calls_detail": list(state.tool_calls_detail),
         "invocation_count": state.invocation_count,
@@ -419,7 +426,7 @@ def _conversation_parent_context(conversation_id: str):
         yield
 
 
-async def _run_agent(message: str, conversation_id: str, traceparent: str = "", tracestate: str = "", memory_capability: str = "", tool_session_capability: str = "", model_session_capability: str = "", agent_delegation_session_capability: str = "", knowledge_session_capability: str = ""):
+async def _run_agent(message: str, conversation_id: str, traceparent: str = "", tracestate: str = "", memory_capability: str = "", tool_session_capability: str = "", model_session_capability: str = "", agent_delegation_session_capability: str = "", knowledge_session_capability: str = "", output_contract: str = ""):
     """Background task: execute the agent graph and update global state.
 
     If conversation_id is set, prior turns from that conversation are prepended
@@ -462,6 +469,7 @@ async def _run_agent(message: str, conversation_id: str, traceparent: str = "", 
                         "model_session_capability": model_session_capability,
                         "agent_delegation_session_capability": agent_delegation_session_capability,
                         "knowledge_session_capability": knowledge_session_capability,
+                        "output_contract": output_contract,
                     }
                     bridge_session = state.bridge_sessions.get(conversation_id)
                     if bridge_session is not None and bridge_session.get("sdk_state") is not None:
@@ -504,6 +512,7 @@ async def _run_agent(message: str, conversation_id: str, traceparent: str = "", 
 
                 state.output = output
                 state.completion_reason = result.get("completion_reason", "Unknown")
+                state.format_request = result.get("format_request", "")
                 state.tool_calls = tool_calls
                 state.tool_calls_detail = tool_calls_detail
                 state.token_usage = {
@@ -639,6 +648,7 @@ async def invoke(
     state.invocation_count += 1
     state.output = ""
     state.completion_reason = "Unknown"
+    state.format_request = ""
     state.error = ""
     state.token_usage = {
         "prompt_tokens": 0,
@@ -649,7 +659,7 @@ async def invoke(
     state.tool_calls_detail = []
 
     state.current_task_cancellable = callable(getattr(agent_graph, "astream", None))
-    state.current_task = asyncio.create_task(_run_agent(req.message, state.current_conversation_id, traceparent or "", tracestate or "", memory_capability=state.current_memory_capability, tool_session_capability=state.current_tool_session_capability, model_session_capability=state.current_model_session_capability, agent_delegation_session_capability=state.current_agent_delegation_session_capability, knowledge_session_capability=state.current_knowledge_session_capability))
+    state.current_task = asyncio.create_task(_run_agent(req.message, state.current_conversation_id, traceparent or "", tracestate or "", memory_capability=state.current_memory_capability, tool_session_capability=state.current_tool_session_capability, model_session_capability=state.current_model_session_capability, agent_delegation_session_capability=state.current_agent_delegation_session_capability, knowledge_session_capability=state.current_knowledge_session_capability, output_contract=req.output_contract))
 
     return InvokeAck(
         accepted=True,

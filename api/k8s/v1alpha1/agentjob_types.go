@@ -53,6 +53,11 @@ type AgentJobSpec struct {
 	// MemoryClaimRef binds this AgentJob to an existing MemoryClaim.
 	// +optional
 	MemoryClaimRef *LocalObjectReference `json:"memoryClaimRef,omitempty"`
+
+	// OutputContract is the contract for this job's output. It replaces the
+	// Agent's default.
+	// +optional
+	OutputContract *OutputContract `json:"outputContract,omitempty"`
 }
 
 // AgentJobStatus describes the observed state of an AgentJob.
@@ -96,6 +101,10 @@ type AgentJobStatus struct {
 	// CompletionReason is the normalized model finish reason.
 	// +optional
 	CompletionReason string `json:"completionReason,omitempty" yaml:"completionReason,omitempty"`
+
+	// Validation is the result of checking Output against the job's contract.
+	// +optional
+	Validation *OutputValidation `json:"validation,omitempty"`
 }
 
 // +kubebuilder:object:root=true

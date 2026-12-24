@@ -54,6 +54,7 @@ func agentJobSpecToK8s(in api.AgentJobSpec) k8s.AgentJobSpec {
 		ref := localRefToK8s(in.MemoryClaimRef.Name)
 		out.MemoryClaimRef = &ref
 	}
+	out.OutputContract = outputContractToK8s(in.OutputContract)
 	return out
 }
 
@@ -77,6 +78,7 @@ func agentJobSpecFromK8s(in k8s.AgentJobSpec) api.AgentJobSpec {
 	if in.MemoryClaimRef != nil {
 		out.MemoryClaimRef = &api.LocalObjectReference{Name: localRefFromK8s(*in.MemoryClaimRef)}
 	}
+	out.OutputContract = outputContractFromK8s(in.OutputContract)
 	return out
 }
 
@@ -91,6 +93,7 @@ func agentJobStatusToK8s(in api.AgentJobStatus) k8s.AgentJobStatus {
 		CompletionTime:   timeToMetav1(in.CompletionTime),
 		ToolCalls:        in.ToolCalls,
 		Output:           in.Output,
+		Validation:       outputValidationToK8s(in.Validation),
 	}
 	if in.TokenUsage != nil {
 		out.TokenUsage = &k8s.TokenUsage{
@@ -113,6 +116,7 @@ func agentJobStatusFromK8s(in k8s.AgentJobStatus) api.AgentJobStatus {
 		CompletionTime:   timeFromMetav1(in.CompletionTime),
 		ToolCalls:        in.ToolCalls,
 		Output:           in.Output,
+		Validation:       outputValidationFromK8s(in.Validation),
 	}
 	if in.TokenUsage != nil {
 		out.TokenUsage = &api.TokenUsage{

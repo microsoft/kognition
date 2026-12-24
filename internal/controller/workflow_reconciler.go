@@ -565,8 +565,9 @@ func (r *WorkflowReconciler) createStepJobForIteration(ctx context.Context, wf *
 			}},
 		},
 		Spec: v1alpha1.AgentJobSpec{
-			AgentRef: &v1alpha1.LocalObjectReference{Name: step.AgentRef.Name},
-			Input:    step.Input,
+			AgentRef:       &v1alpha1.LocalObjectReference{Name: step.AgentRef.Name},
+			Input:          step.Input,
+			OutputContract: stepOutputContract(wf.Spec, step.Name),
 		},
 		Status: v1alpha1.AgentJobStatus{Phase: v1alpha1.PhasePending},
 	}
@@ -1004,6 +1005,7 @@ func (r *WorkflowReconciler) reconcileAcyclic(ctx context.Context, wf *v1alpha1.
 		ss.Phase = v1alpha1.PhasePending
 		ss.Output = ""
 		ss.CompletionReason = ""
+		ss.FormatRequest = ""
 		ss.NextRetryAt = &retryAt
 		ss.StartedAt = nil
 		delete(failed, name)
@@ -1309,6 +1311,7 @@ func (r *WorkflowReconciler) reconcileAcyclic(ctx context.Context, wf *v1alpha1.
 			ss.Phase = v1alpha1.PhasePending
 			ss.Output = ""
 			ss.CompletionReason = ""
+			ss.FormatRequest = ""
 			ss.StartedAt = &startedAt
 			ss.NextRetryAt = nil
 		} else {
@@ -1563,6 +1566,7 @@ func (r *WorkflowReconciler) reconcileCyclic(ctx context.Context, wf *v1alpha1.W
 			ss.Phase = v1alpha1.PhasePending
 			ss.Output = ""
 			ss.CompletionReason = ""
+			ss.FormatRequest = ""
 			ss.StartedAt = nil
 			ss.NextRetryAt = &retryAt
 			if err := r.emitEvent(ctx, wf, "StepRetrying", fmt.Sprintf("step %q scheduled for retry in iteration %d after %s", step.Name, iteration, delay), map[string]string{"step": step.Name, "iteration": strconv.Itoa(iteration)}); err != nil {
@@ -1902,6 +1906,7 @@ func (r *WorkflowReconciler) reconcileCyclic(ctx context.Context, wf *v1alpha1.W
 			ss.Phase = v1alpha1.PhasePending
 			ss.Output = ""
 			ss.CompletionReason = ""
+			ss.FormatRequest = ""
 			ss.StartedAt = &startedAt
 			ss.NextRetryAt = nil
 		} else {

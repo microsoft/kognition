@@ -43,6 +43,8 @@ type Config struct {
 	Transports TransportFactory
 	// CompletionReason reads optional evidence from a retained final job on replay.
 	CompletionReason func(context.Context, controller.WorkflowCollaborationRun, string) string
+	// FormatRequest reads how the final job was asked for the output format.
+	FormatRequest func(context.Context, controller.WorkflowCollaborationRun, string) string
 	// Owners optionally returns the owner references that garbage-collect a ledger.
 	Owners func(run controller.WorkflowCollaborationRun) []metav1.OwnerReference
 }
@@ -123,11 +125,16 @@ func (r *Runner) Advance(ctx context.Context, run controller.WorkflowCollaborati
 		return controller.WorkflowCollaborationProgress{}, nil
 	}
 	p := progress(st)
-	if p.Succeeded && p.CompletionReason == "" && r.cfg.CompletionReason != nil {
+	if p.Succeeded && (p.CompletionReason == "" && r.cfg.CompletionReason != nil || run.OutputContract != nil && r.cfg.FormatRequest != nil) {
 		for i := len(st.Tasks) - 1; i >= 0; i-- {
 			task := st.Tasks[i]
 			if task.Final && task.State == collaboration.TaskSucceeded && task.Reason != "HandedOff" {
-				p.CompletionReason = r.cfg.CompletionReason(ctx, run, task.LastDispatchID())
+				if p.CompletionReason == "" && r.cfg.CompletionReason != nil {
+					p.CompletionReason = r.cfg.CompletionReason(ctx, run, task.LastDispatchID())
+				}
+				if run.OutputContract != nil && r.cfg.FormatRequest != nil {
+					p.FormatRequest = r.cfg.FormatRequest(ctx, run, task.LastDispatchID())
+				}
 				break
 			}
 		}

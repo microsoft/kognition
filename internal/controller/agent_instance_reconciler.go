@@ -84,9 +84,12 @@ type RuntimePlacementDispatcher interface {
 type RuntimeStatus struct {
 	Alive bool
 	// Pending distinguishes a provisioning runtime from an available warm replica.
-	Pending              bool
-	Completed            bool
-	CompletionReason     string
+	Pending   bool
+	Completed bool
+	// CompletionReason is the normalized model finish reason.
+	CompletionReason string
+	// FormatRequest reports how the runtime asked for the output contract's format.
+	FormatRequest        string
 	RuntimeUptimeSeconds float64
 	TokenUsage           *v1alpha1.TokenUsage
 	ToolCalls            int32
@@ -508,6 +511,25 @@ func (r *AgentInstanceReconciler) buildDispatchInstance(ctx context.Context, ins
 	dispatchInstance.Spec = instance.Spec
 	dispatchInstance.Spec.SessionContext = cloneStringMap(instance.Spec.SessionContext)
 
+	contract, err := r.effectiveOutputContract(ctx, instance)
+	if err != nil {
+		return nil, err
+	}
+	// Record the contract this session is dispatched with; its output is checked against it.
+	instance.Status.OutputContract = contract
+	instance.Status.Validation = nil
+	delete(dispatchInstance.Spec.SessionContext, OutputContractContextKey)
+	if contract != nil && !contract.ValidateOnly {
+		value, err := outputContractContextValue(contract)
+		if err != nil {
+			return nil, err
+		}
+		if dispatchInstance.Spec.SessionContext == nil {
+			dispatchInstance.Spec.SessionContext = map[string]string{}
+		}
+		dispatchInstance.Spec.SessionContext[OutputContractContextKey] = value
+	}
+
 	identityRequired := instance.ObjectMeta.Annotations[requireAgentIdentityAnnotation] == "true" || r.config.RequireAutomaticIdentity
 	identityName := instance.ObjectMeta.Annotations[autoAgentIdentityNameAnnotation]
 	if identityName == "" {
@@ -690,6 +712,10 @@ func (r *AgentInstanceReconciler) reconcileRunning(ctx context.Context, instance
 		instance.Status.Phase = v1alpha1.PhaseReady
 		instance.Status.Output = status.Output
 		instance.Status.CompletionReason = v1alpha1.NormalizeCompletionReason(status.CompletionReason)
+		instance.Status.Validation = validateOutput(instance.Status.OutputContract, status.Output)
+		if instance.Status.Validation != nil && !instance.Status.OutputContract.ValidateOnly {
+			instance.Status.Validation.FormatRequest = v1alpha1.NormalizeFormatRequest(status.FormatRequest)
+		}
 		lcConditions := lifecycle.SetCondition(
 			apiToLifecycleConditions(instance.Status.Conditions),
 			lifecycle.ConditionReady,
@@ -1047,6 +1073,12 @@ func mergeAgentInstanceStatus(latest *v1alpha1.AgentInstanceStatus, original, de
 		}
 		if desired.CompletionReason != original.CompletionReason {
 			latest.CompletionReason = desired.CompletionReason
+		}
+		if !reflect.DeepEqual(desired.OutputContract, original.OutputContract) {
+			latest.OutputContract = desired.OutputContract
+		}
+		if !reflect.DeepEqual(desired.Validation, original.Validation) {
+			latest.Validation = desired.Validation
 		}
 		if desired.Output != original.Output {
 			latest.Output = desired.Output

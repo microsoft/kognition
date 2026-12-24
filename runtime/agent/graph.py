@@ -17,9 +17,19 @@ from typing import Annotated, Any, TypedDict
 from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolMessage
 from langgraph.graph import END, StateGraph
 from langgraph.graph.message import add_messages
+import openai
 
 from config import AgentConfig
 from memory import build_memory_tools, memory_runtime_capability
+from output_contract import (
+    FORMAT_REQUEST_INSTRUCTION,
+    FORMAT_REQUEST_JSON_MODE,
+    JSON_MODE_ARGUMENTS,
+    OutputContract,
+    parse_output_contract,
+    supports_json_mode,
+    with_instruction,
+)
 from providers import completion_reason, create_model, model_runtime_session_capability
 import runtime_tracing
 from tools import (
@@ -202,7 +212,25 @@ class AgentState(TypedDict):
     model_session_capability: str
     agent_delegation_session_capability: str
     knowledge_session_capability: str
+    output_contract: str
+    format_request: str
 
+
+async def _ainvoke_for_contract(
+    model: Any, messages: list[BaseMessage], contract: OutputContract, previous: str, config: AgentConfig, span: Any,
+) -> tuple[BaseMessage, str]:
+    """Ask for the contract's format and report how it was asked.
+
+    JSON mode is tried once per turn; after a refusal the instruction carries it.
+    """
+    messages = with_instruction(messages, contract)
+    if previous != FORMAT_REQUEST_INSTRUCTION and supports_json_mode(config.model_provider):
+        try:
+            response = await _ainvoke_model_with_retries(model.bind(**JSON_MODE_ARGUMENTS), messages, config, span)
+            return response, FORMAT_REQUEST_JSON_MODE
+        except (openai.BadRequestError, openai.UnprocessableEntityError) as exc:
+            logger.warning("JSON mode refused; continuing with the instruction only: %s", exc)
+    return await _ainvoke_model_with_retries(model, messages, config, span), FORMAT_REQUEST_INSTRUCTION
 
 def build_agent_graph(config: AgentConfig):
     """Build a LangGraph agent graph from configuration."""
@@ -270,7 +298,14 @@ def build_agent_graph(config: AgentConfig):
                 "kognition.message.count": len(full_messages),
             },
         ) as span:
-            response = await _ainvoke_model_with_retries(active_model, full_messages, config, span)
+            contract = parse_output_contract(state.get("output_contract", ""))
+            format_request = state.get("format_request", "")
+            if contract is None:
+                response = await _ainvoke_model_with_retries(active_model, full_messages, config, span)
+            else:
+                response, format_request = await _ainvoke_for_contract(
+                    active_model, full_messages, contract, format_request, config, span,
+                )
 
             token_usage = state.get("token_usage", {})
             if hasattr(response, "response_metadata"):
@@ -291,6 +326,7 @@ def build_agent_graph(config: AgentConfig):
             "messages": [response],
             "completion_reason": completion_reason(getattr(response, "response_metadata", {})),
             "token_usage": token_usage,
+            "format_request": format_request,
         }
 
     def should_continue(state: AgentState) -> str:

@@ -78,6 +78,11 @@ type AgentSpec struct {
 
 	// RestartLadder defines escalation responses when probes fail.
 	RestartLadder *RestartLadder `json:"restartLadder,omitempty" yaml:"restartLadder,omitempty"`
+
+	// OutputContract is the default contract for direct calls to this Agent.
+	// A contract given for a call replaces it, and it does not apply when the
+	// Agent is a workflow step or a team member.
+	OutputContract *OutputContract `json:"outputContract,omitempty" yaml:"outputContract,omitempty"`
 }
 
 // KnowledgeBaseClaimRef references a KnowledgeBaseClaim in the same
@@ -183,18 +188,20 @@ type AgentInstanceSpec struct {
 
 // AgentInstanceStatus describes the observed state of an AgentInstance.
 type AgentInstanceStatus struct {
-	Phase            Phase            `json:"phase,omitempty" yaml:"phase,omitempty"`
-	Conditions       []Condition      `json:"conditions,omitempty" yaml:"conditions,omitempty"`
-	DispatchAttempts int32            `json:"dispatchAttempts,omitempty" yaml:"dispatchAttempts,omitempty"`
-	SessionID        string           `json:"sessionID,omitempty" yaml:"sessionID,omitempty"`
-	StartTime        *time.Time       `json:"startTime,omitempty" yaml:"startTime,omitempty"`
-	TokenUsage       *TokenUsage      `json:"tokenUsage,omitempty" yaml:"tokenUsage,omitempty"`
-	ToolCalls        int32            `json:"toolCalls,omitempty" yaml:"toolCalls,omitempty"`
-	ToolCallsDetail  []ToolCallDetail `json:"toolCallsDetail,omitempty" yaml:"toolCallsDetail,omitempty"`
-	Output           string           `json:"output,omitempty" yaml:"output,omitempty"`
-	CompletionReason string           `json:"completionReason,omitempty" yaml:"completionReason,omitempty"`
-	ProbeStatus      *ProbeStatus     `json:"probeStatus,omitempty" yaml:"probeStatus,omitempty"`
-	RestartCount     int32            `json:"restartCount,omitempty" yaml:"restartCount,omitempty"`
+	Phase            Phase             `json:"phase,omitempty" yaml:"phase,omitempty"`
+	Conditions       []Condition       `json:"conditions,omitempty" yaml:"conditions,omitempty"`
+	DispatchAttempts int32             `json:"dispatchAttempts,omitempty" yaml:"dispatchAttempts,omitempty"`
+	SessionID        string            `json:"sessionID,omitempty" yaml:"sessionID,omitempty"`
+	StartTime        *time.Time        `json:"startTime,omitempty" yaml:"startTime,omitempty"`
+	TokenUsage       *TokenUsage       `json:"tokenUsage,omitempty" yaml:"tokenUsage,omitempty"`
+	ToolCalls        int32             `json:"toolCalls,omitempty" yaml:"toolCalls,omitempty"`
+	ToolCallsDetail  []ToolCallDetail  `json:"toolCallsDetail,omitempty" yaml:"toolCallsDetail,omitempty"`
+	Output           string            `json:"output,omitempty" yaml:"output,omitempty"`
+	CompletionReason string            `json:"completionReason,omitempty" yaml:"completionReason,omitempty"`
+	OutputContract   *OutputContract   `json:"outputContract,omitempty" yaml:"outputContract,omitempty"`
+	Validation       *OutputValidation `json:"validation,omitempty" yaml:"validation,omitempty"`
+	ProbeStatus      *ProbeStatus      `json:"probeStatus,omitempty" yaml:"probeStatus,omitempty"`
+	RestartCount     int32             `json:"restartCount,omitempty" yaml:"restartCount,omitempty"`
 }
 
 // TokenUsage reports token consumption for an agent instance.
@@ -251,6 +258,10 @@ type AgentJobSpec struct {
 	// WorkflowReconciler injects this when the parent Workflow (or step)
 	// declares a MemoryClaim, giving agents shared access to the bound volume.
 	MemoryClaimRef *LocalObjectReference `json:"memoryClaimRef,omitempty" yaml:"memoryClaimRef,omitempty"`
+
+	// OutputContract is the contract for this job's output. It replaces the
+	// Agent's default.
+	OutputContract *OutputContract `json:"outputContract,omitempty" yaml:"outputContract,omitempty"`
 }
 
 // AgentJobCompletionPolicy controls completion semantics for AgentJob.
@@ -266,14 +277,15 @@ const (
 
 // AgentJobStatus describes the observed state of an AgentJob.
 type AgentJobStatus struct {
-	Phase            Phase       `json:"phase,omitempty" yaml:"phase,omitempty"`
-	Conditions       []Condition `json:"conditions,omitempty" yaml:"conditions,omitempty"`
-	Succeeded        int32       `json:"succeeded,omitempty" yaml:"succeeded,omitempty"`
-	Failed           int32       `json:"failed,omitempty" yaml:"failed,omitempty"`
-	StartTime        *time.Time  `json:"startTime,omitempty" yaml:"startTime,omitempty"`
-	CompletionTime   *time.Time  `json:"completionTime,omitempty" yaml:"completionTime,omitempty"`
-	TokenUsage       *TokenUsage `json:"tokenUsage,omitempty" yaml:"tokenUsage,omitempty"`
-	ToolCalls        int32       `json:"toolCalls,omitempty" yaml:"toolCalls,omitempty"`
-	Output           string      `json:"output,omitempty" yaml:"output,omitempty"`
-	CompletionReason string      `json:"completionReason,omitempty" yaml:"completionReason,omitempty"`
+	Phase            Phase             `json:"phase,omitempty" yaml:"phase,omitempty"`
+	Conditions       []Condition       `json:"conditions,omitempty" yaml:"conditions,omitempty"`
+	Succeeded        int32             `json:"succeeded,omitempty" yaml:"succeeded,omitempty"`
+	Failed           int32             `json:"failed,omitempty" yaml:"failed,omitempty"`
+	StartTime        *time.Time        `json:"startTime,omitempty" yaml:"startTime,omitempty"`
+	CompletionTime   *time.Time        `json:"completionTime,omitempty" yaml:"completionTime,omitempty"`
+	TokenUsage       *TokenUsage       `json:"tokenUsage,omitempty" yaml:"tokenUsage,omitempty"`
+	ToolCalls        int32             `json:"toolCalls,omitempty" yaml:"toolCalls,omitempty"`
+	Output           string            `json:"output,omitempty" yaml:"output,omitempty"`
+	CompletionReason string            `json:"completionReason,omitempty" yaml:"completionReason,omitempty"`
+	Validation       *OutputValidation `json:"validation,omitempty" yaml:"validation,omitempty"`
 }

@@ -128,6 +128,7 @@ func agentSpecToK8s(in api.AgentSpec) k8s.AgentSpec {
 	if in.RestartLadder != nil {
 		out.RestartLadder = restartLadderToK8s(in.RestartLadder)
 	}
+	out.OutputContract = outputContractToK8s(in.OutputContract)
 	return out
 }
 
@@ -186,6 +187,7 @@ func agentSpecFromK8s(in k8s.AgentSpec) api.AgentSpec {
 	if in.RestartLadder != nil {
 		out.RestartLadder = restartLadderFromK8s(in.RestartLadder)
 	}
+	out.OutputContract = outputContractFromK8s(in.OutputContract)
 	return out
 }
 
@@ -356,6 +358,8 @@ func agentInstanceStatusToK8s(in api.AgentInstanceStatus) k8s.AgentInstanceStatu
 		RestartCount:     in.RestartCount,
 		DispatchAttempts: in.DispatchAttempts,
 		Output:           in.Output,
+		OutputContract:   outputContractToK8s(in.OutputContract),
+		Validation:       outputValidationToK8s(in.Validation),
 	}
 	if in.TokenUsage != nil {
 		out.TokenUsage = &k8s.TokenUsage{
@@ -382,6 +386,8 @@ func agentInstanceStatusFromK8s(in k8s.AgentInstanceStatus) api.AgentInstanceSta
 		RestartCount:     in.RestartCount,
 		DispatchAttempts: in.DispatchAttempts,
 		Output:           in.Output,
+		OutputContract:   outputContractFromK8s(in.OutputContract),
+		Validation:       outputValidationFromK8s(in.Validation),
 	}
 	if in.TokenUsage != nil {
 		out.TokenUsage = &api.TokenUsage{

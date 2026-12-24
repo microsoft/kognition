@@ -208,7 +208,7 @@ spec:
                 - Retain
                 type: string
               outputContract:
-                description: Check the published WorkflowRun output without affecting execution.
+                description: The format the final output must have.
                 type: object
                 required:
                 - format
@@ -225,6 +225,9 @@ spec:
                       type: string
                       minLength: 1
                       maxLength: 128
+                  validateOnly:
+                    description: Check the output without asking the model for the format.
+                    type: boolean
               parameters:
                 additionalProperties:
                   type: string
@@ -698,6 +701,9 @@ spec:
                       type: integer
                     completionReason:
                       description: CompletionReason is the normalized model finish reason.
+                      type: string
+                    formatRequest:
+                      description: How the model was asked for the output contract's format.
                       type: string
                     name:
                       description: Name is the step identifier.

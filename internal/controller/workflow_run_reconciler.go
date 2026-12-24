@@ -611,48 +611,13 @@ func (r *WorkflowRunReconciler) buildSyntheticWorkflow(run *v1alpha1.WorkflowRun
 	}
 }
 
-func validateWorkflowOutput(contract *v1alpha1.WorkflowOutputContract, output string) *v1alpha1.WorkflowOutputValidation {
-	if contract == nil {
-		return nil
-	}
-	result := &v1alpha1.WorkflowOutputValidation{Status: "Failed"}
-	if contract.Format != "JSON" {
-		result.Reason = "UnsupportedFormat"
-		return result
-	}
-	// Inspect the published bytes without reformatting the output or exposing parser errors.
-	raw := []byte(output)
-	if !json.Valid(raw) {
-		result.Reason = "InvalidJSON"
-		return result
-	}
-	if !strings.HasPrefix(strings.TrimSpace(output), "{") {
-		result.Reason = "ExpectedJSONObject"
-		return result
-	}
-	var fields map[string]json.RawMessage
-	if err := runtimeapproval.DecodeStrictJSON(raw, &fields); err != nil {
-		result.Reason = "InvalidJSON"
-		return result
-	}
-	for _, name := range contract.RequiredFields {
-		if _, present := fields[name]; !present {
-			result.MissingFields = append(result.MissingFields, name)
-		}
-	}
-	if len(result.MissingFields) != 0 {
-		result.Reason = "MissingRequiredFields"
-		return result
-	}
-	result.Status, result.Reason = "Passed", "ContractSatisfied"
-	return result
-}
-
-func workflowRunOutput(spec v1alpha1.WorkflowSpec, statuses []v1alpha1.WorkflowStepStatus) (string, *v1alpha1.WorkflowOutputValidation) {
+func workflowRunOutput(spec v1alpha1.WorkflowSpec, statuses []v1alpha1.WorkflowStepStatus) (string, *v1alpha1.OutputValidation) {
 	outputs := make(map[string]string, len(statuses))
+	formatRequests := make(map[string]string, len(statuses))
 	for _, status := range statuses {
 		if status.Output != "" {
 			outputs[status.Name] = status.Output
+			formatRequests[status.Name] = status.FormatRequest
 		}
 	}
 	hasTerminal := false
@@ -667,7 +632,11 @@ func workflowRunOutput(spec v1alpha1.WorkflowSpec, statuses []v1alpha1.WorkflowS
 		}
 		hasTerminal = true
 		if output := outputs[step.Name]; output != "" {
-			return output, validateWorkflowOutput(spec.OutputContract, output)
+			validation := validateOutput(spec.OutputContract, output)
+			if validation != nil && !spec.OutputContract.ValidateOnly {
+				validation.FormatRequest = formatRequests[step.Name]
+			}
+			return output, validation
 		}
 	}
 	// Preserve the legacy fallback for display, but do not certify an intermediate draft.
@@ -679,9 +648,9 @@ func workflowRunOutput(spec v1alpha1.WorkflowSpec, statuses []v1alpha1.WorkflowS
 		}
 	}
 	if hasTerminal && spec.OutputContract != nil {
-		return fallback, &v1alpha1.WorkflowOutputValidation{Status: "Failed", Reason: "MissingTerminalOutput"}
+		return fallback, &v1alpha1.OutputValidation{Status: "Failed", Reason: "MissingTerminalOutput"}
 	}
-	return fallback, validateWorkflowOutput(spec.OutputContract, fallback)
+	return fallback, validateOutput(spec.OutputContract, fallback)
 }
 
 // handleDeletion cleans up owned jobs and removes the finalizer.

@@ -262,6 +262,30 @@ spec:
                     - expectedOutcome
                     type: object
                 type: object
+              outputContract:
+                description: |-
+                  The default output contract for direct calls to this Agent. A contract
+                  given for a call replaces it. It does not apply when the Agent is a
+                  workflow step or a team member.
+                type: object
+                required:
+                - format
+                properties:
+                  format:
+                    type: string
+                    enum:
+                    - JSON
+                  requiredFields:
+                    description: Exact top-level keys. Null values count as present.
+                    type: array
+                    maxItems: 64
+                    items:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                  validateOnly:
+                    description: Check the output without asking the model for the format.
+                    type: boolean
               replicas:
                 default: 1
                 description: 'Replicas is the desired number of agent instances (default:
