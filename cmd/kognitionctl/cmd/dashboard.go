@@ -185,6 +185,8 @@ type dashboardMeta struct {
 	Groups         []dashboardGroup       `json:"groups"`
 	HasEvents      bool                   `json:"hasEvents"`
 	Observability  dashboardObservability `json:"observability"`
+	// OutputContractPerRun is set when an agent run can carry its own output contract.
+	OutputContractPerRun bool `json:"outputContractPerRun,omitempty"`
 }
 
 type dashboardObservability struct {
@@ -209,15 +211,20 @@ func handleDashMeta(w http.ResponseWriter, r *http.Request) {
 
 func dashboardMetadata(ctx context.Context) dashboardMeta {
 	auditNamespace := ""
+	perRunContract := false
 	if k8sMode {
 		auditNamespace = effectiveDashboardAuditNamespace()
+		// The action API takes no contract per call.
+		listed, err := actionAPIListed(ctx)
+		perRunContract = err == nil && !listed
 	}
 	return dashboardMeta{
-		Mode:           currentModeLabel(),
-		Namespace:      namespace,
-		AuditNamespace: auditNamespace,
-		Groups:         filterCatalog(ctx, dashboardCatalog()),
-		HasEvents:      true,
+		OutputContractPerRun: perRunContract,
+		Mode:                 currentModeLabel(),
+		Namespace:            namespace,
+		AuditNamespace:       auditNamespace,
+		Groups:               filterCatalog(ctx, dashboardCatalog()),
+		HasEvents:            true,
 		Observability: dashboardObservability{
 			JaegerURL:  dashboardPublicURL(os.Getenv("KOGNITION_DASHBOARD_JAEGER_URL")),
 			GrafanaURL: dashboardPublicURL(os.Getenv("KOGNITION_DASHBOARD_GRAFANA_URL")),

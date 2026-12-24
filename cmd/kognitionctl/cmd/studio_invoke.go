@@ -87,9 +87,10 @@ func handleStudioInvokeAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Message        string `json:"message"`
-		SessionID      string `json:"sessionID,omitempty"`
-		ConversationID string `json:"conversationID,omitempty"`
+		Message        string                   `json:"message"`
+		SessionID      string                   `json:"sessionID,omitempty"`
+		ConversationID string                   `json:"conversationID,omitempty"`
+		OutputContract *v1alpha1.OutputContract `json:"outputContract,omitempty"`
 	}
 	if err := json.Unmarshal(raw, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("parse body: %v", err)})
@@ -99,9 +100,13 @@ func handleStudioInvokeAgent(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "message is required"})
 		return
 	}
+	if req.OutputContract != nil && (req.OutputContract.Format != "JSON" || !k8sMode) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "a per-run output contract needs Kubernetes mode and format JSON"})
+		return
+	}
 
 	if k8sMode {
-		studioInvokeAgentK8s(w, r, ns, name, req.Message, req.ConversationID)
+		studioInvokeAgentK8s(w, r, ns, name, req.Message, req.ConversationID, req.OutputContract)
 		return
 	}
 	studioInvokeAgentStandalone(w, r, ns, name, req.Message, req.SessionID)
@@ -145,8 +150,8 @@ func studioInvokeAgentStandalone(w http.ResponseWriter, r *http.Request, ns, nam
 
 // studioInvokeAgentK8s routes the turn through the AgentInstance controller so
 // the runtime receives the same scoped capabilities as production invocations.
-func studioInvokeAgentK8s(w http.ResponseWriter, r *http.Request, namespace, name, message, conversationID string) {
-	result, err := invokeInteractiveAgentK8s(r.Context(), namespace, name, message, conversationID, "studio")
+func studioInvokeAgentK8s(w http.ResponseWriter, r *http.Request, namespace, name, message, conversationID string, contract *v1alpha1.OutputContract) {
+	result, err := invokeAgentWithContract(r.Context(), namespace, name, message, conversationID, "studio", contract)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
@@ -160,6 +165,9 @@ func studioInvokeAgentK8s(w http.ResponseWriter, r *http.Request, namespace, nam
 	}
 	if result.TokenUsage != nil {
 		out["usage"] = result.TokenUsage
+	}
+	if result.Validation != nil {
+		out["validation"] = result.Validation
 	}
 	writeJSON(w, http.StatusOK, out)
 }

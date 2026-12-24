@@ -46,7 +46,7 @@ async function authoringAPI(page, { mode = "standalone", namespace = "default", 
       return route.fulfill({ status: failWrites, json: { error: `create: agents.kognition.dev is forbidden: User "viewer" cannot ${request.method()}` } });
     }
     if (url.pathname === "/api/meta") {
-      return route.fulfill({ json: { mode, namespace, ...(hosted ? { hosted: true, person: hosted.person } : {}), ...(tutorial ? { tutorialAvailable: true, tutorialDismissed: tutorial.dismissed === true } : {}) } });
+      return route.fulfill({ json: { mode, namespace, ...(mode === "kubernetes" ? { outputContractPerRun: true } : {}), ...(hosted ? { hosted: true, person: hosted.person } : {}), ...(tutorial ? { tutorialAvailable: true, tutorialDismissed: tutorial.dismissed === true } : {}) } });
     }
     if (url.pathname === "/api/studio/tutorial-dismiss") {
       dismissals.push(request.method());
@@ -380,9 +380,30 @@ test("Workflow output contract is optional and deploys literal JSON keys", async
   await page.locator('[data-view="yaml"]').click();
   await expect(page.locator("#yaml-area")).toHaveValue(/outputContract:[\s\S]*summary\.title/);
   await page.locator('[data-view="builder"]').click();
+  const reopened = builderSection(page, "Output contract");
+  if (await reopened.getAttribute("open") === null) await reopened.locator("summary").click();
+  await reopened.getByRole("checkbox", { name: /Only check the result/ }).check();
   await page.locator("#btn-deploy").click();
   await expect.poll(() => mutations.length).toBe(1);
-  expect(mutations[0].body.spec.outputContract).toEqual({ format: "JSON", requiredFields: ["summary.title"] });
+  expect(mutations[0].body.spec.outputContract).toEqual({ format: "JSON", requiredFields: ["summary.title"], validateOnly: true });
+});
+
+test("Agent run can ask for JSON and shows how it was checked", async ({ page }) => {
+  const agent = { apiVersion: "kognition.dev/v1alpha1", kind: "Agent",
+    metadata: { name: "support", namespace: "default" }, spec: { modelRef: { name: "model" } } };
+  await authoringAPI(page, { mode: "kubernetes", records: [agent] });
+  const sent = [];
+  await page.route("**/api/invoke/agent/support*", route => {
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({ json: { response: "{}", validation: { status: "Passed", reason: "ContractSatisfied", formatRequest: "JSONMode" } } });
+  });
+  await openResource(page, "agents", "support");
+  await page.locator('[data-view="preview"]').click();
+  await page.getByRole("checkbox", { name: "Reply as a JSON object" }).check();
+  await page.locator(".chat-input-row textarea").fill("Summarize");
+  await page.locator(".chat-input-row").getByRole("button", { name: "Send", exact: true }).click();
+  await expect(page.locator(".chat-panel .run-step-note")).toHaveText("Output validation: Passed (ContractSatisfied) · asked with JSON mode");
+  expect(sent[0].outputContract).toEqual({ format: "JSON" });
 });
 
 test("Workflow output validation failure leaves the Ready run output visible", async ({ page }) => {

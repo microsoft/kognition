@@ -120,6 +120,34 @@
               ],
               "type": "object"
             },
+            "outputContract": {
+              "description": "The default output contract for direct calls to this Agent. A contract\ngiven for a call replaces it. It does not apply when the Agent is a\nworkflow step or a team member.",
+              "properties": {
+                "format": {
+                  "enum": [
+                    "JSON"
+                  ],
+                  "type": "string"
+                },
+                "requiredFields": {
+                  "description": "Exact top-level keys. Null values count as present.",
+                  "items": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "validateOnly": {
+                  "description": "Check the output without asking the model for the format.",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "format"
+              ],
+              "type": "object"
+            },
             "probes": {
               "description": "Probes configures health, readiness, and reasoning probes for this agent.",
               "properties": {
@@ -427,6 +455,35 @@
               },
               "required": [
                 "name"
+              ],
+              "type": "object"
+            },
+            "outputContract": {
+              "description": "The default output contract for direct calls to this Agent. A contract\ngiven for a call replaces it. It does not apply when the Agent is a\nworkflow step or a team member.",
+              "properties": {
+                "format": {
+                  "enum": [
+                    "JSON"
+                  ],
+                  "type": "string"
+                },
+                "requiredFields": {
+                  "description": "Exact top-level keys. Null values count as present.",
+                  "items": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 64,
+                  "type": "array"
+                },
+                "validateOnly": {
+                  "description": "Check the output without asking the model for the format.",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "format"
               ],
               "type": "object"
             },
@@ -1296,6 +1353,34 @@
                   ],
                   "type": "object"
                 },
+                "outputContract": {
+                  "description": "The default output contract for direct calls to this Agent.",
+                  "properties": {
+                    "format": {
+                      "enum": [
+                        "JSON"
+                      ],
+                      "type": "string"
+                    },
+                    "requiredFields": {
+                      "description": "Exact top-level keys. Null values count as present.",
+                      "items": {
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "validateOnly": {
+                      "description": "Check the output without asking the model for the format.",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "format"
+                  ],
+                  "type": "object"
+                },
                 "probes": {
                   "description": "Probes configures health, readiness, and reasoning probes for this agent.",
                   "properties": {
@@ -1516,6 +1601,34 @@
                 "name"
               ],
               "type": "object"
+            },
+            "outputContract": {
+              "description": "The output contract for this job. It replaces the Agent's default.",
+              "properties": {
+                "format": {
+                  "enum": [
+                    "JSON"
+                  ],
+                  "type": "string"
+                },
+                "requiredFields": {
+                  "description": "Exact top-level keys. Null values count as present.",
+                  "items": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "validateOnly": {
+                  "description": "Check the output without asking the model for the format.",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "format"
+              ],
+              "type": "object"
             }
           },
           "type": "object"
@@ -1656,6 +1769,35 @@
                   },
                   "required": [
                     "name"
+                  ],
+                  "type": "object"
+                },
+                "outputContract": {
+                  "description": "The default output contract for direct calls to this Agent.",
+                  "properties": {
+                    "format": {
+                      "enum": [
+                        "JSON"
+                      ],
+                      "type": "string"
+                    },
+                    "requiredFields": {
+                      "description": "Exact top-level keys. Null values count as present.",
+                      "items": {
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "maxItems": 64,
+                      "type": "array"
+                    },
+                    "validateOnly": {
+                      "description": "Check the output without asking the model for the format.",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "format"
                   ],
                   "type": "object"
                 },
@@ -1910,6 +2052,35 @@
               },
               "required": [
                 "name"
+              ],
+              "type": "object"
+            },
+            "outputContract": {
+              "description": "The output contract for this job. It replaces the Agent's default.",
+              "properties": {
+                "format": {
+                  "enum": [
+                    "JSON"
+                  ],
+                  "type": "string"
+                },
+                "requiredFields": {
+                  "description": "Exact top-level keys. Null values count as present.",
+                  "items": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 64,
+                  "type": "array"
+                },
+                "validateOnly": {
+                  "description": "Check the output without asking the model for the format.",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "format"
               ],
               "type": "object"
             }
@@ -10890,7 +11061,7 @@
               "type": "string"
             },
             "outputContract": {
-              "description": "Check the published WorkflowRun output without affecting execution.",
+              "description": "The format the final output must have.",
               "properties": {
                 "format": {
                   "enum": [
@@ -10906,6 +11077,10 @@
                     "type": "string"
                   },
                   "type": "array"
+                },
+                "validateOnly": {
+                  "description": "Check the output without asking the model for the format.",
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -11478,7 +11653,7 @@
               "type": "string"
             },
             "outputContract": {
-              "description": "Check the published WorkflowRun output without affecting execution.",
+              "description": "The format the final output must have.",
               "properties": {
                 "format": {
                   "enum": [
@@ -11495,6 +11670,10 @@
                   },
                   "maxItems": 64,
                   "type": "array"
+                },
+                "validateOnly": {
+                  "description": "Check the output without asking the model for the format.",
+                  "type": "boolean"
                 }
               },
               "required": [
