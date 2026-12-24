@@ -149,7 +149,7 @@ func (d *K8sDispatcher) invokeExternal(instance *v1alpha1.AgentInstance, endpoin
 	}
 	d.invocations[sessionID] = control
 	d.invocationsMu.Unlock()
-	body, _ := json.Marshal(map[string]string{
+	request := map[string]string{
 		"message": instance.Spec.SessionContext["input"], "session_id": sessionID,
 		"conversation_id":       instance.Spec.SessionContext["conversation_id"],
 		"spiffe_id":             instance.Spec.SessionContext[intctrl.AgentIdentityContextKey],
@@ -157,8 +157,11 @@ func (d *K8sDispatcher) invokeExternal(instance *v1alpha1.AgentInstance, endpoin
 		"tool_session_capability": tool, "model_session_capability": model,
 		"knowledge_session_capability":        knowledge,
 		"agent_delegation_session_capability": delegation,
-		"output_contract":                     instance.Spec.SessionContext[intctrl.OutputContractContextKey],
-	})
+	}
+	if contract := instance.Spec.SessionContext[intctrl.OutputContractContextKey]; contract != "" {
+		request["output_contract"] = contract
+	}
+	body, _ := json.Marshal(request)
 	namespace, instanceName := instance.ObjectMeta.Namespace, instance.ObjectMeta.Name
 	traceparent := instance.ObjectMeta.Annotations[observability.AnnotationTraceparent]
 	go func() {

@@ -1088,7 +1088,12 @@ func (d *K8sDispatcher) invokeEndpoint(endpoint, agentName, instanceName, sessio
 	if len(invocationValues) > 2 {
 		outputContract = invocationValues[2]
 	}
-	body, err := json.Marshal(map[string]string{"message": input, "session_id": sessionID, "conversation_id": conversationID, "spiffe_id": spiffeID, "memory_capability": memoryCapability, "tool_session_capability": toolSessionCapability, "model_session_capability": modelSessionCapability, "knowledge_session_capability": knowledgeSessionCapability, "agent_delegation_session_capability": delegationSessionCapability, "output_contract": outputContract})
+	request := map[string]string{"message": input, "session_id": sessionID, "conversation_id": conversationID, "spiffe_id": spiffeID, "memory_capability": memoryCapability, "tool_session_capability": toolSessionCapability, "model_session_capability": modelSessionCapability, "knowledge_session_capability": knowledgeSessionCapability, "agent_delegation_session_capability": delegationSessionCapability}
+	// Sent only with a contract, so runtimes that reject unknown fields are unaffected otherwise.
+	if outputContract != "" {
+		request["output_contract"] = outputContract
+	}
+	body, err := json.Marshal(request)
 	if err != nil {
 		log.Error("invokeWhenReady: marshal request body failed", zap.Error(err))
 		return

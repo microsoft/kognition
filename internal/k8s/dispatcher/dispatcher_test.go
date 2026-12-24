@@ -607,7 +607,7 @@ func TestDispatchInvokesReadyRuntime(t *testing.T) {
 		},
 		Spec: v1alpha1.AgentInstanceSpec{
 			AgentRef:       v1alpha1.LocalObjectReference{Name: "researcher"},
-			SessionContext: map[string]string{"input": "investigate"},
+			SessionContext: map[string]string{"input": "investigate", intctrl.OutputContractContextKey: `{"format":"JSON"}`},
 		},
 	}
 	model := &v1alpha1.Model{Spec: v1alpha1.ModelSpec{ModelID: "gpt-4o"}}
@@ -670,7 +670,7 @@ func TestDispatchInvokesReadyRuntime(t *testing.T) {
 		if got.err != nil {
 			t.Fatalf("decode invocation: %v", got.err)
 		}
-		if got.body["message"] != "investigate" || got.body["session_id"] != sessionID {
+		if got.body["message"] != "investigate" || got.body["session_id"] != sessionID || got.body["output_contract"] != `{"format":"JSON"}` {
 			t.Fatalf("invocation body = %#v, session ID = %q", got.body, sessionID)
 		}
 		if got.traceparent != instance.ObjectMeta.Annotations[observability.AnnotationTraceparent] {
@@ -1880,7 +1880,7 @@ func TestQueryAgentStatus(t *testing.T) {
 		{
 			name:          "completed response",
 			statusCode:    http.StatusOK,
-			body:          `{"phase":"completed","tool_calls":3,"tool_calls_detail":[{"name":"calculator","args":{"expression":"17 * 23"},"result":"391","duration_ms":12}],"output":"done","completion_reason":"TokenLimit","token_usage":{"prompt_tokens":7,"completion_tokens":5,"total_tokens":12}}`,
+			body:          `{"phase":"completed","tool_calls":3,"tool_calls_detail":[{"name":"calculator","args":{"expression":"17 * 23"},"result":"391","duration_ms":12}],"output":"done","completion_reason":"TokenLimit","format_request":"JSONMode","token_usage":{"prompt_tokens":7,"completion_tokens":5,"total_tokens":12}}`,
 			runtimeToken:  "controller-token",
 			wantAlive:     true,
 			wantCompleted: true,
@@ -1925,7 +1925,7 @@ func TestQueryAgentStatus(t *testing.T) {
 				t.Fatalf("queryAgentStatus() = %#v", status)
 			}
 			if test.wantCompleted {
-				if status.Output != "done" || status.CompletionReason != "TokenLimit" || status.ToolCalls != 3 {
+				if status.Output != "done" || status.CompletionReason != "TokenLimit" || status.FormatRequest != "JSONMode" || status.ToolCalls != 3 {
 					t.Fatalf("completed status = %#v", status)
 				}
 				if status.TokenUsage == nil || status.TokenUsage.TotalTokens != 12 {
@@ -2260,6 +2260,9 @@ func TestInvokeWhenReadyPostsSessionInput(t *testing.T) {
 		}
 		if body["message"] != "investigate" || body["session_id"] != "session-1" || body["conversation_id"] != "conversation-7" || body["spiffe_id"] != "spiffe://kognition.dev/workspace/tenant-a/agent/researcher" || body["memory_capability"] != "memory-capability" {
 			t.Fatalf("request body = %#v", body)
+		}
+		if _, sent := body["output_contract"]; sent {
+			t.Fatalf("output_contract sent without a contract: %#v", body)
 		}
 		return &http.Response{
 			StatusCode: http.StatusAccepted,
