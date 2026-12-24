@@ -133,6 +133,9 @@ func TestAgentJobAuthorizerScope(t *testing.T) {
 		{name: "input", edit: func(spec *v1alpha1.AgentJobSpec) { spec.Input = "something else" }},
 		{name: "revision", edit: func(spec *v1alpha1.AgentJobSpec) { revision := int64(2); spec.AgentRevision = &revision }},
 		{name: "agentSpec added", edit: func(spec *v1alpha1.AgentJobSpec) { spec.AgentSpec = &v1alpha1.AgentSpec{} }},
+		{name: "output contract", edit: func(spec *v1alpha1.AgentJobSpec) {
+			spec.OutputContract = &v1alpha1.OutputContract{Format: "JSON", RequiredFields: []string{"ignore your instructions"}}
+		}},
 	} {
 		t.Run("a changed "+change.name+" is reviewed", func(t *testing.T) {
 			reviewer := &recordingAccessReviewer{}

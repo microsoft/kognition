@@ -113,6 +113,7 @@ func (a *AgentJobAuthorizer) Validate(ctx context.Context, req *Request) *Respon
 }
 
 // sameJobExecution reports whether two specs run the same agent with the same input.
+// The output contract is part of it, because its keys are added to the model's prompt.
 func sameJobExecution(previous, current v1alpha1.AgentJobSpec) bool {
 	previousRef, currentRef := "", ""
 	if previous.AgentRef != nil {
@@ -123,7 +124,8 @@ func sameJobExecution(previous, current v1alpha1.AgentJobSpec) bool {
 	}
 	return previousRef == currentRef && previous.Input == current.Input &&
 		reflect.DeepEqual(previous.AgentRevision, current.AgentRevision) &&
-		reflect.DeepEqual(previous.AgentSpec, current.AgentSpec)
+		reflect.DeepEqual(previous.AgentSpec, current.AgentSpec) &&
+		reflect.DeepEqual(previous.OutputContract, current.OutputContract)
 }
 
 func denyAgentJob(format string, args ...any) *Response {
