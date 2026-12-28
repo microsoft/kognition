@@ -9,7 +9,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"time"
 
 	api "github.com/kognition-ai/kognition/api/v1alpha1"
 	"github.com/kognition-ai/kognition/internal/admission"
@@ -109,7 +108,6 @@ func (s *Server) handleAcceptedWorkflowRun(response http.ResponseWriter, request
 	}
 	input.Run.Kind, input.Run.APIVersion = "WorkflowRun", api.APIVersion
 	input.Run.Status = api.WorkflowRunStatus{}
-	input.Run.CreationTimestamp = time.Now().UTC().Truncate(time.Second)
 	if input.Run.Annotations == nil {
 		input.Run.Annotations = make(map[string]string)
 	}

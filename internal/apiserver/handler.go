@@ -290,6 +290,7 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
+	dropEnvelopeAliases(obj)
 
 	// Ensure metadata block exists.
 	meta, _ := obj["metadata"].(map[string]any)
@@ -318,7 +319,7 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	if err := keepStoredWorkflowRunState(kind, obj, nil); err != nil {
+	if err := keepServerFields(kind, obj, nil); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
@@ -376,14 +377,36 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(sanitizeResourceForAPI(kind, data))
 }
 
-// keepStoredWorkflowRunState does what the Kubernetes status subresource does for a
-// WorkflowRun: the controller executes status.snapshotSpec, so a caller may neither
-// supply nor rewrite status. It also keeps the creation time, which dates approvals.
-func keepStoredWorkflowRunState(kind string, obj map[string]any, stored []byte) error {
-	if kind != "WorkflowRun" {
-		return nil
+// dropEnvelopeAliases removes keys that Go's case-insensitive JSON decoding would read
+// as one of the envelope or metadata fields. Otherwise "Status" or "creationtimestamp"
+// would override what the server sets under the exact name.
+func dropEnvelopeAliases(obj map[string]any) {
+	dropAliasKeys(obj, "apiVersion", "kind", "metadata", "spec", "status")
+	if meta, ok := obj["metadata"].(map[string]any); ok {
+		dropAliasKeys(meta, "name", "namespace", "uid", "resourceVersion", "generation", "labels",
+			"annotations", "creationTimestamp", "deletionTimestamp", "ownerReferences", "finalizers")
 	}
-	delete(obj, "status")
+}
+
+func dropAliasKeys(object map[string]any, names ...string) {
+	for key := range object {
+		for _, name := range names {
+			if key != name && strings.EqualFold(key, name) {
+				delete(object, key)
+				break
+			}
+		}
+	}
+}
+
+// keepServerFields keeps what the server owns, as Kubernetes does: uid and creation
+// time never change, and a caller may neither supply nor rewrite the status of a
+// WorkflowRun, because the controller executes status.snapshotSpec. stored is empty
+// on create.
+func keepServerFields(kind string, obj map[string]any, stored []byte) error {
+	if kind == "WorkflowRun" {
+		delete(obj, "status")
+	}
 	if len(stored) == 0 {
 		return nil
 	}
@@ -394,12 +417,16 @@ func keepStoredWorkflowRunState(kind string, obj map[string]any, stored []byte) 
 	if err := json.Unmarshal(stored, &previous); err != nil {
 		return err
 	}
-	if previous.Status != nil {
+	if kind == "WorkflowRun" && previous.Status != nil {
 		obj["status"] = previous.Status
 	}
 	meta, _ := obj["metadata"].(map[string]any)
+	if meta == nil {
+		return nil
+	}
 	for _, field := range []string{"uid", "creationTimestamp"} {
-		if value, ok := previous.Metadata[field]; ok && meta != nil {
+		delete(meta, field)
+		if value, ok := previous.Metadata[field]; ok {
 			meta[field] = value
 		}
 	}
@@ -428,6 +455,7 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
+	dropEnvelopeAliases(obj)
 
 	// Extract resourceVersion for optimistic concurrency.
 	meta, _ := obj["metadata"].(map[string]any)
@@ -454,12 +482,6 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	obj["apiVersion"] = "kognition.dev/v1alpha1"
 	obj["kind"] = kind
 
-	data, err := json.Marshal(obj)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to serialize resource")
-		return
-	}
-
 	// Fetch the old object for admission context.
 	oldData, oldErr := s.store.Get(r.Context(), kind, namespace, name)
 	if oldErr != nil && !errors.Is(oldErr, store.ErrNotFound) {
@@ -471,15 +493,14 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	if kind == "WorkflowRun" && len(oldData) > 0 {
-		if err := keepStoredWorkflowRunState(kind, obj, oldData); err != nil {
-			writeError(w, http.StatusInternalServerError, "internal error")
-			return
-		}
-		if data, err = json.Marshal(obj); err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to serialize resource")
-			return
-		}
+	if err := keepServerFields(kind, obj, oldData); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	data, err := json.Marshal(obj)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to serialize resource")
+		return
 	}
 
 	// Run admission pipeline (mutating → validating).

@@ -5856,8 +5856,8 @@ async function listVotes(runName, ns, gate) {
   const r = await studioFetch(`/api/resources/approvaldecisions${StudioResources.query("approvaldecisions", ns)}`, { background: true });
   if (!r.ok) throw new Error(`list approvaldecisions: ${r.status}`);
   const votes = ((await r.json()).items || [])
-    // A vote older than the run belongs to an earlier run of the same name; the controller ignores it.
-    .filter((item) => !(Date.parse(item.metadata?.creationTimestamp) < Date.parse(gate.since)))
+    // Admission binds a vote to one run; the controller ignores votes for an earlier run of the same name.
+    .filter((item) => (item.metadata?.annotations?.["kognition.dev/workflow-run-uid"] || "") === gate.runUID)
     .map((item) => item.spec || {})
     .filter((spec) => spec.workflowRunRef?.name === runName && spec.step === gate.to
       && (spec.iteration || 0) === gate.iteration && spec.approver);
@@ -5912,7 +5912,7 @@ function renderApprovalGatePrompt(runName, ns, gate, onDone) {
   const err = document.createElement("div"); err.className = "preview-banner bad"; err.style.display = "none"; err.style.marginTop = "8px";
   box.appendChild(err);
 
-  const key = JSON.stringify([ns, runName, gate.to, gate.iteration]);
+  const key = JSON.stringify([ns, runName, gate.runUID, gate.to, gate.iteration]);
   const recorded = () => approvalVotes.get(key) || { approvers: [], rejectedBy: "" };
   let submitting = false;
   const showVotes = ({ approvers, rejectedBy }) => {
@@ -6023,7 +6023,7 @@ function renderRunStatus(run, openKeyPrefix, ns) {
   const pendingGates = detectPendingApprovalGates(status);
   const runName = run.runName || metadata.name || "";
   for (const gate of pendingGates) {
-    wrap.appendChild(renderApprovalGatePrompt(runName, runNs, { ...gate, since: metadata.creationTimestamp }, () => {
+    wrap.appendChild(renderApprovalGatePrompt(runName, runNs, { ...gate, runUID: metadata.uid || "" }, () => {
       // Re-render whichever surface we're on so the banner reflects the just-
       // submitted decision. The viewer poller will pick up the controller's
       // updates on its next tick (≤1.5s).

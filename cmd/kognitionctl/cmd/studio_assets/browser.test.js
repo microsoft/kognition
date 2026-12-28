@@ -1894,6 +1894,8 @@ async function openQuorumRun(page, run, decisions = []) {
     if (url.pathname === "/api/resources/approvaldecisions" && request.method() === "POST") {
       const body = request.postDataJSON();
       body.spec.approver = "alice";
+      // Admission binds a vote to the run it names.
+      if (run.metadata.uid) body.metadata.annotations = { "kognition.dev/workflow-run-uid": run.metadata.uid };
       posted.push(body);
       decisions.push(body);
       return route.fulfill({ status: 201, json: body });
@@ -1931,16 +1933,32 @@ test("a gate needing two approvers shows progress and takes one vote per person"
 
 test("votes left over from an earlier run of the same name are not counted", async ({ page }) => {
   const run = quorumRun();
-  run.metadata.creationTimestamp = "2026-12-27T12:00:00Z";
-  const vote = (approver, created) => ({
-    metadata: { creationTimestamp: created },
+  run.metadata.uid = "this-run";
+  const vote = (approver, runUID) => ({
+    metadata: { annotations: { "kognition.dev/workflow-run-uid": runUID } },
     spec: { workflowRunRef: { name: quorumRunName }, step: "publisher", decision: "approve", approver },
   });
-  await openQuorumRun(page, run, [vote("alice", "2026-12-20T09:00:00Z"), vote("bob", "2026-12-27T12:05:00Z")]);
+  await openQuorumRun(page, run, [vote("alice", "earlier-run"), vote("bob", "this-run")]);
   const prompt = page.locator(".run-approval-gate");
 
   await expect(prompt).toContainText("Approved by bob (1 of 2).");
   await expect(prompt.getByRole("button", { name: "Approve" })).toBeEnabled();
+});
+
+test("a run recreated under a rejected run's name can still be decided", async ({ page }) => {
+  const run = quorumRun();
+  run.metadata.uid = "rejected-run";
+  await openQuorumRun(page, run);
+  const prompt = page.locator(".run-approval-gate");
+  await prompt.getByRole("button", { name: "Reject" }).click();
+  await expect(prompt).toContainText("Rejected by alice.");
+
+  run.metadata.uid = "recreated-run";
+  await page.evaluate((name) => selectResource("workflowruns", name, "default"), quorumRunName);
+
+  await expect(prompt).toContainText("Awaiting approval");
+  await expect(prompt.getByRole("button", { name: "Approve" })).toBeEnabled();
+  await expect(prompt.getByRole("button", { name: "Reject" })).toBeEnabled();
 });
 
 test("a finished run offers no approval", async ({ page }) => {

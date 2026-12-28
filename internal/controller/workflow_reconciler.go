@@ -2180,8 +2180,8 @@ func (r *WorkflowReconciler) evaluateApprovalDecisions(ctx context.Context, wf *
 		if d.Spec.WorkflowRunRef.Name != wf.ObjectMeta.Name {
 			continue
 		}
-		// Votes outlive a pruned run, so a new run of the same name must not inherit them.
-		if voted := d.ObjectMeta.CreationTimestamp; !voted.IsZero() && voted.Before(wf.ObjectMeta.CreationTimestamp) {
+		// Run names are reused, so a vote counts only for the run admission bound it to.
+		if d.ObjectMeta.Annotations[admission.ApprovalRunUIDAnnotation] != wf.ObjectMeta.UID {
 			continue
 		}
 		if d.Spec.Step != step {

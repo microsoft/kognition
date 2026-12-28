@@ -81,6 +81,9 @@ func (v *ApprovalDecisionValidator) Validate(ctx context.Context, req *Request) 
 		if !reflect.DeepEqual(ad.Spec, old.Spec) {
 			return &Response{Allowed: false, Reason: "ApprovalDecision.spec is immutable"}
 		}
+		if ad.ObjectMeta.Annotations[ApprovalRunUIDAnnotation] != old.ObjectMeta.Annotations[ApprovalRunUIDAnnotation] {
+			return &Response{Allowed: false, Reason: fmt.Sprintf("%s cannot change", ApprovalRunUIDAnnotation)}
+		}
 	}
 
 	return &Response{Allowed: true}

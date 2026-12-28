@@ -61,8 +61,10 @@ off by default.
 **Run progress is written by the platform only.** The controller keeps a run's progress
 in annotations on the `WorkflowRun`, including which gates passed. Admission refuses to
 set, change or remove them for anyone but the controller. The standalone API ignores a
-caller's `status`, and a vote older than the run does not count. A run restored from a
-backup with these annotations is refused; submit it without them.
+caller's `status`. Admission records on each `ApprovalDecision` the run it names
+(`kognition.dev/workflow-run-uid`), and only that run counts it. A vote cast before this
+was introduced carries no record, so cast it again for a run still waiting. A run
+restored from a backup with progress annotations is refused; submit it without them.
 
 **Not covered.** The agent-runtime half of T-0450 is unchanged: there is no initiating
 person to compare, and carrying one into the runtime's approvals belongs with the

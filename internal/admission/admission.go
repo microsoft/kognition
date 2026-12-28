@@ -127,6 +127,7 @@ func ProductionHooksWithExecutionAuthority(st store.Store, policyEngine *opa.Eng
 			NewLimitRangeDefaulter(st),
 			NewAgentDefaulter(),
 			NewSubmitterStamper(controllerUsername),
+			NewApprovalRunBinder(st),
 		}, []ValidatingHook{
 			NewSubmitterGuard(controllerUsername),
 			NewWorkflowStateGuard(controllerUsername),

@@ -3680,25 +3680,36 @@ func seedWorkflowRunForApproval(t *testing.T, ms *memStore, ns, name, workflowNa
 }
 
 // The controller executes status.snapshotSpec and reads progress from annotations,
-// so neither may come from whoever submits or edits a run.
+// so neither may come from whoever submits or edits a run. It decodes keys without
+// regard to case, so aliases of server fields must not survive either.
 func TestWorkflowRunProgressAndStatusCannotBeSuppliedByTheCaller(t *testing.T) {
 	srv, ms := newProductionTestServer(t)
 	runs := "/apis/kognition.dev/v1alpha1/namespaces/default/workflowruns"
 	forged := map[string]any{"snapshotSpec": map[string]any{"steps": []any{map[string]any{"name": "anything", "agentRef": map[string]any{"name": "other"}}}}}
-	stored := func() map[string]any {
+	stored := func() v1alpha1.WorkflowRun {
 		t.Helper()
 		data, err := ms.Get(context.Background(), "WorkflowRun", "default", "run-forged")
 		if err != nil {
 			t.Fatal(err)
 		}
-		var run map[string]any
+		var run v1alpha1.WorkflowRun
 		if err := json.Unmarshal(data, &run); err != nil {
 			t.Fatal(err)
 		}
 		return run
 	}
 	run := func(metadata map[string]any) map[string]any {
-		return map[string]any{"metadata": metadata, "spec": map[string]any{"workflowRef": map[string]any{"name": "publish"}}, "status": forged}
+		metadata["creationtimestamp"] = "2000-01-01T00:00:00Z"
+		metadata["nameſpace"] = "elsewhere"
+		metadata["Uid"], metadata["uiD"] = "chosen", "chosen"
+		return map[string]any{"metadata": metadata, "spec": map[string]any{"workflowRef": map[string]any{"name": "publish"}},
+			"status": forged, "Status": forged, "ſtatus": forged}
+	}
+	untouched := func(got v1alpha1.WorkflowRun) {
+		t.Helper()
+		if got.Status.SnapshotSpec != nil || got.UID == "chosen" || got.Namespace != "default" || got.CreationTimestamp.Year() == 2000 {
+			t.Fatalf("a caller set what the server owns: namespace=%q uid=%q created=%s status=%+v", got.Namespace, got.UID, got.CreationTimestamp, got.Status)
+		}
 	}
 
 	rec := doReq(t, srv, "POST", runs, run(map[string]any{"name": "run-forged", "annotations": map[string]any{"kognition.dev/approved-steps": "execute"}}))
@@ -3710,18 +3721,43 @@ func TestWorkflowRunProgressAndStatusCannotBeSuppliedByTheCaller(t *testing.T) {
 		t.Fatalf("create: status %d: %s", rec.Code, rec.Body.String())
 	}
 	created := stored()
-	if created["status"] != nil {
-		t.Fatalf("a submitted status was stored: %v", created["status"])
-	}
-	createdAt := created["metadata"].(map[string]any)["creationTimestamp"]
+	untouched(created)
 
-	rec = doReq(t, srv, "PUT", runs+"/run-forged", run(map[string]any{"name": "run-forged", "resourceVersion": 1, "creationTimestamp": "2000-01-01T00:00:00Z"}))
+	rec = doReq(t, srv, "PUT", runs+"/run-forged", run(map[string]any{"name": "run-forged", "resourceVersion": 1, "uid": "chosen", "creationTimestamp": "2000-01-01T00:00:00Z"}))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("update: status %d: %s", rec.Code, rec.Body.String())
 	}
 	updated := stored()
-	if updated["status"] != nil || updated["metadata"].(map[string]any)["creationTimestamp"] != createdAt {
-		t.Fatalf("an update rewrote status or creation time: %v", updated)
+	untouched(updated)
+	if updated.UID != created.UID || !updated.CreationTimestamp.Equal(created.CreationTimestamp) {
+		t.Fatalf("an update changed identity: %+v", updated.ObjectMeta)
+	}
+
+	votes := "/apis/kognition.dev/v1alpha1/namespaces/default/approvaldecisions"
+	vote := func(metadata map[string]any) map[string]any {
+		metadata["name"] = "vote"
+		metadata["annotations"] = map[string]any{"kognition.dev/workflow-run-uid": "chosen"}
+		return map[string]any{"metadata": metadata, "spec": map[string]any{"workflowRunRef": map[string]any{"name": "run-forged"}, "step": "execute", "decision": "approve", "approver": "bob"}}
+	}
+	boundTo := func() string {
+		t.Helper()
+		data, err := ms.Get(context.Background(), "ApprovalDecision", "default", "vote")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decision v1alpha1.ApprovalDecision
+		if err := json.Unmarshal(data, &decision); err != nil {
+			t.Fatal(err)
+		}
+		return decision.ObjectMeta.Annotations["kognition.dev/workflow-run-uid"]
+	}
+	rec = doReq(t, srv, "POST", votes, vote(map[string]any{}))
+	if rec.Code != http.StatusCreated || boundTo() != created.UID {
+		t.Fatalf("vote: status %d, bound to %q, want %q: %s", rec.Code, boundTo(), created.UID, rec.Body.String())
+	}
+	rec = doReq(t, srv, "PUT", votes+"/vote", vote(map[string]any{"resourceVersion": 1}))
+	if rec.Code != http.StatusOK || boundTo() != created.UID {
+		t.Fatalf("vote update: status %d, bound to %q, want %q: %s", rec.Code, boundTo(), created.UID, rec.Body.String())
 	}
 }
 

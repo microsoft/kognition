@@ -198,7 +198,8 @@ checks that it can.
 - A workflow approval gate opens only on `ApprovalDecision` objects. The
   controller keeps a run's progress, including which gates passed, in annotations
   on the `WorkflowRun`, and admission refuses those annotations from anyone else,
-  whatever their RBAC. A vote cast before the run was created does not count.
+  whatever their RBAC. Admission also records on each vote the run it names, so a
+  later run that reuses the name inherits no votes.
 - A workflow approval gate can require an independent approver. Set
   `requireIndependentApprover: true` on the gate (default false), and the person
   who submitted the run cannot approve it. Admission records who submitted every

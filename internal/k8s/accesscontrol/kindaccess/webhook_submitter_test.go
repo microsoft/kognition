@@ -153,6 +153,34 @@ func TestTheDeployedWebhookRefusesRunProgressFromAnyoneButTheController(t *testi
 	}
 }
 
+// The deployed webhook records on every vote the run it names, whatever the request
+// says, so a later run that reuses the name inherits nothing.
+func TestTheDeployedWebhookBindsAVoteToItsRun(t *testing.T) {
+	withWebhook(t)
+	const runUID = "kognition.dev/workflow-run-uid"
+	for _, cred := range credentials {
+		t.Run(string(cred), func(t *testing.T) {
+			workflow := "e2e-gate-bound-" + string(cred)
+			adminCreate(t, "workflows", workflowWithGate(workflow, false))
+			group := []string{"kognition.dev"}
+			person := customRole(t, cred, "e2e-gate-bound", []rbacv1.PolicyRule{
+				{APIGroups: group, Resources: []string{"workflowruns", "approvaldecisions"}, Verbs: []string{"create"}},
+				{APIGroups: group, Resources: []string{"workflows"}, Verbs: []string{"use"}, ResourceNames: []string{workflow}},
+			})
+			name := "e2e-bound-run-" + string(cred)
+			run := person.create(t, "workflowruns", newObject("WorkflowRun", name, map[string]any{"workflowRef": map[string]any{"name": workflow}}))
+
+			eventually(t, 60*time.Second, "the webhook binds a vote to the run", func() (bool, error) {
+				vote, err := person.dryRunCreateObject("approvaldecisions", nsA, withAnnotation(approvalVote(name, person.username(), "approve"), runUID, "another-run"))
+				if err != nil {
+					return false, err
+				}
+				return vote.GetAnnotations()[runUID] == string(run.GetUID()), nil
+			})
+		})
+	}
+}
+
 func workflowWithGate(name string, independent bool) *unstructured.Unstructured {
 	gate := map[string]any{"from": "drafter", "to": "publisher", "requiredApprovers": int64(1)}
 	if independent {
