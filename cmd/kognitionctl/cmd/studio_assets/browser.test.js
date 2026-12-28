@@ -1929,6 +1929,20 @@ test("a gate needing two approvers shows progress and takes one vote per person"
   await expect(prompt.getByRole("button", { name: "Reject" })).toBeDisabled();
 });
 
+test("votes left over from an earlier run of the same name are not counted", async ({ page }) => {
+  const run = quorumRun();
+  run.metadata.creationTimestamp = "2026-12-27T12:00:00Z";
+  const vote = (approver, created) => ({
+    metadata: { creationTimestamp: created },
+    spec: { workflowRunRef: { name: quorumRunName }, step: "publisher", decision: "approve", approver },
+  });
+  await openQuorumRun(page, run, [vote("alice", "2026-12-20T09:00:00Z"), vote("bob", "2026-12-27T12:05:00Z")]);
+  const prompt = page.locator(".run-approval-gate");
+
+  await expect(prompt).toContainText("Approved by bob (1 of 2).");
+  await expect(prompt.getByRole("button", { name: "Approve" })).toBeEnabled();
+});
+
 test("a finished run offers no approval", async ({ page }) => {
   await openQuorumRun(page, quorumRun({ phase: "Failed", conditions: [{ type: "Ready", status: "False", reason: "ApprovalRejected", message: "approval rejected" }] }));
   await expect(page.locator(".run-phase").filter({ hasText: "Failed" }).first()).toBeVisible();

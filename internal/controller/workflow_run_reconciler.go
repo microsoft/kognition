@@ -591,9 +591,10 @@ func (r *WorkflowRunReconciler) buildSyntheticWorkflow(run *v1alpha1.WorkflowRun
 	return &v1alpha1.Workflow{
 		TypeMeta: v1alpha1.TypeMeta{Kind: "WorkflowRun", APIVersion: "kognition.dev/v1alpha1"},
 		ObjectMeta: v1alpha1.ObjectMeta{
-			Name:      run.ObjectMeta.Name,
-			Namespace: run.ObjectMeta.Namespace,
-			UID:       run.ObjectMeta.UID,
+			Name:              run.ObjectMeta.Name,
+			Namespace:         run.ObjectMeta.Namespace,
+			UID:               run.ObjectMeta.UID,
+			CreationTimestamp: run.ObjectMeta.CreationTimestamp,
 			// Annotations alias the run's map by reference so the workflow reconciler can write back trace-context updates in-place.
 			Annotations:     run.ObjectMeta.Annotations,
 			Finalizers:      run.ObjectMeta.Finalizers,

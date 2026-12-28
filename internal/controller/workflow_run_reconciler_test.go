@@ -484,6 +484,34 @@ func TestWorkflowRunOutputContract(t *testing.T) {
 	}
 }
 
+// A run that reuses a pruned run's name must not inherit the votes left behind.
+func TestWorkflowRunReconciler_IgnoresVotesCastBeforeTheRunExisted(t *testing.T) {
+	es := newEventMemStore()
+	wf := makeWorkflow("default", "workflow-reused")
+	wf.Spec.ApprovalGates = []v1alpha1.WorkflowApprovalGate{{From: "plan", To: "execute", RequiredApprovers: 1}}
+	storeWorkflow(t, es.memStore, wf)
+	storeWorkflowRun(t, es, makeWorkflowRun("default", "run-reused", "workflow-reused"))
+	stale := makeApprovalDecision("default", "old-vote", "run-reused", "execute", "reviewer", v1alpha1.ApprovalDecisionApprove)
+	stale.ObjectMeta.CreationTimestamp = time.Now().Add(-time.Hour)
+	storeApprovalDecision(t, es.memStore, stale)
+	reconciler := NewWorkflowRunReconciler(es, zaptest.NewLogger(t))
+
+	reconcileRunN(t, reconciler, "default", "run-reused", 5)
+	markWorkflowRunStepReady(t, es, "default", "run-reused", "plan", "approved plan")
+	reconcileRunN(t, reconciler, "default", "run-reused", 3)
+	if jobs := listWorkflowJobs(t, es.memStore, "default"); len(jobs) != 1 {
+		t.Fatalf("jobs with only a stale vote = %d, want the gate still closed", len(jobs))
+	}
+
+	fresh := makeApprovalDecision("default", "new-vote", "run-reused", "execute", "reviewer", v1alpha1.ApprovalDecisionApprove)
+	fresh.ObjectMeta.CreationTimestamp = time.Now().Add(time.Second)
+	storeApprovalDecision(t, es.memStore, fresh)
+	reconcileRunN(t, reconciler, "default", "run-reused", 5)
+	if jobs := listWorkflowJobs(t, es.memStore, "default"); len(jobs) != 2 {
+		t.Fatalf("jobs after a fresh vote = %d, want the gated step dispatched", len(jobs))
+	}
+}
+
 func TestWorkflowRunReconciler_ApprovalGatePausesUntilApproved(t *testing.T) {
 	es := newEventMemStore()
 	wf := makeWorkflow("default", "workflow-approval")

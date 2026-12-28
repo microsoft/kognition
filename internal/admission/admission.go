@@ -129,6 +129,7 @@ func ProductionHooksWithExecutionAuthority(st store.Store, policyEngine *opa.Eng
 			NewSubmitterStamper(controllerUsername),
 		}, []ValidatingHook{
 			NewSubmitterGuard(controllerUsername),
+			NewWorkflowStateGuard(controllerUsername),
 			NewSecretRefValidator(),
 			NewModelInvocationValidator(),
 			NewToolValidator(),

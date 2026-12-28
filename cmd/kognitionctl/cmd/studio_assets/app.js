@@ -5856,6 +5856,8 @@ async function listVotes(runName, ns, gate) {
   const r = await studioFetch(`/api/resources/approvaldecisions${StudioResources.query("approvaldecisions", ns)}`, { background: true });
   if (!r.ok) throw new Error(`list approvaldecisions: ${r.status}`);
   const votes = ((await r.json()).items || [])
+    // A vote older than the run belongs to an earlier run of the same name; the controller ignores it.
+    .filter((item) => !(Date.parse(item.metadata?.creationTimestamp) < Date.parse(gate.since)))
     .map((item) => item.spec || {})
     .filter((spec) => spec.workflowRunRef?.name === runName && spec.step === gate.to
       && (spec.iteration || 0) === gate.iteration && spec.approver);
@@ -6021,7 +6023,7 @@ function renderRunStatus(run, openKeyPrefix, ns) {
   const pendingGates = detectPendingApprovalGates(status);
   const runName = run.runName || metadata.name || "";
   for (const gate of pendingGates) {
-    wrap.appendChild(renderApprovalGatePrompt(runName, runNs, gate, () => {
+    wrap.appendChild(renderApprovalGatePrompt(runName, runNs, { ...gate, since: metadata.creationTimestamp }, () => {
       // Re-render whichever surface we're on so the banner reflects the just-
       // submitted decision. The viewer poller will pick up the controller's
       // updates on its next tick (≤1.5s).

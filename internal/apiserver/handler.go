@@ -318,6 +318,10 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
+	if err := keepStoredWorkflowRunState(kind, obj, nil); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
 
 	data, err := json.Marshal(obj)
 	if err != nil {
@@ -370,6 +374,36 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	_, _ = w.Write(sanitizeResourceForAPI(kind, data))
+}
+
+// keepStoredWorkflowRunState does what the Kubernetes status subresource does for a
+// WorkflowRun: the controller executes status.snapshotSpec, so a caller may neither
+// supply nor rewrite status. It also keeps the creation time, which dates approvals.
+func keepStoredWorkflowRunState(kind string, obj map[string]any, stored []byte) error {
+	if kind != "WorkflowRun" {
+		return nil
+	}
+	delete(obj, "status")
+	if len(stored) == 0 {
+		return nil
+	}
+	var previous struct {
+		Metadata map[string]any `json:"metadata"`
+		Status   map[string]any `json:"status"`
+	}
+	if err := json.Unmarshal(stored, &previous); err != nil {
+		return err
+	}
+	if previous.Status != nil {
+		obj["status"] = previous.Status
+	}
+	meta, _ := obj["metadata"].(map[string]any)
+	for _, field := range []string{"uid", "creationTimestamp"} {
+		if value, ok := previous.Metadata[field]; ok && meta != nil {
+			meta[field] = value
+		}
+	}
+	return nil
 }
 
 // handleUpdate updates an existing resource.
@@ -436,6 +470,16 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	if err := rejectGenericAutonomyReviewStatusWrite(kind, obj, oldData); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
+	}
+	if kind == "WorkflowRun" && len(oldData) > 0 {
+		if err := keepStoredWorkflowRunState(kind, obj, oldData); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+		if data, err = json.Marshal(obj); err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to serialize resource")
+			return
+		}
 	}
 
 	// Run admission pipeline (mutating → validating).
@@ -1097,12 +1141,12 @@ func (s *Server) handleSubmitApprovalDecision(w http.ResponseWriter, r *http.Req
 // (kognition.dev/approved-steps) used by the workflow reconciler to detect
 // step approvals via the annotation-based bridge.
 const (
-	workflowApprovedStepsAnnotation = "kognition.dev/approved-steps"
-	workflowRejectedStepsAnnotation = "kognition.dev/rejected-steps"
+	workflowApprovedStepsAnnotation = admission.ApprovedStepsAnnotation
+	workflowRejectedStepsAnnotation = admission.RejectedStepsAnnotation
 	// workflowApproversAnnotationPrefix tracks the set of distinct approvers
 	// for a given step, used to enforce the gate's requiredApprovers quorum.
 	// Full key: kognition.dev/approvers.<step>
-	workflowApproversAnnotationPrefix = "kognition.dev/approvers."
+	workflowApproversAnnotationPrefix = admission.ApproversAnnotationPrefix
 )
 
 // workflowRunApprovalRequest is the payload for the /approval subresource.

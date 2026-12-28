@@ -13,6 +13,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/dynamic"
 )
 
 const submittedBy = "kognition.dev/submitted-by"
@@ -112,6 +113,42 @@ func TestTheDeployedWebhookRecordsWhoSubmittedARunAndAuthoredASolution(t *testin
 			if got := submitterOf(updated); got != person.username() {
 				t.Errorf("a rewritten submitter became %q, want %q to stay", got, person.username())
 			}
+		})
+	}
+}
+
+// The deployed webhook lets only the controller record a run's progress, so nobody
+// can submit a run already approved or approve a pending one without a vote.
+func TestTheDeployedWebhookRefusesRunProgressFromAnyoneButTheController(t *testing.T) {
+	withWebhook(t)
+	const approvedSteps = "kognition.dev/approved-steps"
+	for _, cred := range credentials {
+		t.Run(string(cred), func(t *testing.T) {
+			workflow := "e2e-gate-progress-" + string(cred)
+			adminCreate(t, "workflows", workflowWithGate(workflow, false))
+			group := []string{"kognition.dev"}
+			person := customRole(t, cred, "e2e-gate-progress", []rbacv1.PolicyRule{
+				{APIGroups: group, Resources: []string{"workflowruns"}, Verbs: []string{"create", "update", "get"}},
+				{APIGroups: group, Resources: []string{"workflows"}, Verbs: []string{"use"}, ResourceNames: []string{workflow}},
+			})
+			run := newObject("WorkflowRun", "e2e-progress-run-"+string(cred), map[string]any{"workflowRef": map[string]any{"name": workflow}})
+
+			expectWebhookDenial(t, "submitting a run already approved",
+				person.dryRunCreate("workflowruns", nsA, withAnnotation(run.DeepCopy(), approvedSteps, "publisher")), "create an ApprovalDecision")
+
+			stored := person.create(t, "workflowruns", run)
+			approve := stored.DeepCopy()
+			annotations := approve.GetAnnotations()
+			annotations[approvedSteps] = "publisher"
+			approve.SetAnnotations(annotations)
+			update := func(client dynamic.Interface) error {
+				return retryThroughWebhookOutage(func(ctx context.Context) error {
+					_, err := client.Resource(kognitionResource("workflowruns")).Namespace(nsA).Update(ctx, approve, metav1.UpdateOptions{DryRun: []string{metav1.DryRunAll}})
+					return err
+				})
+			}
+			expectWebhookDenial(t, "approving a pending run by editing it", update(person.dyn), "create an ApprovalDecision")
+			expectAdmitted(t, "the controller recording an approval", update(asUsername(t, controllerUsername(t))))
 		})
 	}
 }

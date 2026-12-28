@@ -3679,6 +3679,52 @@ func seedWorkflowRunForApproval(t *testing.T, ms *memStore, ns, name, workflowNa
 	}
 }
 
+// The controller executes status.snapshotSpec and reads progress from annotations,
+// so neither may come from whoever submits or edits a run.
+func TestWorkflowRunProgressAndStatusCannotBeSuppliedByTheCaller(t *testing.T) {
+	srv, ms := newProductionTestServer(t)
+	runs := "/apis/kognition.dev/v1alpha1/namespaces/default/workflowruns"
+	forged := map[string]any{"snapshotSpec": map[string]any{"steps": []any{map[string]any{"name": "anything", "agentRef": map[string]any{"name": "other"}}}}}
+	stored := func() map[string]any {
+		t.Helper()
+		data, err := ms.Get(context.Background(), "WorkflowRun", "default", "run-forged")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var run map[string]any
+		if err := json.Unmarshal(data, &run); err != nil {
+			t.Fatal(err)
+		}
+		return run
+	}
+	run := func(metadata map[string]any) map[string]any {
+		return map[string]any{"metadata": metadata, "spec": map[string]any{"workflowRef": map[string]any{"name": "publish"}}, "status": forged}
+	}
+
+	rec := doReq(t, srv, "POST", runs, run(map[string]any{"name": "run-forged", "annotations": map[string]any{"kognition.dev/approved-steps": "execute"}}))
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("pre-approved run: status %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(t, srv, "POST", runs, run(map[string]any{"name": "run-forged"}))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create: status %d: %s", rec.Code, rec.Body.String())
+	}
+	created := stored()
+	if created["status"] != nil {
+		t.Fatalf("a submitted status was stored: %v", created["status"])
+	}
+	createdAt := created["metadata"].(map[string]any)["creationTimestamp"]
+
+	rec = doReq(t, srv, "PUT", runs+"/run-forged", run(map[string]any{"name": "run-forged", "resourceVersion": 1, "creationTimestamp": "2000-01-01T00:00:00Z"}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update: status %d: %s", rec.Code, rec.Body.String())
+	}
+	updated := stored()
+	if updated["status"] != nil || updated["metadata"].(map[string]any)["creationTimestamp"] != createdAt {
+		t.Fatalf("an update rewrote status or creation time: %v", updated)
+	}
+}
+
 // TC-0238: POST to /approval subresource with decision=approve persists the
 // approved-steps annotation and an audit record on the WorkflowRun.
 func TestWorkflowRunApproval_OpensGate(t *testing.T) {
