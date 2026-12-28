@@ -187,8 +187,8 @@ type dashboardMeta struct {
 	Observability  dashboardObservability `json:"observability"`
 	// OutputContractPerRun is set when an agent run can carry its own output contract.
 	OutputContractPerRun bool `json:"outputContractPerRun,omitempty"`
-	// Person is who approval decisions are recorded as.
-	Person string `json:"person,omitempty"`
+	// Approver is the name approval decisions are recorded under.
+	Approver string `json:"approver,omitempty"`
 }
 
 type dashboardObservability struct {
@@ -210,7 +210,7 @@ func dashboardPublicURL(raw string) string {
 func handleDashMeta(w http.ResponseWriter, r *http.Request) {
 	meta := dashboardMetadata(r.Context())
 	// Without it the approval box only loses the "already approved" state.
-	meta.Person, _ = approvalIdentity(r.Context())
+	meta.Approver, _ = approvalIdentity(r.Context())
 	writeJSON(w, http.StatusOK, meta)
 }
 

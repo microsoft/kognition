@@ -432,6 +432,28 @@ func registeredStudioRoutes(t *testing.T) map[string]bool {
 	return routes
 }
 
+// A username prefix or claim mapping makes the cluster's name for a person differ from
+// the sign-in name. The page matches recorded votes against the cluster's.
+func TestHostedStudioTellsThePageWhoApprovalsAreRecordedAs(t *testing.T) {
+	h := newHostedHarness(t)
+	carol := h.signedInBrowser(fakeidp.User{Subject: "carol-sub", Email: "carol@example.com"})
+	resetHostedDiscovery()
+
+	_, body := carol.do("GET", h.srv.URL+"/api/meta", "", nil)
+
+	var meta struct {
+		Person   string `json:"person"`
+		Approver string `json:"approver"`
+	}
+	if err := json.Unmarshal([]byte(body), &meta); err != nil {
+		t.Fatalf("meta %q: %v", body, err)
+	}
+	// The fake cluster calls every caller alice@example.com.
+	if meta.Person != "carol@example.com" || meta.Approver != "alice@example.com" {
+		t.Fatalf("meta person = %q approver = %q", meta.Person, meta.Approver)
+	}
+}
+
 func TestEveryHostedRouteActsAsTheSignedInPersonAndNoOneElse(t *testing.T) {
 	h := newHostedHarness(t)
 	alice := h.signedInBrowser(fakeidp.User{Subject: "alice-sub", Email: "alice@example.com"})
