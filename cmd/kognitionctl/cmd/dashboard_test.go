@@ -506,6 +506,17 @@ spec:
 	if approver, _, _ := unstructured.NestedString(created.Object, "spec", "approver"); approver != "kubernetes-admin" {
 		t.Fatalf("spec.approver = %q, want authenticated user", approver)
 	}
+
+	// The page compares this with recorded approvers to know it has already voted.
+	metaRecorder := httptest.NewRecorder()
+	handleDashMeta(metaRecorder, httptest.NewRequest(http.MethodGet, "/api/meta", nil))
+	var meta dashboardMeta
+	if err := json.Unmarshal(metaRecorder.Body.Bytes(), &meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta.Approver != "kubernetes-admin" {
+		t.Fatalf("meta.approver = %q, want the approval identity", meta.Approver)
+	}
 }
 
 func TestDashboardUpdate_InjectsCurrentResourceVersion(t *testing.T) {

@@ -345,13 +345,16 @@ func handleHostedMeta(w http.ResponseWriter, r *http.Request) {
 	if session, ok := studiohosted.SessionFrom(r.Context()); ok {
 		person = session.Username()
 	}
+	meta := dashboardMetadata(r.Context())
+	// The sign-in name shown in the header can differ from the cluster's, which is what a vote records.
+	meta.Approver, _ = approvalIdentity(r.Context())
 	writeJSON(w, http.StatusOK, struct {
 		dashboardMeta
 		Hosted            bool   `json:"hosted"`
 		Person            string `json:"person,omitempty"`
 		TutorialAvailable bool   `json:"tutorialAvailable"`
 		TutorialDismissed bool   `json:"tutorialDismissed"`
-	}{dashboardMetadata(r.Context()), true, person, false, true})
+	}{meta, true, person, false, true})
 }
 
 func serveHostedStudio(ctx context.Context, handler http.Handler) error {
