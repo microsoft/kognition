@@ -925,6 +925,7 @@ func TestControllerAssemblyRegistersProductionRoster(t *testing.T) {
 
 	wantValidating := []string{
 		"SubmitterGuard",
+		"WorkflowStateGuard",
 		"SecretRefValidator",
 		"ModelInvocationValidator",
 		"ToolValidator",
