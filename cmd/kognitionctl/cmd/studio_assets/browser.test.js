@@ -1888,7 +1888,7 @@ async function openQuorumRun(page, run, decisions = []) {
   await page.route("**/api/**", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
-    if (url.pathname === "/api/meta") return route.fulfill({ json: { mode: "kubernetes", namespace: "default", person: "alice" } });
+    if (url.pathname === "/api/meta") return route.fulfill({ json: { mode: "kubernetes", namespace: "default", approver: "alice" } });
     if (url.pathname === "/api/namespaces") return route.fulfill({ json: ["default"] });
     if (url.pathname === `/api/resources/workflowruns/${quorumRunName}`) return route.fulfill({ json: run });
     if (url.pathname === "/api/resources/approvaldecisions" && request.method() === "POST") {

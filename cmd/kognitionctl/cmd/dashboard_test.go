@@ -514,8 +514,8 @@ spec:
 	if err := json.Unmarshal(metaRecorder.Body.Bytes(), &meta); err != nil {
 		t.Fatal(err)
 	}
-	if meta.Person != "kubernetes-admin" {
-		t.Fatalf("meta.person = %q, want the approval identity", meta.Person)
+	if meta.Approver != "kubernetes-admin" {
+		t.Fatalf("meta.approver = %q, want the approval identity", meta.Approver)
 	}
 }
 

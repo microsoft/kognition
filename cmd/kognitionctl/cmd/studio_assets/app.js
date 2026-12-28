@@ -374,7 +374,7 @@ async function boot() {
     const meta = await apiMeta();
     state.mode = meta.mode;
     state.outputContractPerRun = meta.outputContractPerRun === true;
-    state.person = meta.person || "";
+    state.approver = meta.approver || "";
     state.namespace = meta.namespace || "";
     document.getElementById("meta-mode").textContent = meta.hosted && meta.person ? `${meta.mode} · ${meta.person}` : meta.mode;
     StudioHosted.enabled = meta.hosted === true;
@@ -5926,7 +5926,7 @@ function renderApprovalGatePrompt(runName, ns, gate, onDone) {
     progress.textContent = !approvers.length ? "" : `Approved by ${approvers.join(", ")} (${Math.min(approvers.length, required)} of ${required}). `
       + (met ? "Waiting for the run to continue." : `${missing} more approval${missing > 1 ? "s" : ""} from a different person needed.`);
     if (submitting) return;
-    const voted = approvers.includes(state.person);
+    const voted = approvers.includes(state.approver);
     approve.disabled = voted || met;
     approve.textContent = voted ? "Approved" : "Approve";
     reject.disabled = met;
