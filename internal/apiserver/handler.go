@@ -290,6 +290,7 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
+	dropEnvelopeAliases(obj)
 
 	// Ensure metadata block exists.
 	meta, _ := obj["metadata"].(map[string]any)
@@ -316,6 +317,10 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	obj["kind"] = kind
 	if err := rejectGenericAutonomyReviewStatusWrite(kind, obj, nil); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	if err := keepServerFields(kind, obj, nil); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 
@@ -372,6 +377,62 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(sanitizeResourceForAPI(kind, data))
 }
 
+// dropEnvelopeAliases removes keys that Go's case-insensitive JSON decoding would read
+// as one of the envelope or metadata fields. Otherwise "Status" or "creationtimestamp"
+// would override what the server sets under the exact name.
+func dropEnvelopeAliases(obj map[string]any) {
+	dropAliasKeys(obj, "apiVersion", "kind", "metadata", "spec", "status")
+	if meta, ok := obj["metadata"].(map[string]any); ok {
+		dropAliasKeys(meta, "name", "namespace", "uid", "resourceVersion", "generation", "labels",
+			"annotations", "creationTimestamp", "deletionTimestamp", "ownerReferences", "finalizers")
+	}
+}
+
+func dropAliasKeys(object map[string]any, names ...string) {
+	for key := range object {
+		for _, name := range names {
+			if key != name && strings.EqualFold(key, name) {
+				delete(object, key)
+				break
+			}
+		}
+	}
+}
+
+// keepServerFields keeps what the server owns, as Kubernetes does: uid and creation
+// time never change, and a caller may neither supply nor rewrite the status of a
+// WorkflowRun, because the controller executes status.snapshotSpec. stored is empty
+// on create.
+func keepServerFields(kind string, obj map[string]any, stored []byte) error {
+	if kind == "WorkflowRun" {
+		delete(obj, "status")
+	}
+	if len(stored) == 0 {
+		return nil
+	}
+	var previous struct {
+		Metadata map[string]any `json:"metadata"`
+		Status   map[string]any `json:"status"`
+	}
+	if err := json.Unmarshal(stored, &previous); err != nil {
+		return err
+	}
+	if kind == "WorkflowRun" && previous.Status != nil {
+		obj["status"] = previous.Status
+	}
+	meta, _ := obj["metadata"].(map[string]any)
+	if meta == nil {
+		return nil
+	}
+	for _, field := range []string{"uid", "creationTimestamp"} {
+		delete(meta, field)
+		if value, ok := previous.Metadata[field]; ok {
+			meta[field] = value
+		}
+	}
+	return nil
+}
+
 // handleUpdate updates an existing resource.
 func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	namespace := r.PathValue("namespace")
@@ -394,6 +455,7 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
+	dropEnvelopeAliases(obj)
 
 	// Extract resourceVersion for optimistic concurrency.
 	meta, _ := obj["metadata"].(map[string]any)
@@ -420,12 +482,6 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	obj["apiVersion"] = "kognition.dev/v1alpha1"
 	obj["kind"] = kind
 
-	data, err := json.Marshal(obj)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to serialize resource")
-		return
-	}
-
 	// Fetch the old object for admission context.
 	oldData, oldErr := s.store.Get(r.Context(), kind, namespace, name)
 	if oldErr != nil && !errors.Is(oldErr, store.ErrNotFound) {
@@ -435,6 +491,15 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := rejectGenericAutonomyReviewStatusWrite(kind, obj, oldData); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	if err := keepServerFields(kind, obj, oldData); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	data, err := json.Marshal(obj)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to serialize resource")
 		return
 	}
 
@@ -1097,12 +1162,12 @@ func (s *Server) handleSubmitApprovalDecision(w http.ResponseWriter, r *http.Req
 // (kognition.dev/approved-steps) used by the workflow reconciler to detect
 // step approvals via the annotation-based bridge.
 const (
-	workflowApprovedStepsAnnotation = "kognition.dev/approved-steps"
-	workflowRejectedStepsAnnotation = "kognition.dev/rejected-steps"
+	workflowApprovedStepsAnnotation = admission.ApprovedStepsAnnotation
+	workflowRejectedStepsAnnotation = admission.RejectedStepsAnnotation
 	// workflowApproversAnnotationPrefix tracks the set of distinct approvers
 	// for a given step, used to enforce the gate's requiredApprovers quorum.
 	// Full key: kognition.dev/approvers.<step>
-	workflowApproversAnnotationPrefix = "kognition.dev/approvers."
+	workflowApproversAnnotationPrefix = admission.ApproversAnnotationPrefix
 )
 
 // workflowRunApprovalRequest is the payload for the /approval subresource.

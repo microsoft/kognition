@@ -58,12 +58,17 @@ created again; a gate that asks for independence will not open for them. A `Work
 executed directly (no run) has no submitter either. Those cases are why the option is
 off by default.
 
-**Not covered.** Setting `kognition.dev/approved-steps` on a `WorkflowRun` directly
-bypasses every vote. It needs `update` on `workflowruns`, which no shipped role holds
-(the consumer role can only create runs), so it is a custom-role question. The
-agent-runtime half of T-0450 is unchanged: there is no initiating person to compare, and
-carrying one into the runtime's approvals belongs with the aggregated action API
-(T-0461).
+**Run progress is written by the platform only.** The controller keeps a run's progress
+in annotations on the `WorkflowRun`, including which gates passed. Admission refuses to
+set, change or remove them for anyone but the controller. The standalone API ignores a
+caller's `status`. Admission records on each `ApprovalDecision` the run it names
+(`kognition.dev/workflow-run-uid`), and only that run counts it. A vote cast before this
+was introduced carries no record, so cast it again for a run still waiting. A run
+restored from a backup with progress annotations is refused; submit it without them.
+
+**Not covered.** The agent-runtime half of T-0450 is unchanged: there is no initiating
+person to compare, and carrying one into the runtime's approvals belongs with the
+aggregated action API (T-0461).
 
 Evidence: validator tests for the stamper and the guard (every requester, forged and
 rewritten values, a Solution's author, an unauthenticated request, no configured

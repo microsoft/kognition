@@ -52,6 +52,7 @@ webhooks:
           - workflowruns
           - solutions
           - agentjobs
+          - approvaldecisions
         scope: Namespaced
   {{- if .Values.k8sController.workflowExecutor.enabled }}
   - name: workflow-submission.kognition.dev

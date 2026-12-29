@@ -1091,6 +1091,16 @@ func storeApprovalDecision(t *testing.T, s *memStore, d v1alpha1.ApprovalDecisio
 	if err != nil {
 		t.Fatalf("marshal approval decision: %v", err)
 	}
+	// Votes reach the store through admission, which binds each to its run.
+	bound := admission.NewApprovalRunBinder(s).Mutate(context.Background(), &admission.Request{
+		Operation: admission.OperationCreate, Kind: "ApprovalDecision", Namespace: d.ObjectMeta.Namespace, Object: data,
+	})
+	if !bound.Allowed {
+		t.Fatalf("bind approval decision: %s", bound.Reason)
+	}
+	if bound.Patch != nil {
+		data = bound.Patch
+	}
 	if err := s.Create(context.Background(), "ApprovalDecision", d.ObjectMeta.Namespace, d.ObjectMeta.Name, data); err != nil {
 		t.Fatalf("store approval decision: %v", err)
 	}

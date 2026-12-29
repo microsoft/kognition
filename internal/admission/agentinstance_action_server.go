@@ -78,15 +78,20 @@ func validateActionServer(operation Operation, username string, instance *v1alph
 // reservedAnnotationChanged reports whether a request sets, changes or removes an annotation under
 // the prefix only the action server may use.
 func reservedAnnotationChanged(before, after map[string]string) (string, bool) {
+	return annotationChanged(before, after, actionrules.IsReservedAnnotation)
+}
+
+// annotationChanged reports the first annotation matching reserved that differs between the two.
+func annotationChanged(before, after map[string]string, reserved func(string) bool) (string, bool) {
 	for key, value := range after {
-		if actionrules.IsReservedAnnotation(key) {
+		if reserved(key) {
 			if old, ok := before[key]; !ok || old != value {
 				return key, true
 			}
 		}
 	}
 	for key := range before {
-		if _, ok := after[key]; !ok && actionrules.IsReservedAnnotation(key) {
+		if _, ok := after[key]; !ok && reserved(key) {
 			return key, true
 		}
 	}

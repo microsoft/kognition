@@ -36,17 +36,17 @@ const (
 
 	workflowStepLabel           = "kognition.dev/workflow-step"
 	workflowIterationLabel      = "kognition.dev/workflow-iteration"
-	workflowApprovedStepsKey    = "kognition.dev/approved-steps"
-	workflowRejectedStepsKey    = "kognition.dev/rejected-steps"
-	workflowGateEnteredPrefix   = "kognition.dev/gate-entered."
-	workflowCurrentIterationKey = "kognition.dev/current-iteration"
-	workflowIgnoredFailuresKey  = "kognition.dev/ignored-failures"
-	workflowCompletedToolsKey   = "kognition.dev/completed-tool-steps"
+	workflowApprovedStepsKey    = admission.ApprovedStepsAnnotation
+	workflowRejectedStepsKey    = admission.RejectedStepsAnnotation
+	workflowGateEnteredPrefix   = admission.GateEnteredAnnotationPrefix
+	workflowCurrentIterationKey = admission.CurrentIterationAnnotation
+	workflowIgnoredFailuresKey  = admission.IgnoredFailuresAnnotation
+	workflowCompletedToolsKey   = admission.CompletedToolStepsAnnotation
 
-	workflowEmergentProposalKey       = "kognition.dev/emergent-proposal"
-	workflowEmergentStepsConsumedKey  = "kognition.dev/emergent-steps-consumed"
-	workflowEmergentTokensConsumedKey = "kognition.dev/emergent-tokens-consumed"
-	workflowEmergentCostConsumedKey   = "kognition.dev/emergent-cost-consumed"
+	workflowEmergentProposalKey       = admission.EmergentProposalAnnotation
+	workflowEmergentStepsConsumedKey  = admission.EmergentStepsConsumedAnnotation
+	workflowEmergentTokensConsumedKey = admission.EmergentTokensConsumedAnnotation
+	workflowEmergentCostConsumedKey   = admission.EmergentCostConsumedAnnotation
 )
 
 type workflowEmergentProposal struct {
@@ -2178,6 +2178,10 @@ func (r *WorkflowReconciler) evaluateApprovalDecisions(ctx context.Context, wf *
 			return fmt.Errorf("unmarshal ApprovalDecision: %w", err)
 		}
 		if d.Spec.WorkflowRunRef.Name != wf.ObjectMeta.Name {
+			continue
+		}
+		// Run names are reused, so a vote counts only for the run admission bound it to.
+		if d.ObjectMeta.Annotations[admission.ApprovalRunUIDAnnotation] != wf.ObjectMeta.UID {
 			continue
 		}
 		if d.Spec.Step != step {
