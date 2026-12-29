@@ -1071,39 +1071,9 @@ spec:
 
 `requireIndependentApprover` (default `false`) separates the person who starts a run from the people who approve it. Kubernetes mode records the submitter at admission (a `kognition.dev/submitted-by` annotation set from the authenticated requester, which a `Solution` passes on to the run it starts), so the person who submitted the run cannot give an approving vote; they can still reject it. Runs without a recorded submitter (for example, runs created before upgrading) cannot satisfy such a gate. In standalone mode it needs authentication enabled for the same reason.
 
-**Submitting a decision (CLI):**
+**Submitting a decision:** in Kubernetes mode, approve or reject in Studio, or create an `ApprovalDecision` with `kubectl`. Only distinct identities count toward the quorum, and one rejection fails the run. Standalone mode takes votes on a run-scoped REST endpoint.
 
-```bash
-# Single-approver gate (legacy/anonymous path).
-kognitionctl approve '<approval-id>' --decision approve --reason "ship it"
-
-# Direct REST call to the run-scoped subresource (supports quorum).
-curl -X POST \
-  https://APISERVER/apis/kognition.dev/v1alpha1/namespaces/default/workflowruns/pipeline-run-001/approval \
-  -H 'Content-Type: application/json' \
-  -d '{
-        "step": "publish",
-        "decision": "approve",
-        "approver": "alice@example.com",
-        "comment": "LGTM"
-      }'
-```
-
-**PowerShell (Windows):**
-
-```powershell
-kognitionctl approve '<approval-id>' --decision approve --reason "ship it"
-Invoke-RestMethod -Method Post `
-  -Uri 'https://APISERVER/apis/kognition.dev/v1alpha1/namespaces/default/workflowruns/pipeline-run-001/approval' `
-  -ContentType application/json `
-  -Body '{"step":"publish","decision":"approve","approver":"alice@example.com","comment":"LGTM"}'
-```
-
-When `requiredApprovers > 1`, the `approver` field is **required** and must be unique per submission — only distinct identities count toward the quorum. To reject, send `"decision": "reject"`; rejection is immediate and does not require quorum.
-
-Every decision is appended to `WorkflowRun.status.approvalRecords` as an audit log entry with timestamp, approver, decision, and optional comment.
-
-> ⚠️ The apiserver does not currently authenticate the `approver` claim. Production deployments needing trustworthy quorum **must** front the approval endpoint with an authenticating proxy that overwrites or validates the `approver` field.
+See [Approval gates](docs/approval-gates.md) for the configuration fields, the roles approvers need, both ways to vote and troubleshooting.
 
 ### Retries, Timeouts, and Error Handling
 
@@ -1175,7 +1145,7 @@ Workflow observability includes:
 
   Prints a chronological table of every step with start time, duration, attempts, and final phase.
 
-- **Approval audit:** `kubectl get workflowrun pipeline-run-001 -o yaml` shows `status.approvalRecords[]` with every approve/reject decision, the approver, comment, and timestamp.
+- **Approval audit:** in Kubernetes mode, `kubectl get approvaldecisions.kognition.dev` lists every vote with its run, step, decision and approver. In standalone mode, `WorkflowRun.status.approvalRecords[]` holds them.
 
 ### Putting It All Together
 
