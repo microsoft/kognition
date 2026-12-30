@@ -8,11 +8,11 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { parse } from 'yaml';
-import { load } from 'cheerio';
 import { tutorial, validateTutorial, tutorialPaths, parseSubtitles, captionsVTT, chaptersVTT,
   transcriptMarkdown, formatTime } from '../tutorial.mjs';
 import { fetchTutorialAssets, verifyTutorialAssets } from '../scripts/fetch-tutorial.mjs';
 import { checkSite } from '../scripts/check-links.mjs';
+import { load } from '../scripts/html.mjs';
 import { getSiteConfig } from '../site.mjs';
 
 const srt = '1\n00:00:00,250 --> 00:00:01,750\nWelcome to\nKognition.\n\n' +
