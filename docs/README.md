@@ -70,6 +70,8 @@ state private on every platform.
   and common commands.
 - [Output contracts](output-contracts.md): ask an Agent or Workflow for a JSON
   object and check the result.
+- [Approval gates](approval-gates.md): pause a Workflow for approval and set how
+  many people must approve.
 - [Reference index](reference/README.md): resource definitions, configuration and
   architecture sources.
 - [Documentation map](content-map.md): current reader paths and the distinction

@@ -79,7 +79,7 @@ Studio; use the CLI to preserve exact values.
 | Generated or bound resources | Read-only when controller-owned, already executing, bound, or carrying issued identity state. |
 | Run requests, Solutions, knowledge indexing/schedules | Require explicit confirmation before applying changes that can start work or consume provider budget. Existing runs are read-only. |
 | RuntimeApproval and ControlPlaneRole resources | Unavailable through generic Studio CRUD. Use the supported authenticated authority interface. |
-| Human decisions | Existing Workflow approval UI remains available. Additional AutonomyReview/authority administration is not implemented by a generic form; inspection is read-only. |
+| Human decisions | Workflow approval gates can be approved or rejected from the waiting run. See [Approval gates](approval-gates.md). Additional AutonomyReview/authority administration is not implemented by a generic form; inspection is read-only. |
 | ModelAutoscaler | Explicitly unavailable while backend model-tier scaling is deferred. |
 | Broader autonomy cost thresholds and shared-memory guarantees | Compatibility fields are preserved but not offered as newly implemented enforcement. |
 
