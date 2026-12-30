@@ -23,8 +23,11 @@
 #   - The second person votes from their own Studio or kubeconfig; see
 #     approval-decision.template.yaml.
 #
-#   Against the kognition apiserver (kognition-controller-manager), approvals go
-#   through `kognitionctl approve <approval-id> --decision approve` instead.
+#   Against the standalone API server (kognition-controller-manager), votes go to
+#   the run's /approval endpoint instead.
+#
+#   To change the number of approvers, and for roles and troubleshooting, see
+#   docs/approval-gates.md.
 #
 # Trigger:
 #   kubectl apply -f - <<'EOF'

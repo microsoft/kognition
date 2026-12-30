@@ -199,7 +199,8 @@ checks that it can.
   controller keeps a run's progress, including which gates passed, in annotations
   on the `WorkflowRun`, and admission refuses those annotations from anyone else,
   whatever their RBAC. Admission also records on each vote the run it names, so a
-  later run that reuses the name inherits no votes.
+  later run that reuses the name inherits no votes. See
+  [Approval gates](../approval-gates.md) to configure a gate and vote on it.
 - A workflow approval gate can require an independent approver. Set
   `requireIndependentApprover: true` on the gate (default false), and the person
   who submitted the run cannot approve it. Admission records who submitted every
