@@ -6,8 +6,9 @@ description: Pause a Workflow until people approve a step, set how many must app
 # Approval gates
 
 An approval gate holds a Workflow step until enough people approve it. One
-rejection fails the run. The steps below apply to Kubernetes mode. For standalone
-mode, see [Standalone mode](#standalone-mode).
+rejection fails the run. Gates are defined the same way in every mode, and the
+voting steps below apply to Kubernetes mode. For standalone mode, see
+[Standalone mode](#standalone-mode).
 
 ## Add a gate
 
@@ -98,8 +99,8 @@ many more people are needed. Enter an optional reason, then select **Approve**
 or **Reject**.
 
 Studio votes as you: your kubeconfig user, or your sign-in on hosted Studio.
-After you approve, another person has to approve from their own Studio or with
-`kubectl`.
+If the gate needs more approvals, other people give them from their own Studio or
+with `kubectl`.
 
 ### With kubectl
 
@@ -115,7 +116,7 @@ Save the vote as `decision.yaml`:
 apiVersion: kognition.dev/v1alpha1
 kind: ApprovalDecision
 metadata:
-  name: release-1-publisher-alice
+  generateName: release-1-publisher-
   namespace: team-a
 spec:
   workflowRunRef:
@@ -132,6 +133,10 @@ run has to exist already, because a vote for a missing run never counts.
 ```sh
 kubectl create -f decision.yaml
 ```
+
+Every vote is a new object, and `generateName` gives it a unique name. You can
+reuse the file, for example to reject after you approved. Use `kubectl create`,
+because `kubectl apply` needs a fixed `name`.
 
 For a gate inside a loop, each iteration needs its own votes. Set
 `spec.iteration` to the number after `@` in the run's `status.activeStep`.
@@ -169,8 +174,9 @@ To test a flow alone, set `requiredApprovers: 1` and leave
 `requireIndependentApprover` off.
 
 A gate that needs two people needs two identities. A cluster administrator can
-test one with `kubectl create --as=<user> -f decision.yaml`, after binding
-`kognition-approver` to that test user, and should remove the binding afterwards.
+test one by binding `kognition-approver` to a test user, setting `approver` to
+that user and running `kubectl create --as=<user> -f decision.yaml`. Remove the
+binding afterwards.
 This also means that anyone allowed to impersonate users can cast votes in their
 names, so limit who holds that permission.
 
@@ -212,8 +218,9 @@ Invoke-RestMethod -Method Post `
 
 With authentication enabled, the server records your authenticated name and
 ignores `approver`. Without authentication, it trusts whatever the caller sends,
-so a multi-person gate proves nothing. `requireIndependentApprover` needs
-authentication.
+so a multi-person gate proves nothing. In that case `approver` is still required
+to approve a gate whose `requiredApprovers` is above 1, and the server answers
+400 without it. `requireIndependentApprover` needs authentication.
 
 `kognitionctl approve` does not decide Workflow gates.
 
