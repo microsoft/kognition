@@ -4,7 +4,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { load } from 'cheerio';
+import { load } from './html.mjs';
 import { site } from '../site.mjs';
 import { tutorialPaths } from '../tutorial.mjs';
 

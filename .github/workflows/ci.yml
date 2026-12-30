@@ -331,7 +331,10 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check pip-audit==2.9.0
           python -m pip_audit -r runtime/agent/requirements.txt
-          python -m pip_audit -r runtime/agent/requirements-autogen.txt
+          # GHSA-rr9w-vmjp-9cg9: Pillow has no fixed release. The flaw needs ImageMath, which nothing in the
+          # AutoGen dependency set calls. Remove this once a fix ships; a new Pillow also fails the release
+          # image check, which expects the reviewed version.
+          python -m pip_audit -r runtime/agent/requirements-autogen.txt --ignore-vuln GHSA-rr9w-vmjp-9cg9
           python -m pip_audit -r runtime/ingester/requirements.txt
       - name: Verify reviewed SPIRE fixture dispositions
         run: go run ./tools/securitygate identity-fixture
