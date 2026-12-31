@@ -21,7 +21,7 @@ been run; a target is only as verified as that column says.
 | Target | What backs it | What has been run |
 | --- | --- | --- |
 | kind (local Kubernetes) | The `access-e2e`, `access-e2e-chart` and `action-api-e2e` workflows install the chart on a disposable kind cluster and exercise human access and the aggregated action API. | Nightly in CI, and on pushes to `main` that touch the code they cover. |
-| AKS | [AKS setup](../getting-started/aks.md). The reviewed Cilium network profile is pinned in [Testing](../testing.md). | Run manually. Most recently on 2026-12-17: a fresh install from the published `0.1.0-rc.1` packages (chart, controller and images from `ghcr.io/microsoft`, the downloaded `kognition-install`) with the governed sample bundle, 39 Agents and 4 KnowledgeBases Ready, no pod outside Running or Completed. See [Release candidate 0.1.0-rc.1](#release-candidate-010-rc1). Not in CI. |
+| AKS | [AKS setup](../getting-started/aks.md). The reviewed Cilium network profile is pinned in [Testing](../testing.md). | Run manually. Most recently `0.1.0-rc.5` on 2026-12-29, upgraded in place from `rc.4` with [manual steps](#known-limits) and checked for approval gates; on 2026-12-31 it came back healthy after a cluster stop and start and a team workflow completed. The last fresh install from published packages recorded here is [`0.1.0-rc.1`](#release-candidate-010-rc1). Not in CI. |
 | Rancher Desktop (k3s) | The generic [Kubernetes setup](../getting-started/kubernetes.md) with the fresh installer, after installing Cilium and cert-manager. | Run manually on 2026-12-17 with the same published packages and sample bundle as AKS; third-party images came from a local registry. 39 Agents and 4 KnowledgeBases Ready. The evaluation sample failed on judge-step timeouts with the sample's 30 second judge timeout and passed with 120 seconds (#154; see [Release candidate 0.1.0-rc.1](#release-candidate-010-rc1)). Not in CI. |
 | Standalone (Compose) | [Compose setup and recovery limits](../standalone-compose.md), which describes it as a local development deployment. | **Nothing in CI starts it.** It is documented, not tested. |
 | EKS, GKE and other conformant clusters | Expected to work through the generic Helm profile; see the caveats below. | Nothing. |
@@ -100,8 +100,10 @@ review is needed before external publication.
 | Release notes | Generated from the merged pull requests only. |
 | Installers | No package-manager packages (Homebrew, winget, krew) and no `kubectl-kognition` download. |
 | Uninstall | A full uninstall needs `kognitionctl retire-runtime-approvals`. Tombstones are held 90 days and block namespace and CRD deletion otherwise. See [Bootstrapping](../bootstrapping.md). |
-| Human access control | The remaining EPIC-0025 stories (US-0122, US-0123 and US-0124), rotation of the action server's CA and an enforced NetworkPolicy for the action server are open. See [Action API operations](action-api.md). |
-| Scale and upgrades | No scale qualification and no tested upgrade path between releases. |
+| Human access control | Rotation of the action server's CA key is manual, and the action server's NetworkPolicy is off by default and needs platform-specific values. See [Action API operations](action-api.md). |
+| Upgrades | `helm upgrade` does not work unaided on an installation made by `kognition-install`, the AKS values or the Argo CD application: delete the completed `kognition-migrations-*` Job first, keep the controller's replica count, and apply the CRDs by hand. No upgrade test runs in CI. |
+| Scale | No scale qualification. |
+| Upgrade notice | Upgrade from `0.1.0-rc.4` or earlier: `rc.5` fixes approval gate defects. |
 
 ## Open gates
 
@@ -159,6 +161,20 @@ the Windows `amd64` archive were executed: `kognitionctl.exe` reported version `
 and that commit, and `kognition-install.exe` reported version `0.1.0` (the release stamps
 it with a version only, so it prints no commit). The other four archives were checked by
 checksum alone.
+
+## Release candidates
+
+| Candidate | Published | Added since the previous one |
+| --- | --- | --- |
+| `0.1.0-rc.1` | 2026-12-17 | First publication; see below. |
+| `0.1.0-rc.2` | 2026-12-18 | Release publishing, sample and dependency fixes (#150..#157). |
+| `0.1.0-rc.3` | 2026-12-23 | Reliability fixes for delegation, tools, team context and output validation (#158..#169). |
+| `0.1.0-rc.4` | 2026-12-24 | Output contracts that ask the model for JSON (#170). |
+| `0.1.0-rc.5` | 2026-12-29 | Approval gate fixes (#171..#173). |
+
+The latest weekly `image-scan` run on `main` passed on 2026-12-28
+([run 52241632385](https://github.com/microsoft/kognition/actions/runs/52241632385),
+`c153a108`).
 
 ## Release candidate 0.1.0-rc.1
 
