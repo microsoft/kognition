@@ -2,12 +2,17 @@
 
 > **Source:** `PROJECT.md` (Declarative Cognitive Orchestration Platform)
 > **Traceability schema:** Section 0.5 of PROJECT.md
-> **Date generated:** 2025-07-17. Last status review: 2026-10-29.
+> **Date generated:** 2025-07-17. Last status review: 2026-12-31.
 > **Status:** Living implementation history and remaining-work ledger. Completed rows are historical traceability records; current operational behavior is documented in `README.md`, `TUTORIAL.md`, and `docs/`.
 
 ## Current Validation Status
 
-**Next milestone: complete Kognition Studio authoring before resuming the
+**Next milestone: release `v0.1.0`** (owner decision, 2026-12-31). The work and its
+order are in [section 4.5](#45-owner-directed-work-2026-12-31-release-v010). It comes
+before the Studio authoring milestone and the deferred platform queue below, which
+are not cancelled.
+
+**Earlier milestone: complete Kognition Studio authoring before resuming the
 platform stabilization queue.** On October 29 the owner selected coverage of
 all supported user-authored resources, with generated/status resources read-only
 and authorization boundaries preserved. [EPIC-0023](#epic-0023---kognition-studio-authoring-completion---in-progress)
@@ -142,8 +147,8 @@ All identifiers follow the schema defined in PROJECT.md Section 0.5.
 | EPIC-0021 | Evaluation Pipelines | Post-MVP | US-0085 | EPIC-0012, EPIC-0013, EPIC-0014, EPIC-0017 | Done |
 | EPIC-0022 | Demo Trustworthiness Hardening | MVP-3, MVP-4, MVP-7 | US-0088..US-0090 | EPIC-0008, EPIC-0009, EPIC-0014, EPIC-0018 | In progress |
 | EPIC-0023 | Kognition Studio Authoring Completion | MVP-1, MVP-3, MVP-4, MVP-7 | US-0092..US-0099 | Existing API slices of EPIC-0001, EPIC-0004, EPIC-0005, EPIC-0006, EPIC-0008, EPIC-0009, EPIC-0013, EPIC-0018, EPIC-0021 | In progress: authoring and core tutorial locally verified; installed/protected-action and pilot qualification open |
-| EPIC-0024 | External A2A Agents (ExternalAgent) | MVP-3, MVP-4 (security support) | US-0100..US-0113 | EPIC-0003, EPIC-0004, EPIC-0006, EPIC-0008, EPIC-0009, EPIC-0019, EPIC-0023 | Planned: v1 (US-0100..US-0106) approved; later evolution (US-0107..US-0113) designed, not approved |
-| EPIC-0025 | Kubernetes Human Access Control | MVP-3 (security support) | US-0114..US-0124 | EPIC-0008, EPIC-0009, EPIC-0015, EPIC-0018, EPIC-0023 | In progress: stack 1 (US-0114..US-0120) delivered; ADR-0031..0034 accepted 2026-12-02; US-0122, US-0123 and US-0124 approved for implementation; US-0121: ADR-0035 accepted 2026-12-04 (OD-7a to OD-7n confirmed), security review done with conditions that T-0462 carries |
+| EPIC-0024 | External A2A Agents (ExternalAgent) | MVP-3, MVP-4 (security support) | US-0100..US-0113 | EPIC-0003, EPIC-0004, EPIC-0006, EPIC-0008, EPIC-0009, EPIC-0019, EPIC-0023 | v1 code merged (US-0100..US-0105); acceptance (US-0106) open; later evolution (US-0107..US-0113) designed, not approved |
+| EPIC-0025 | Kubernetes Human Access Control | MVP-3 (security support) | US-0114..US-0124 | EPIC-0008, EPIC-0009, EPIC-0015, EPIC-0018, EPIC-0023 | Delivered: US-0114..US-0120 and US-0122..US-0124; ADR-0031..0035 accepted. US-0121 (action API, ADR-0035): T-0462 still in progress; its e2e runs nightly on kind |
 
 ---
 
@@ -3248,7 +3253,15 @@ are follow-on work.
 
 ---
 
-### EPIC-0024 - External A2A Agents (ExternalAgent) - PLANNED
+### EPIC-0024 - External A2A Agents (ExternalAgent) - V1 CODE MERGED, ACCEPTANCE OPEN
+
+> **Status 2026-12-31:** the code for US-0100..US-0105 was merged on 2026-11-24/25.
+> "Code merged" comes from those commits, not from a task-by-task audit; one known
+> gap is the card-digest helper command in T-0413, which `kognitionctl` does not have.
+> The test rows below have not been reconciled one by one, so those still marked
+> Pending are unverified here, not known to fail. US-0106 has not run: external
+> agents are not enabled on the AKS installation. The feature is off by default and
+> is not part of the `v0.1.0` acceptance.
 
 > **Goal:** Let a Workflow collaboration member or step call an agent that Kognition does not run, through an explicit, governed trust boundary, and grow that boundary into a complete recommended interop capability.
 > **Design:** [ExternalAgent plan](docs/development-plans/features/external-agent/plan.md) and [ADR-0030](docs/adr/0030-external-agent-outbound-a2a.md) (Proposed). Requirements: FR-0617..FR-0623 in [PROJECT.md](PROJECT.md).
@@ -3285,7 +3298,7 @@ US-0108, US-0110, US-0111, US-0112, US-0113.
 US-0103/US-0104/US-0106; UC-5 US-0104; UC-6 US-0102; UC-7 US-0102/US-0110; UC-8
 US-0109/US-0108.
 
-#### US-0100 - ExternalAgent Resource, Card Pin and Endpoint Admission - PLANNED
+#### US-0100 - ExternalAgent Resource, Card Pin and Endpoint Admission - CODE MERGED
 
 > As **Patricia**, I want to register a remote A2A agent as an `ExternalAgent` with a static endpoint and a pinned Agent Card digest, so that I know exactly which remote service Kognition may call and what card it was approved against.
 
@@ -3303,7 +3316,7 @@ US-0109/US-0108.
 | TC-0346 | **Pending:** Endpoint safety: admission rejects IP literals, userinfo, paths, schemes and names resolving to loopback, link-local, private-cluster or metadata addresses. The transport re-checks the resolved address at connect time and refuses a name that rebinds after admission and any redirect. | FR-0617, FR-0618, MVP-3 |
 | TC-0347 | **Pending:** Immutability and status: `protocol`, `endpoint` and `card.digest` cannot change while referenced by a running collaboration; a card mismatch sets `CardPinned=False` without deleting the resource; a failed probe sets `Reachable=False` and leaves reconciliation intact. | FR-0617, FR-0004 |
 
-#### US-0101 - Bearer Credential Through SecretRef - PLANNED
+#### US-0101 - Bearer Credential Through SecretRef - CODE MERGED
 
 > As **Gabriela**, I want the remote credential held only in a Secret and read only by the call path, so that workflow authors, Studio, logs and ledgers never see it.
 
@@ -3318,7 +3331,7 @@ US-0109/US-0108.
 |---|---|---|
 | TC-0348 | **Pending:** Run a full call with a sentinel token and assert it appears in no status, event, ledger or handle ConfigMap, log, trace attribute, metric label, error string, Studio response or exported manifest. A redirect or card URL pointing elsewhere receives no token. | FR-0201, FR-0618, MVP-3 |
 
-#### US-0102 - Grant, Egress Allow-List, Data Limits and Audit - PLANNED
+#### US-0102 - Grant, Egress Allow-List, Data Limits and Audit - CODE MERGED
 
 > As **Gabriela**, I want explicit authorisation, an operator allow-list and an audit trail for every outbound call, so that no workflow reaches a remote agent or releases data without a recorded decision.
 
@@ -3340,7 +3353,7 @@ US-0109/US-0108.
 | TC-0353 | **Pending:** An endpoint outside the allow-list is rejected at admission, `EgressAllowed` is false, and the rendered NetworkPolicy matches the list. In the AKS fixture, egress to an unlisted host is blocked. | FR-0618, MVP-3 |
 | TC-0354 | **Pending:** Every send produces an audit entry before the network call and a completed entry with the remote task ID; a failed audit write blocks the send. The entries contain no payload or secret. | FR-0618, FR-0702, FR-0311, MVP-4 |
 
-#### US-0103 - Client-Only A2A Wire Transport - PLANNED
+#### US-0103 - Client-Only A2A Wire Transport - CODE MERGED
 
 > As **Diego**, I want an ExternalAgent member to behave like a local member for restart, cancel, timeout and token limits, so that collaboration stays predictable when a member is remote.
 
@@ -3363,7 +3376,7 @@ US-0109/US-0108.
 | TC-0359 | **Pending:** Usage cases: reported within allowance, reported above allowance (capped), absent (full allowance) and negative or malformed. Settlement matches the rule and the quota projection stays consistent after restart. | FR-0619, FR-0456, MVP-3 |
 | TC-0360 | **Pending:** Cancelling or deleting the WorkflowRun cancels the remote task, records the outcome and leaves no task handle in a runnable state. A cancel that fails remotely is recorded and not retried indefinitely. | FR-0619, MVP-3 |
 
-#### US-0104 - ExternalAgent Members and Steps in Workflows - PLANNED
+#### US-0104 - ExternalAgent Members and Steps in Workflows - CODE MERGED (members only; steps deferred)
 
 > As **Diego**, I want to name an ExternalAgent as a collaboration member or as a step target, so that remote agents can take part in any strategy without learning a new workflow model.
 
@@ -3381,7 +3394,7 @@ US-0109/US-0108.
 | TC-0362 | **Deferred:** v1 external agents are collaboration members only. A step-level `externalAgentRef` needs a security review of the no-automatic-retry rule first. When taken up, an ordinary step with `externalAgentRef` runs through the bufconn fixture, returns its result to the next step and honours timeout, retry exclusion and cancel. | FR-0620, FR-0103, MVP-1 |
 | TC-0363 | **Done:** Strategy matrix: Supervisor, Parallel, Handoff and Peer each pass with one external member and with a mixed team, covering delegation counts, handoff ownership, peer finalizer completion and token limits. | FR-0620, FR-0104, MVP-1 |
 
-#### US-0105 - Studio, kognitionctl, Documentation and Sample - PLANNED
+#### US-0105 - Studio, kognitionctl, Documentation and Sample - CODE MERGED
 
 > As **Diego**, I want to create and reference an ExternalAgent from Studio and learn it from the documentation, so that interop does not require hand-written YAML.
 
@@ -3398,7 +3411,7 @@ US-0109/US-0108.
 | TC-0364 | **Pending:** Studio browser tests: create and reload an ExternalAgent, pick it in a collaboration member and a step, see Problems-panel errors, and confirm no secret value is rendered, stored or exported. | FR-0623, FR-0001, MVP-1 |
 | TC-0365 | **Pending:** The sample and documentation snippets are admitted by the real validator, and the digest helper output matches the canonical digest used by admission. | FR-0623, MVP-1 |
 
-#### US-0106 - v1 Acceptance and Interop Qualification - PLANNED
+#### US-0106 - v1 Acceptance and Interop Qualification - NOT RUN
 
 > As **Sam**, I want the v1 feature proven end to end on a real cluster against a real A2A endpoint, so that I can operate it with known limits and failure modes.
 
@@ -3683,7 +3696,7 @@ endpoints, non-CRD audit evidence) are stated, not hidden.
 | TC-0401 | **Passing:** Drift: the role and class tables in documentation equal the catalog output; a stale or hand-edited region, a missing or duplicated marker and a CRLF checkout are handled; every role, kind and class appears, and the sensitive verbs (`bind`, `reconcile`, `approve`, `reject`, `invoke`, `use`) are shown. | FR-0418, FR-0411 |
 | TC-0402 | **Passing:** The published page set test (`website/tests`) passes locally. The Astro check, build and link check run in CI on every documentation change and pass (on pull requests the link check skips the private tutorial media; the full check runs on `main` when Pages publishing is enabled). | FR-0418 |
 
-#### US-0119 - Access Check and Denial Experience - IN PROGRESS (T-0456 and T-0457 done; T-0458 and TC-0405, P3, not started)
+#### US-0119 - Access Check and Denial Experience - DONE (T-0456..T-0458; TC-0403..TC-0405)
 
 > As **Diego**, I want to see what I am allowed to do and understand why an action was denied, so that I can ask for the right role instead of guessing.
 
@@ -3741,7 +3754,7 @@ endpoints, non-CRD audit evidence) are stated, not hidden.
 | TC-0410 | **Not scheduled:** A consumer invokes an authorized Agent without reading other callers' results; a wrong Agent or namespace is denied; forged forwarded identity headers are rejected. | FR-0416, MVP-3 |
 | TC-0415 | **Passing (interim, T-0468):** A principal without `invoke` on Agent B cannot create an `AgentInstance` for B; a principal with `invoke` on A can, and a `resourceNames`-scoped grant limits which Agent; an evaluation error, a missing reviewer and an anonymous user reject the create; changing the spec of an instance (the prompt, the session context, a pinned revision or the Agent) is reviewed like a create, the `kognition.dev/agent-service` routing annotation is refused from anyone but the controller (on an `AgentJob` too), and the dispatcher refuses a routed service that belongs to another Agent (found by review of #69); the chat role cannot list, watch, update or delete instances and is the only role that can create one; the consumer alone cannot chat; a binding does not cross namespaces; the namespace-wide readability of chat results is pinned by a characterization test; verified on a real API server. Per-caller isolation (TC-0410) remains not scheduled. | FR-0416, FR-0414, MVP-3 |
 
-#### US-0122 - Hosted Studio Per-User Identity - APPROVED (ADR-0032, 2026-12-02)
+#### US-0122 - Hosted Studio Per-User Identity - DONE (ADR-0032; T-0463, T-0464; confirm the implementation notes in the ADR)
 
 > As **Gabriela**, I want a centrally hosted Studio to act as each signed-in person and never as a shared privileged identity, so that per-user authorization and audit survive the hosted deployment.
 
@@ -3916,6 +3929,43 @@ each review is bounded and the stack can merge in order. Documentation and
 backlog pull requests precede implementation. No cluster, provider or cloud
 resource is modified by the unit, Helm and envtest tiers; the kind tier creates
 and removes only its own disposable cluster.
+
+---
+
+## 4.5 Owner-Directed Work, 2026-12-31: release v0.1.0
+
+The owner directed this on 2026-12-31: finish a proper `v0.1.0` before adding
+features. The release's scope, targets and gates are in the
+[release page](docs/operations/release-0-1-0-preview.md).
+
+**Delivered since the 2026-10-29 status review, beyond sections 4.4 and 4.2:**
+
+| Work | Pull requests | Released in |
+|---|---|---|
+| Release publishing, sample qualification and dependency fixes | #148..#157 | `0.1.0-rc.1`, `0.1.0-rc.2` |
+| Reliability: delegation and tool settlement, completion reasons, team context, output validation, sample qualification and integration tests | #158..#168 | `0.1.0-rc.3` |
+| Output contracts that also ask the model for JSON ([ADR-0036](docs/adr/0036-output-contract-enforcement.md)) | #170 | `0.1.0-rc.4` |
+| Approval gates: quorum in Studio, run progress and votes kept under platform control | #171..#173 | `0.1.0-rc.5` |
+| Approval gate guide, dependency and website alert fixes | #174..#178 | not yet released |
+
+**Order of work:**
+
+| Order | Work | Done when |
+|---|---|---|
+| 1 | `helm upgrade` works as shipped, and the CI security job runs every scan even when one fails | CI upgrades the previous release on kind with the installer's values, without deleting a Job by hand or leaving the controller stopped, and the CRD step is covered |
+| 2 | A failed run says why it failed, and an interrupted tool or delegation call can be settled | The run status names the cause without payloads or secrets; a call left pending has an operator path that never repeats an effect |
+| 3 | Adversarial review of approvals, admission and status fields, and Studio user-journey tests | Findings are fixed with regression tests |
+| 4 | Restarts and disconnects on AKS | No lost or duplicated work in the recorded run |
+| 5 | Release `v0.1.0` | T-0186 and T-0187 are closed; standalone mode is started in CI or removed from the supported targets |
+
+**After `v0.1.0`:** JSON requests on the paths that only check output (API chat,
+standalone mode, `Supervisor`, `Handoff` and `Peer` teams, AutoGen), the egress rule
+in #52, model health (#31, #33), EPIC-0023, the
+[conversation state plan](docs/development-plans/features/conversation-state/plan.md)
+and EPIC-0024 acceptance.
+
+**Not yet reviewed in depth:** memory consistency, knowledge retrieval quality,
+concurrent teams, quota fairness and performance.
 
 ---
 
