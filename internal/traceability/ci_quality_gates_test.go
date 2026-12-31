@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -243,6 +244,41 @@ func TestCISecurityScannerPinsReviewedVersion(test *testing.T) {
 		return
 	}
 	test.Fatal("required repository security scanner missing")
+}
+
+// A failing scan used to end the security job, so the scans after it never ran and could hide new findings.
+func TestCISecurityScansRunAfterAnEarlierFailure(test *testing.T) {
+	root, err := findRepoRoot()
+	if err != nil {
+		test.Fatal(err)
+	}
+	contents, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "ci.yml"))
+	if err != nil {
+		test.Fatal(err)
+	}
+	type ciStep struct {
+		Name string `json:"name"`
+		Uses string `json:"uses"`
+		If   string `json:"if"`
+	}
+	var workflow struct {
+		Jobs map[string]struct {
+			Steps []ciStep `json:"steps"`
+		} `json:"jobs"`
+	}
+	if err := yaml.Unmarshal(contents, &workflow); err != nil {
+		test.Fatal(err)
+	}
+	steps := workflow.Jobs["security"].Steps
+	first := slices.IndexFunc(steps, func(step ciStep) bool { return strings.HasPrefix(step.Uses, "golang/govulncheck-action@") })
+	if first < 0 || first == len(steps)-1 {
+		test.Fatal("security job no longer starts its scans with govulncheck")
+	}
+	for _, step := range steps[first+1:] {
+		if step.If != "${{ !cancelled() }}" {
+			test.Errorf("step %q is skipped when an earlier scan fails", step.Name+step.Uses)
+		}
+	}
 }
 
 type dispatchTrigger struct {
