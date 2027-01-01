@@ -1,8 +1,8 @@
 # ADR-0037: Upgrading an existing installation
 
-- Status: Proposed
+- Status: Accepted, 2026-12-31. The command is not implemented yet.
 - Date: 2026-12-31.
-- Scope: once accepted, supersedes the manual approval and report requirement in
+- Scope: supersedes the manual approval and report requirement in
   decision 1 of [ADR-0016](0016-installation-trust-boundary.md), and its drain of
   workloads, for a release upgrade of an installation that meets the conditions
   below. It extends the approach of
