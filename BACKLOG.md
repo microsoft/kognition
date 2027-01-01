@@ -3952,7 +3952,7 @@ features. The release's scope, targets and gates are in the
 
 | Order | Work | Done when |
 |---|---|---|
-| 1 | `helm upgrade` works as shipped, and the CI security job runs every scan even when one fails | CI upgrades the previous release on kind with the installer's values, without deleting a Job by hand or leaving the controller stopped, and the CRD step is covered |
+| 1 | Upgrades work with `kognition-install upgrade` ([ADR-0037](docs/adr/0037-in-place-upgrade.md)), and the CI security job runs every scan even when one fails (done, #180) | CI upgrades the previous release on kind with Cilium, without deleting a Job by hand or leaving the controller stopped, and the CRD step is covered |
 | 2 | A failed run says why it failed, and an interrupted tool or delegation call can be settled | The run status names the cause without payloads or secrets; a call left pending has an operator path that never repeats an effect |
 | 3 | Adversarial review of approvals, admission and status fields, and Studio user-journey tests | Findings are fixed with regression tests |
 | 4 | Restarts and disconnects on AKS | No lost or duplicated work in the recorded run |
