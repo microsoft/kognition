@@ -101,7 +101,7 @@ review is needed before external publication.
 | Installers | No package-manager packages (Homebrew, winget, krew) and no `kubectl-kognition` download. |
 | Uninstall | A full uninstall needs `kognitionctl retire-runtime-approvals`. Tombstones are held 90 days and block namespace and CRD deletion otherwise. See [Bootstrapping](../bootstrapping.md). |
 | Human access control | Rotation of the action server's CA key is manual, and the action server's NetworkPolicy is off by default and needs platform-specific values. See [Action API operations](action-api.md). |
-| Upgrades | `helm upgrade` does not work unaided on an installation made by `kognition-install`, the AKS values or the Argo CD application: delete the completed `kognition-migrations-*` Job first, keep the controller's replica count, and apply the CRDs by hand. No upgrade test runs in CI. |
+| Upgrades | There is no supported in-place upgrade yet; [`kognition-install upgrade`](../adr/0037-in-place-upgrade.md) is accepted but not implemented. A plain `helm upgrade` is unsupported: it does not verify admission again, it needs the controller's replica count and the CRDs applied by hand, and up to `rc.5` it also needs the completed `kognition-migrations-*` Job deleted first. No upgrade test runs in CI. |
 | Scale | No scale qualification. |
 | Upgrade notice | Upgrade from `0.1.0-rc.4` or earlier: `rc.5` fixes approval gate defects. |
 

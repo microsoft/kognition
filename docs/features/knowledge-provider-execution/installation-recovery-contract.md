@@ -89,7 +89,8 @@ its enrolled trust domain. See [ADR-0016](../../adr/0016-installation-trust-boun
 
 In Kubernetes mode, the chart renders a regular, content-addressed
 [migration Job](../../../deploy/helm/kognition/templates/migrations-job.yaml)
-for its PostgreSQL-backed components. `--no-hooks` does not skip that Job.
+for its PostgreSQL-backed components. Its name covers the SQL and the whole Job
+specification, so each release gets a new Job. `--no-hooks` does not skip that Job.
 Review its image, database Secret reference and SQL ConfigMap as part of the
 inactive manifest, including an Argo synchronization. Require successful Job
 completion and verify the resulting schema before Memory operations.
@@ -338,7 +339,8 @@ bootstrap and bootstrap verification. A held Invocation or finalizer blocks befo
 controller shutdown. Old and new identities must be drained before admission changes.
 Unsupported migration requires operator reconciliation and a new review.
 
-When a schema change creates a differently named migration Job, inventory the
+When a release creates a differently named migration Job, which every new chart
+version does, inventory the
 old Job in `completedMigrationJobs` and every other previous release object in
 the appropriate retained or cleanup inventory. Cleanup accepts only an
 independently Helm-owned `batch/v1` migration Job from the exact previous
