@@ -50,7 +50,7 @@ This directory holds Architecture Decision Records for the Kognition platform.
 - [ADR-0034: Standalone-mode client credentials, identity and authorization](0034-standalone-client-identity-authorization.md), Accepted, 2026-12-02.
 - [ADR-0035: An aggregated action API for end-user invocation and approval](0035-aggregated-action-api.md), Accepted, 2026-12-04.
 - [ADR-0036: Ask the model for output that meets an output contract](0036-output-contract-enforcement.md), Accepted, 2026-12-24.
-- [ADR-0037: Upgrading an existing installation](0037-in-place-upgrade.md), Proposed, 2026-12-31.
+- [ADR-0037: Upgrading an existing installation](0037-in-place-upgrade.md), Accepted, 2026-12-31.
 
 ## Related
 
