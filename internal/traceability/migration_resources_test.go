@@ -4,9 +4,13 @@
 package traceability
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"testing"
 	"time"
@@ -16,6 +20,66 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/yaml"
 )
+
+// A Job's Pod template cannot be patched, so a release that changes it needs a new name. The chart version is part
+// of the template's labels, so every release changes the template even when the SQL does not.
+func TestKubernetesMigrationJobNameFollowsItsSpecification(test *testing.T) {
+	helm, err := exec.LookPath("helm")
+	if err != nil {
+		test.Skip("helm is required for chart rendering")
+	}
+	const source = "../../deploy/helm/kognition"
+	name := func(chart string, values ...string) string {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		arguments := []string{"template", "name-test", chart, "--set", "mode=kubernetes", "--set", "apiserver.auth.allowUnauthenticated=true", "--show-only", "templates/migrations-job.yaml"}
+		for _, value := range values {
+			arguments = append(arguments, "--set", value)
+		}
+		output, err := exec.CommandContext(ctx, helm, arguments...).Output()
+		if err != nil {
+			test.Fatalf("render migrations: %v", err)
+		}
+		document, err := yaml.ToJSON(output)
+		if err != nil {
+			test.Fatal(err)
+		}
+		var job batchv1.Job
+		if err := json.Unmarshal(document, &job); err != nil {
+			test.Fatal(err)
+		}
+		return job.Name
+	}
+	newVersion := test.TempDir()
+	if err := os.CopyFS(newVersion, os.DirFS(source)); err != nil {
+		test.Fatal(err)
+	}
+	chartFile := filepath.Join(newVersion, "Chart.yaml")
+	chart, err := os.ReadFile(chartFile)
+	if err != nil {
+		test.Fatal(err)
+	}
+	bumped := regexp.MustCompile(`(?m)^version: .*$`).ReplaceAll(chart, []byte("version: 99.0.0"))
+	if bytes.Equal(bumped, chart) {
+		test.Fatal("chart version was not changed")
+	}
+	if err := os.WriteFile(chartFile, bumped, 0o600); err != nil {
+		test.Fatal(err)
+	}
+
+	current := name(source)
+	if again := name(source); again != current {
+		test.Fatalf("the same release renders different Job names: %s and %s", current, again)
+	}
+	for change, other := range map[string]string{
+		"a new chart version":    name(newVersion),
+		"a changed Pod template": name(source, "migrations.resources.limits.memory=999Mi"),
+	} {
+		if other == current {
+			test.Errorf("%s keeps the Job name %s", change, current)
+		}
+	}
+}
 
 func TestMigrationContainersHaveResourceBudgets(test *testing.T) {
 	helm, err := exec.LookPath("helm")

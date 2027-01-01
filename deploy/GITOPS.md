@@ -47,7 +47,8 @@ Update the local bare repository only through its separately controlled owner.
    The example retains their content-addressed completion records with
    `migrations.retainCompletedJobs=true`. Otherwise the ordinary ten-minute TTL
    deletes the Job and produces expected GitOps drift. Ordinary installs keep
-   their existing cleanup default.
+   their existing cleanup default. Each release names its Job differently; with
+   `Prune=false` the earlier completed Job stays until you remove it.
 6. Verify actual current-generation rollouts and database prerequisites. Keep the
    reconciliation controller at zero with no workload grants or workload Pods.
 7. Physically scale the Argo application-controller to zero. Wait for its exact
