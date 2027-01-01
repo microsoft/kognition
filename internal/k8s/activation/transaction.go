@@ -35,15 +35,30 @@ type ActivationOptions struct {
 	WritersFrozen bool
 }
 
-func (candidate Candidate) Activate(ctx context.Context, admin client.Client, config *rest.Config, options ActivationOptions) (result Audit, err error) {
-	return candidate.activate(ctx, admin, config, options, false)
+// activationRules are what distinguishes the activation kinds: how an authorization is validated, what evidence
+// must back it and whether enrolled workloads may stay. The kind alone decides the drain rule, so a candidate
+// prepared with ForUpgrade cannot weaken another kind.
+type activationRules struct {
+	validate         approvalValidator
+	evidence         func(context.Context, client.Client, *corev1.ConfigMap, Approval) error
+	retainsWorkloads bool
 }
 
-func (candidate Candidate) activate(ctx context.Context, admin client.Client, config *rest.Config, options ActivationOptions, fresh bool) (result Audit, err error) {
-	validate := approvalValidator(ValidateApproval)
-	if fresh {
-		validate = ValidateFreshAuthorization
-	}
+var (
+	manualActivation = activationRules{validate: ValidateApproval, evidence: func(_ context.Context, _ client.Client, record *corev1.ConfigMap, approval Approval) error {
+		return validateReports(approval, record.Data)
+	}}
+	freshActivation   = activationRules{validate: ValidateFreshAuthorization, evidence: VerifyFreshBootstrap}
+	upgradeActivation = activationRules{validate: ValidateUpgradeAuthorization, evidence: VerifyUpgradeBootstrap, retainsWorkloads: true}
+)
+
+func (candidate Candidate) Activate(ctx context.Context, admin client.Client, config *rest.Config, options ActivationOptions) (result Audit, err error) {
+	return candidate.activate(ctx, admin, config, options, manualActivation)
+}
+
+func (candidate Candidate) activate(ctx context.Context, admin client.Client, config *rest.Config, options ActivationOptions, rules activationRules) (result Audit, err error) {
+	validate := rules.validate
+	candidate.manifest.retainsWorkloads = rules.retainsWorkloads
 	if !options.WritersFrozen || config == nil || config.Host != options.Endpoint {
 		return result, errors.New("explicit writer freeze and matching API endpoint are required")
 	}
@@ -53,14 +68,8 @@ func (candidate Candidate) activate(ctx context.Context, admin client.Client, co
 	if err != nil {
 		return result, err
 	}
-	var evidenceErr error
-	if fresh {
-		evidenceErr = VerifyFreshBootstrap(ctx, admin, record, approval)
-	} else {
-		evidenceErr = validateReports(approval, record.Data)
-	}
-	if evidenceErr != nil {
-		return result, evidenceErr
+	if err := rules.evidence(ctx, admin, record, approval); err != nil {
+		return result, err
 	}
 	if err := candidate.checkOptions(approval.Target, options); err != nil {
 		return result, err
@@ -118,10 +127,8 @@ func (candidate Candidate) activate(ctx context.Context, admin client.Client, co
 	if currentRecord.UID != record.UID || currentRecord.ResourceVersion != record.ResourceVersion {
 		return result, errors.New("approval changed after consumption")
 	}
-	if fresh {
-		if err = VerifyFreshBootstrap(ctx, admin, currentRecord, approval); err != nil {
-			return result, err
-		}
+	if err = rules.evidence(ctx, admin, currentRecord, approval); err != nil {
+		return result, err
 	}
 	for _, binding := range candidate.bindings(journal.UID) {
 		if err = saveStage(ctx, admin, journal, "granting:"+binding.GetNamespace()+"/"+binding.GetName(), nil); err != nil {

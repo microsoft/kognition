@@ -32,39 +32,50 @@ func (candidate Candidate) ActivateFresh(ctx context.Context, admin client.Clien
 	if candidate.manifest.StdioIsolationProfile != "cilium" {
 		return Audit{}, errors.New("automatic fresh installation requires the Cilium isolation profile")
 	}
-	return candidate.activate(ctx, admin, config, options, true)
+	return candidate.activate(ctx, admin, config, options, freshActivation)
 }
 
 func ValidateFreshAuthorization(approval Approval, target ActivationTarget, now time.Time) error {
-	if approval.Version != FreshApprovalVersion || approval.Approver != "kognition-install/fresh" || len(approval.Gates) != 0 {
-		return errors.New("fresh installation requires its own authorization, without synthetic release-gate reports")
+	return validateInstallerAuthorization(approval, target, now, FreshApprovalVersion, "kognition-install/fresh")
+}
+
+// validateInstallerAuthorization checks an authorization that kognition-install issues for its own completed
+// bootstrap: it names its operation, carries no synthetic release-gate reports and binds the exact target.
+func validateInstallerAuthorization(approval Approval, target ActivationTarget, now time.Time, version, approver string) error {
+	if approval.Version != version || approval.Approver != approver || len(approval.Gates) != 0 {
+		return fmt.Errorf("this operation requires its own %s authorization, without synthetic release-gate reports", approver)
 	}
 	if approval.IssuedAt.IsZero() || approval.IssuedAt.After(now) || !approval.ExpiresAt.After(now) || !approval.ExpiresAt.After(approval.IssuedAt) || approval.ExpiresAt.Sub(approval.IssuedAt) > ApprovalLifetime {
-		return errors.New("fresh-install authorization is expired, future-dated or too long-lived")
+		return errors.New("installer authorization is expired, future-dated or too long-lived")
 	}
 	if err := validateTarget(target); err != nil {
 		return err
 	}
 	if !reflect.DeepEqual(approval.Target, target) {
-		return errors.New("fresh-install target changed")
+		return errors.New("authorized installation target changed")
 	}
 	return nil
 }
 
 func VerifyFreshBootstrap(ctx context.Context, admin client.Client, record *corev1.ConfigMap, approval Approval) error {
+	return verifyInstallerBootstrap(ctx, admin, record, approval, "fresh-bootstrap.json", "fresh", ValidateFreshAuthorization)
+}
+
+// verifyInstallerBootstrap binds an installer authorization to the completed bootstrap claim of the same operation.
+func verifyInstallerBootstrap(ctx context.Context, admin client.Client, record *corev1.ConfigMap, approval Approval, evidenceKey, mode string, validate approvalValidator) error {
 	if record == nil || record.UID == "" || record.Immutable == nil || !*record.Immutable || record.DeletionTimestamp != nil || len(record.OwnerReferences) != 0 ||
 		record.Namespace != approval.Target.AuthorityNamespace {
-		return errors.New("fresh-install authorization record is required")
+		return errors.New("installer authorization record is required")
 	}
-	if err := ValidateFreshAuthorization(approval, approval.Target, time.Now().UTC()); err != nil {
+	if err := validate(approval, approval.Target, time.Now().UTC()); err != nil {
 		return err
 	}
 	var proof FreshBootstrapEvidence
-	if err := decodeStrict([]byte(record.Data["fresh-bootstrap.json"]), &proof); err != nil {
+	if err := decodeStrict([]byte(record.Data[evidenceKey]), &proof); err != nil {
 		return err
 	}
-	if proof.Version != FreshApprovalVersion || proof.ClaimName == "" || proof.ClaimUID == "" || !validSHA256(proof.PlanSHA256) {
-		return errors.New("fresh-install bootstrap evidence is incomplete")
+	if proof.Version != approval.Version || proof.ClaimName == "" || proof.ClaimUID == "" || !validSHA256(proof.PlanSHA256) {
+		return errors.New("installer bootstrap evidence is incomplete")
 	}
 	expected := map[string]string{}
 	for _, object := range approval.Target.Objects {
@@ -73,17 +84,17 @@ func VerifyFreshBootstrap(ctx context.Context, admin client.Client, record *core
 		}
 	}
 	if len(expected) != len(approval.Target.Namespaces)+3 || !reflect.DeepEqual(expected, proof.NamespaceUIDs) || expected["kube-system"] != approval.Target.ClusterUID {
-		return errors.New("fresh-install namespace identities differ from the activation target")
+		return errors.New("installer namespace identities differ from the activation target")
 	}
 	journal := &corev1.ConfigMap{}
 	if err := admin.Get(ctx, client.ObjectKey{Namespace: record.Namespace, Name: proof.ClaimName}, journal); err != nil {
 		return err
 	}
 	if string(journal.UID) != proof.ClaimUID || journal.ResourceVersion == "" || journal.DeletionTimestamp != nil || len(journal.OwnerReferences) != 0 || len(journal.Finalizers) != 0 ||
-		journal.Data["version"] != "1" || journal.Data["mode"] != "fresh" || journal.Data["planSHA256"] != proof.PlanSHA256 ||
+		journal.Data["version"] != "1" || journal.Data["mode"] != mode || journal.Data["planSHA256"] != proof.PlanSHA256 ||
 		journal.Data["clusterUID"] != approval.Target.ClusterUID || journal.Data["namespaceUID"] != expected[approval.Target.Namespace] || journal.Data["release"] != approval.Target.Release ||
 		!strings.HasSuffix(journal.Data["events"], "\nverified-inactive\n") {
-		return errors.New("fresh installation has no matching completed bootstrap claim")
+		return fmt.Errorf("no matching completed %s bootstrap claim", mode)
 	}
 	for name, uid := range expected {
 		namespace := &corev1.Namespace{}
@@ -91,7 +102,7 @@ func VerifyFreshBootstrap(ctx context.Context, admin client.Client, record *core
 			return err
 		}
 		if string(namespace.UID) != uid || namespace.DeletionTimestamp != nil {
-			return fmt.Errorf("fresh-install namespace changed: %s", name)
+			return fmt.Errorf("installation namespace changed: %s", name)
 		}
 	}
 	return nil

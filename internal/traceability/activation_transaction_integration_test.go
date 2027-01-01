@@ -9,12 +9,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -39,110 +36,17 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 )
 
 func TestActivationTransactionAPI(test *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		test.Skip("KUBEBUILDER_ASSETS is not set")
 	}
-	environment := &envtest.Environment{}
-	environment.ControlPlane.GetAPIServer().Configure().Set("authorization-mode", "RBAC")
-	config, err := environment.Start()
-	if err != nil {
-		test.Fatal(err)
-	}
-	test.Cleanup(func() {
-		if err := stopControllerEnvtest(environment); err != nil {
-			test.Error(err)
-		}
-	})
+	digest := strings.Repeat("a", 64)
 	ctx, cancel := context.WithTimeout(context.Background(), 7*time.Minute)
 	defer cancel()
-	admin, err := client.NewWithWatch(config, client.Options{Scheme: scheme.Scheme})
-	if err != nil {
-		test.Fatal(err)
-	}
-	for _, namespace := range []string{"control", "tenant", "authority"} {
-		if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}); err != nil {
-			test.Fatal(err)
-		}
-	}
-	var rendered strings.Builder
-	var bootstrap []*unstructured.Unstructured
-	digest := strings.Repeat("a", 64)
-	for _, document := range renderControllerChart(test, "--set", "k8sController.managedNamespaces[0]=tenant") {
-		object := &unstructured.Unstructured{}
-		if err := object.UnmarshalJSON(document.Raw); err != nil {
-			test.Fatal(err)
-		}
-		if object.GetKind() == "Deployment" {
-			containers, _, _ := unstructured.NestedSlice(object.Object, "spec", "template", "spec", "containers")
-			for _, entry := range containers {
-				entry.(map[string]interface{})["image"] = "example.test/fixture@sha256:" + digest
-			}
-			if err := unstructured.SetNestedSlice(object.Object, containers, "spec", "template", "spec", "containers"); err != nil {
-				test.Fatal(err)
-			}
-		}
-		encoded, err := object.MarshalJSON()
-		if err != nil {
-			test.Fatal(err)
-		}
-		rendered.WriteString("---\n")
-		rendered.Write(encoded)
-		rendered.WriteString("\n")
-		if object.GetLabels()["app.kubernetes.io/component"] == "k8s-controller" && (object.GetKind() == "Role" || object.GetKind() == "ClusterRole" || object.GetKind() == "ServiceAccount" || object.GetKind() == "Deployment") {
-			bootstrap = append(bootstrap, object)
-		}
-		component := object.GetLabels()["app.kubernetes.io/component"]
-		if component == "resource-webhooks" || component == "webhook" {
-			switch object.GetKind() {
-			case "Deployment", "Service", "ServiceAccount", "Role", "ClusterRole", "RoleBinding", "ClusterRoleBinding", "NetworkPolicy", "ValidatingWebhookConfiguration", "MutatingWebhookConfiguration":
-				bootstrap = append(bootstrap, object)
-			}
-		}
-	}
-	manifest, err := activation.Parse(strings.NewReader(rendered.String()))
-	if err != nil {
-		test.Fatal(err)
-	}
-	candidate, err := activation.ParseCandidate([]byte(rendered.String()), "security-test")
-	if err != nil {
-		test.Fatal(err)
-	}
-	certificateServer := httptest.NewTLSServer(nil)
-	certificate := base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificateServer.Certificate().Raw}))
-	certificateServer.Close()
-	for _, expected := range append(bootstrap, manifest.Objects...) {
-		live := expected.DeepCopy()
-		if live.GetKind() == "ValidatingWebhookConfiguration" || live.GetKind() == "MutatingWebhookConfiguration" {
-			webhooks, _, _ := unstructured.NestedSlice(live.Object, "webhooks")
-			for _, webhook := range webhooks {
-				if err := unstructured.SetNestedField(webhook.(map[string]interface{}), certificate, "clientConfig", "caBundle"); err != nil {
-					test.Fatal(err)
-				}
-			}
-			if err := unstructured.SetNestedSlice(live.Object, webhooks, "webhooks"); err != nil {
-				test.Fatal(err)
-			}
-		}
-		if err := admin.Create(ctx, live); err != nil {
-			test.Fatalf("create %s %s: %v", live.GetKind(), live.GetName(), err)
-		}
-		switch live.GetKind() {
-		case "Deployment":
-			replicas, _, _ := unstructured.NestedInt64(live.Object, "spec", "replicas")
-			live.Object["status"] = map[string]interface{}{"observedGeneration": live.GetGeneration(), "replicas": replicas, "updatedReplicas": replicas, "readyReplicas": replicas, "availableReplicas": replicas}
-		case "ValidatingAdmissionPolicy":
-			live.Object["status"] = map[string]interface{}{"observedGeneration": live.GetGeneration(), "typeChecking": map[string]interface{}{}}
-		default:
-			continue
-		}
-		if err := admin.Status().Update(ctx, live); err != nil {
-			test.Fatal(err)
-		}
-	}
+	api := startActivationAPI(test, ctx, nil)
+	config, admin, manifest, candidate, rendered := api.config, api.admin, api.manifest, api.candidate, api.rendered
 	options := activation.ActivationOptions{Approval: client.ObjectKey{Namespace: "authority", Name: "approved"}, Endpoint: config.Host, ServerVersion: "v1.30.3", ChartSHA256: digest, ToolVersion: "test-only", Replicas: 1, WritersFrozen: true}
 	makeApproval := func(name string, expired bool, target activation.ActivationTarget) *corev1.ConfigMap {
 		test.Helper()
@@ -194,7 +98,7 @@ func TestActivationTransactionAPI(test *testing.T) {
 			test.Fatalf("build CLI: %v %s", err, output)
 		}
 		manifestPath, chartPath := filepath.Join(directory, "bootstrap.yaml"), filepath.Join(directory, "fixture-chart")
-		if err := os.WriteFile(manifestPath, []byte(rendered.String()), 0600); err != nil {
+		if err := os.WriteFile(manifestPath, []byte(rendered), 0600); err != nil {
 			test.Fatal(err)
 		}
 		if err := os.WriteFile(chartPath, []byte("LOCAL-TEST-FIXTURE-NOT-ACCEPTANCE"), 0600); err != nil {
