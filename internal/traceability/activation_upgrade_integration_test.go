@@ -187,7 +187,7 @@ func TestUpgradeActivationKeepsEnrolledWorkloads(test *testing.T) {
 	if _, err := candidate.Snapshot(ctx, admin, options.Endpoint, options.ServerVersion, options.ChartSHA256, options.ToolVersion, "authority", 1); err == nil {
 		test.Fatal("strict activation accepted an enrolled workload")
 	}
-	target, err := candidate.ForUpgrade().Snapshot(ctx, admin, options.Endpoint, options.ServerVersion, options.ChartSHA256, options.ToolVersion, "authority", 1)
+	target, err := candidate.SnapshotUpgrade(ctx, admin, options.Endpoint, options.ServerVersion, options.ChartSHA256, options.ToolVersion, "authority", 1)
 	if err != nil {
 		test.Fatal(err)
 	}
@@ -221,10 +221,10 @@ func TestUpgradeActivationKeepsEnrolledWorkloads(test *testing.T) {
 			test.Fatal(err)
 		}
 	}
-	// A candidate prepared for upgrade cannot weaken another activation kind.
+	// An enrolled workload keeps fresh activation out.
 	strict := activation.ActivationOptions{Approval: client.ObjectKey{Namespace: "authority", Name: "fresh-authorized"}, Endpoint: api.config.Host, ServerVersion: "v1.30.3", ChartSHA256: digest, ToolVersion: "test-only", Replicas: 1, WritersFrozen: true}
 	authorize("fresh-claim", "fresh", activation.FreshApprovalVersion, strict.Approval.Name)
-	if _, err := candidate.ForUpgrade().ActivateFresh(ctx, cluster, api.config, strict); err == nil || !strings.Contains(err.Error(), "drain workload Pod") {
+	if _, err := candidate.ActivateFresh(ctx, cluster, api.config, strict); err == nil || !strings.Contains(err.Error(), "drain workload Pod") {
 		test.Fatalf("fresh activation accepted an enrolled workload: %v", err)
 	}
 
@@ -237,8 +237,20 @@ func TestUpgradeActivationKeepsEnrolledWorkloads(test *testing.T) {
 	if err != nil || retired.Stage != "recovered-inactive" {
 		test.Fatalf("retire for upgrade: %+v %v", retired, err)
 	}
-	if err := activation.VerifyDrained(ctx, admin, api.manifest.ForUpgrade()); err != nil {
+	// Manual recovery of an upgrade activation keeps the workloads too. The controller was scaled since the first
+	// authorization, so the next one needs a new target.
+	target, err = candidate.SnapshotUpgrade(ctx, admin, options.Endpoint, options.ServerVersion, options.ChartSHA256, options.ToolVersion, "authority", 1)
+	if err != nil {
 		test.Fatal(err)
+	}
+	options.Approval.Name = "second-upgrade-authorized"
+	authorize("second-upgrade-claim", "upgrade", activation.UpgradeApprovalVersion, options.Approval.Name)
+	if audit, err := candidate.ActivateUpgrade(ctx, cluster, api.config, options); err != nil || audit.Stage != "active" {
+		test.Fatalf("second upgrade activation: %+v %v", audit, err)
+	}
+	recovered, err := candidate.Recover(ctx, cluster, options, true)
+	if err != nil || recovered.Stage != "recovered-inactive" {
+		test.Fatalf("recover upgrade activation: %+v %v", recovered, err)
 	}
 	if err := admin.Get(ctx, client.ObjectKeyFromObject(workload), &corev1.Pod{}); err != nil {
 		test.Fatalf("enrolled workload was removed: %v", err)

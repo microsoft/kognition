@@ -137,6 +137,8 @@ func (candidate Candidate) Recover(ctx context.Context, admin client.Client, opt
 	if err := saveStage(ctx, admin, journal, "recovering", nil); err != nil {
 		return audit, err
 	}
+	// Only an upgrade's own activation may keep enrolled workloads, whatever rule the candidate carries.
+	candidate.manifest.retainsWorkloads = approval.Version == UpgradeApprovalVersion
 	err = candidate.deactivate(ctx, admin, journal, audit.Approval.Target)
 	stage := "recovered-inactive"
 	if err != nil {

@@ -180,11 +180,11 @@ func retirementFixture(t *testing.T, stage, approvalVersion string) (Candidate, 
 	binding.SetUID("binding-uid")
 	target := ActivationTarget{
 		ClusterUID: "cluster-uid", Namespace: "control", Controller: "controller", Deployment: "controller", Release: "kognition",
-		Namespaces: []string{"tenant"}, ManifestSHA256: candidate.sha256,
+		Namespaces: []string{"tenant"}, ManifestSHA256: candidate.sha256, AuthorityNamespace: "authority", Guard: "guard", Replicas: 1,
 		Objects: []ObjectEvidence{{APIVersion: "apps/v1", Kind: "Deployment", Namespace: "control", Name: "controller", UID: "controller-uid"}},
 	}
 	audit := Audit{
-		Approval: Approval{Version: approvalVersion, Target: target}, Stage: stage, ResourceJournalVersion: 1,
+		ApprovalUID: "approval-uid", Approval: Approval{Version: approvalVersion, Target: target}, Stage: stage, ResourceJournalVersion: 1,
 		Bindings:  map[string]string{bindingKey(binding): "binding-uid"},
 		Resources: []ResourceIntent{{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "RoleBinding", Namespace: "tenant", Name: binding.GetName(), UID: "binding-uid"}},
 	}
@@ -266,6 +266,105 @@ func TestRetireForUpgradeFinishesAnInterruptedArchive(t *testing.T) {
 				t.Fatalf("journal not archived: %v", err)
 			}
 		})
+	}
+}
+
+// Recover takes its drain rule from the journal's authorization kind, never from the candidate it was given.
+func TestRecoverDrainRuleFollowsTheJournaledAuthorization(t *testing.T) {
+	for _, scenario := range []struct {
+		name, version, stage string
+		preparedForUpgrade   bool
+	}{
+		{name: "fresh", version: FreshApprovalVersion, stage: "recovery-required", preparedForUpgrade: true},
+		{name: "manual", version: ApprovalVersion, stage: "recovery-required", preparedForUpgrade: true},
+		{name: "upgrade", version: UpgradeApprovalVersion, stage: "recovered-inactive"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			candidate, admin, key, _ := retirementFixture(t, "active", scenario.version)
+			candidate.manifest.retainsWorkloads = scenario.preparedForUpgrade
+			journal := &corev1.ConfigMap{}
+			if err := admin.Get(context.Background(), key, journal); err != nil {
+				t.Fatal(err)
+			}
+			var audit Audit
+			if err := json.Unmarshal([]byte(journal.Data["audit.json"]), &audit); err != nil {
+				t.Fatal(err)
+			}
+			approval, err := json.Marshal(audit.Approval)
+			if err != nil {
+				t.Fatal(err)
+			}
+			record := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "authority", Name: "approved", UID: "approval-uid"}, Immutable: ptr.To(true), Data: map[string]string{"approval.json": string(approval)}}
+			if err := admin.Create(context.Background(), record); err != nil {
+				t.Fatal(err)
+			}
+			reviewed := interceptor.NewClient(admin.(client.WithWatch), interceptor.Funcs{Create: func(ctx context.Context, delegate client.WithWatch, object client.Object, options ...client.CreateOption) error {
+				if _, review := object.(*authv1.SubjectAccessReview); review {
+					return nil
+				}
+				return delegate.Create(ctx, object, options...)
+			}})
+			// The deadline only shortens the wait for a drain that cannot succeed.
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			result, err := candidate.Recover(ctx, reviewed, ActivationOptions{Approval: client.ObjectKeyFromObject(record), Replicas: 1, WritersFrozen: true}, true)
+			if result.Stage != scenario.stage {
+				t.Fatalf("stage = %q, want %q: %v", result.Stage, scenario.stage, err)
+			}
+			if scenario.preparedForUpgrade && (err == nil || !strings.Contains(err.Error(), "drain workload Pod")) {
+				t.Fatalf("recovery kept the upgrade rule for a %s activation: %v", scenario.name, err)
+			}
+		})
+	}
+}
+
+func TestRetireForUpgradeSucceedsWhenTheJournalIsAlreadyGone(t *testing.T) {
+	for _, version := range []string{FreshApprovalVersion, UpgradeApprovalVersion} {
+		t.Run(version, func(t *testing.T) {
+			candidate, admin, _, _ := retirementFixture(t, "active", version)
+			lost := interceptor.NewClient(admin.(client.WithWatch), interceptor.Funcs{Delete: func(ctx context.Context, delegate client.WithWatch, object client.Object, options ...client.DeleteOption) error {
+				err := delegate.Delete(ctx, object, options...)
+				if _, journal := object.(*corev1.ConfigMap); journal && err == nil {
+					return errors.New("injected lost delete response")
+				}
+				return err
+			}})
+			if _, err := candidate.RetireForUpgrade(context.Background(), lost, "authority", true); err == nil {
+				t.Fatal("lost delete response was not reported")
+			}
+			audit, err := candidate.RetireForUpgrade(context.Background(), lost, "authority", true)
+			if err != nil || audit.Stage != "recovered-inactive" {
+				t.Fatalf("rerun: %+v %v", audit, err)
+			}
+			other := candidate
+			other.sha256 = strings.Repeat("e", 64)
+			if _, err := other.RetireForUpgrade(context.Background(), admin, "authority", true); !apierrors.IsNotFound(err) {
+				t.Fatalf("archive of another manifest accepted: %v", err)
+			}
+		})
+	}
+}
+
+// Only the latest activation of the installation counts, so an older retirement cannot vouch for a later one.
+func TestRetireForUpgradeIgnoresAnArchiveSupersededByALaterOne(t *testing.T) {
+	candidate, admin, _, _ := retirementFixture(t, "active", FreshApprovalVersion)
+	ctx := context.Background()
+	retired, err := candidate.RetireForUpgrade(ctx, admin, "authority", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := retired
+	later.Updated = retired.Updated.Add(time.Minute)
+	later.Approval.Target.ManifestSHA256 = strings.Repeat("e", 64)
+	encoded, err := json.Marshal(later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "authority", Name: "activation-history-later"}, Immutable: ptr.To(true), Data: map[string]string{"audit.json": string(encoded), retiredFromActive: "true"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := candidate.RetireForUpgrade(ctx, admin, "authority", true); !apierrors.IsNotFound(err) {
+		t.Fatalf("superseded archive accepted: %v", err)
 	}
 }
 
