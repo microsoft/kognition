@@ -39,6 +39,7 @@ type Manifest struct {
 	Namespaces            []string
 	Objects               []*unstructured.Unstructured
 	digest                [sha256.Size]byte
+	retainsWorkloads      bool
 }
 
 func Parse(reader io.Reader) (Manifest, error) {
@@ -237,6 +238,11 @@ func VerifyDrained(ctx context.Context, admin client.Client, manifest Manifest) 
 	if settling {
 		return ErrControllerShutdownPending
 	}
+	// An upgrade keeps enrolled workloads (ADR-0037); the strict drain also requires those namespaces to be empty.
+	drained := []string{manifest.Namespace}
+	if !manifest.retainsWorkloads {
+		drained = append(drained, manifest.Namespaces...)
+	}
 	pods := &corev1.PodList{}
 	if err := admin.List(ctx, pods); err != nil {
 		return err
@@ -245,13 +251,11 @@ func VerifyDrained(ctx context.Context, admin client.Client, manifest Manifest) 
 		if pod.Namespace == manifest.Namespace && (pod.Spec.ServiceAccountName == manifest.Controller || pod.Spec.DeprecatedServiceAccount == manifest.Controller) {
 			return fmt.Errorf("controller Pod %s still exists", pod.Name)
 		}
-		for _, namespace := range manifest.Namespaces {
-			if pod.Namespace == namespace {
-				return fmt.Errorf("drain workload Pod %s/%s before activation", namespace, pod.Name)
-			}
+		if pod.Namespace != manifest.Namespace && slices.Contains(drained, pod.Namespace) {
+			return fmt.Errorf("drain workload Pod %s/%s before activation", pod.Namespace, pod.Name)
 		}
 	}
-	for _, namespace := range append([]string{manifest.Namespace}, manifest.Namespaces...) {
+	for _, namespace := range drained {
 		for _, kind := range []schema.GroupVersionKind{
 			{Group: "apps", Version: "v1", Kind: "DeploymentList"}, {Group: "apps", Version: "v1", Kind: "ReplicaSetList"},
 			{Group: "apps", Version: "v1", Kind: "StatefulSetList"}, {Group: "apps", Version: "v1", Kind: "DaemonSetList"},
