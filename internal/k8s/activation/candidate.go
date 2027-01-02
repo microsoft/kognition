@@ -125,6 +125,18 @@ func executorReviewRule(rule map[string]interface{}, groups []string) bool {
 		(groups[0] == "authorization.k8s.io" && resources[0] == "subjectaccessreviews")
 }
 
+// AdmissionDeployments returns the names of the admission guard and resource admission Deployments, which keep
+// running through an upgrade because they use no database.
+func (candidate Candidate) AdmissionDeployments() []string {
+	var names []string
+	for _, object := range append(slices.Clone(candidate.manifest.Objects), candidate.resourceAdmission...) {
+		if object.GetKind() == "Deployment" {
+			names = append(names, object.GetName())
+		}
+	}
+	return names
+}
+
 func (candidate Candidate) validateRoles() error {
 	clusterName := ""
 	for _, role := range candidate.roles {
