@@ -70,6 +70,10 @@ func startActivationAPI(test *testing.T, ctx context.Context, crds []*apiextensi
 		if err := object.UnmarshalJSON(document.Raw); err != nil {
 			test.Fatal(err)
 		}
+		// The admission webhook of Kognition resources does not run here, so the default MemoryClass is left out.
+		if object.GetKind() == "MemoryClass" {
+			continue
+		}
 		if object.GetKind() == "Deployment" {
 			containers, _, _ := unstructured.NestedSlice(object.Object, "spec", "template", "spec", "containers")
 			for _, entry := range containers {
@@ -156,6 +160,54 @@ func reportRollouts(admin client.WithWatch) client.WithWatch {
 	}})
 }
 
+// authorizeInstaller records a completed bootstrap claim and its installer authorization, as kognition-install
+// would for the given operation.
+func authorizeInstaller(test *testing.T, ctx context.Context, admin client.Client, target activation.ActivationTarget, claimName, mode, version, recordName string) {
+	test.Helper()
+	digest := strings.Repeat("a", 64)
+	namespaces := map[string]string{}
+	for _, object := range target.Objects {
+		if object.APIVersion == "v1" && object.Kind == "Namespace" {
+			namespaces[object.Name] = object.UID
+		}
+	}
+	claim := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "authority", Name: claimName}, Data: map[string]string{
+		"version": "1", "mode": mode, "planSHA256": digest, "clusterUID": target.ClusterUID,
+		"namespaceUID": namespaces["control"], "release": target.Release, "events": "claimed\nverified-inactive\n",
+	}}
+	if err := admin.Create(ctx, claim); err != nil {
+		test.Fatal(err)
+	}
+	now := time.Now().UTC().Add(-time.Second)
+	approval, err := json.Marshal(activation.Approval{Version: version, Approver: "kognition-install/" + mode, IssuedAt: now, ExpiresAt: now.Add(20 * time.Minute), Target: target})
+	if err != nil {
+		test.Fatal(err)
+	}
+	proof, err := json.Marshal(activation.FreshBootstrapEvidence{Version: version, ClaimName: claim.Name, ClaimUID: string(claim.UID), PlanSHA256: digest, NamespaceUIDs: namespaces})
+	if err != nil {
+		test.Fatal(err)
+	}
+	record := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "authority", Name: recordName}, Immutable: ptr.To(true), Data: map[string]string{"approval.json": string(approval), mode + "-bootstrap.json": string(proof)}}
+	if err := admin.Create(ctx, record); err != nil {
+		test.Fatal(err)
+	}
+}
+
+// customResource is a minimal definition for an API whose objects are only stored here.
+func customResource(group, plural, kind string, scope apiextensionsv1.ResourceScope) *apiextensionsv1.CustomResourceDefinition {
+	return &apiextensionsv1.CustomResourceDefinition{
+		ObjectMeta: metav1.ObjectMeta{Name: plural + "." + group},
+		Spec: apiextensionsv1.CustomResourceDefinitionSpec{
+			Group: group, Scope: scope,
+			Names: apiextensionsv1.CustomResourceDefinitionNames{Plural: plural, Singular: strings.ToLower(kind), Kind: kind, ListKind: kind + "List"},
+			Versions: []apiextensionsv1.CustomResourceDefinitionVersion{{
+				Name: map[string]string{"cilium.io": "v2", "cert-manager.io": "v1"}[group], Served: true, Storage: true,
+				Schema: &apiextensionsv1.CustomResourceValidation{OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{Type: "object", XPreserveUnknownFields: ptr.To(true)}},
+			}},
+		},
+	}
+}
+
 func TestUpgradeActivationKeepsEnrolledWorkloads(test *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		test.Skip("KUBEBUILDER_ASSETS is not set")
@@ -163,18 +215,7 @@ func TestUpgradeActivationKeepsEnrolledWorkloads(test *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	// Only the object is needed; Cilium itself is not part of this check.
-	cilium := &apiextensionsv1.CustomResourceDefinition{
-		ObjectMeta: metav1.ObjectMeta{Name: "ciliumnetworkpolicies.cilium.io"},
-		Spec: apiextensionsv1.CustomResourceDefinitionSpec{
-			Group: "cilium.io",
-			Scope: apiextensionsv1.NamespaceScoped,
-			Names: apiextensionsv1.CustomResourceDefinitionNames{Plural: "ciliumnetworkpolicies", Singular: "ciliumnetworkpolicy", Kind: "CiliumNetworkPolicy", ListKind: "CiliumNetworkPolicyList"},
-			Versions: []apiextensionsv1.CustomResourceDefinitionVersion{{
-				Name: "v2", Served: true, Storage: true,
-				Schema: &apiextensionsv1.CustomResourceValidation{OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{Type: "object", XPreserveUnknownFields: ptr.To(true)}},
-			}},
-		},
-	}
+	cilium := customResource("cilium.io", "ciliumnetworkpolicies", "CiliumNetworkPolicy", apiextensionsv1.NamespaceScoped)
 	api := startActivationAPI(test, ctx, []*apiextensionsv1.CustomResourceDefinition{cilium}, "--set", "admissionGuard.stdioIsolationProfile=cilium")
 	admin, candidate := api.admin, api.candidate
 	cluster := reportRollouts(admin)
@@ -191,35 +232,9 @@ func TestUpgradeActivationKeepsEnrolledWorkloads(test *testing.T) {
 	if err != nil {
 		test.Fatal(err)
 	}
-	namespaces := map[string]string{}
-	for _, object := range target.Objects {
-		if object.APIVersion == "v1" && object.Kind == "Namespace" {
-			namespaces[object.Name] = object.UID
-		}
-	}
-	// authorize records a completed bootstrap claim and its installer authorization, as kognition-install would.
 	authorize := func(claimName, mode, version, recordName string) {
 		test.Helper()
-		claim := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "authority", Name: claimName}, Data: map[string]string{
-			"version": "1", "mode": mode, "planSHA256": digest, "clusterUID": target.ClusterUID,
-			"namespaceUID": namespaces["control"], "release": target.Release, "events": "claimed\nverified-inactive\n",
-		}}
-		if err := admin.Create(ctx, claim); err != nil {
-			test.Fatal(err)
-		}
-		now := time.Now().UTC().Add(-time.Second)
-		approval, err := json.Marshal(activation.Approval{Version: version, Approver: "kognition-install/" + mode, IssuedAt: now, ExpiresAt: now.Add(20 * time.Minute), Target: target})
-		if err != nil {
-			test.Fatal(err)
-		}
-		proof, err := json.Marshal(activation.FreshBootstrapEvidence{Version: version, ClaimName: claim.Name, ClaimUID: string(claim.UID), PlanSHA256: digest, NamespaceUIDs: namespaces})
-		if err != nil {
-			test.Fatal(err)
-		}
-		record := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "authority", Name: recordName}, Immutable: ptr.To(true), Data: map[string]string{"approval.json": string(approval), mode + "-bootstrap.json": string(proof)}}
-		if err := admin.Create(ctx, record); err != nil {
-			test.Fatal(err)
-		}
+		authorizeInstaller(test, ctx, admin, target, claimName, mode, version, recordName)
 	}
 	// An enrolled workload keeps fresh activation out.
 	strict := activation.ActivationOptions{Approval: client.ObjectKey{Namespace: "authority", Name: "fresh-authorized"}, Endpoint: api.config.Host, ServerVersion: "v1.30.3", ChartSHA256: digest, ToolVersion: "test-only", Replicas: 1, WritersFrozen: true}

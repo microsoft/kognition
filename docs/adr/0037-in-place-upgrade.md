@@ -58,13 +58,15 @@ The command refuses, before changing anything, unless all of these hold:
    and Cilium deny policies of each enrolled namespace. Every other object of the
    recorded manifest, such as the gateway roles, matches it too. Replica counts of
    platform Deployments, which this command sets itself, and the data of generated
-   Secrets, which may have been rotated, are not compared.
+   Secrets, which may have been rotated, are not compared. The guard and resource
+   admission must still have at least one replica.
 6. The operator passed `--retain-workloads` (see below).
 
 cert-manager rotates the CA bundle in webhook configurations, which changes the
 recorded hash. A changed webhook configuration is accepted only if it keeps its
 recorded UID, matches the recorded manifest apart from the bundle, and the bundle
-is the CA of the current serving certificate.
+is the CA of the current serving certificate, with no certificate that does not
+verify it.
 
 ### Steps
 

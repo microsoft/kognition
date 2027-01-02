@@ -25,6 +25,7 @@ type Candidate struct {
 	controller        *unstructured.Unstructured
 	roles             []*unstructured.Unstructured
 	resourceAdmission []*unstructured.Unstructured
+	certificates      []*unstructured.Unstructured
 	sha256            string
 	release           string
 }
@@ -48,6 +49,9 @@ func ParseCandidate(content []byte, release string) (Candidate, error) {
 		}
 		if object.GetKind() == "Deployment" && object.GetNamespace() == manifest.Namespace && object.GetName() == manifest.Deployment {
 			candidate.controller = object
+		}
+		if object.GetAPIVersion() == "cert-manager.io/v1" && object.GetKind() == "Certificate" {
+			candidate.certificates = append(candidate.certificates, object)
 		}
 		if object.GetLabels()["app.kubernetes.io/component"] == "resource-webhooks" || object.GetLabels()["app.kubernetes.io/component"] == "webhook" {
 			switch object.GetKind() {
