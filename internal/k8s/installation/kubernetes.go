@@ -738,7 +738,12 @@ func (operations *Kubernetes) remove(ctx context.Context, references []ObjectRef
 			}
 		}
 		uid, version := object.GetUID(), object.GetResourceVersion()
-		if err := operations.Admin.Delete(ctx, object, &client.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &version}}); err != nil {
+		options := []client.DeleteOption{&client.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &version}}}
+		if ref.Kind == "Job" {
+			// A Job delete orphans its Pods by default; they must be deleted with it.
+			options = append(options, client.PropagationPolicy(metav1.DeletePropagationBackground))
+		}
+		if err := operations.Admin.Delete(ctx, object, options...); err != nil {
 			return err
 		}
 		err = wait.PollUntilContextTimeout(ctx, time.Second, 15*time.Second, true, func(ctx context.Context) (bool, error) {

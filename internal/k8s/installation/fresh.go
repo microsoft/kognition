@@ -254,8 +254,8 @@ func (journal *Journal) AuthorizeFresh(ctx context.Context, plan Plan, target ac
 	return record, nil
 }
 
-// WaitForFreshServices completes migrations and non-controller rollouts before granting controller access.
-func WaitForFreshServices(ctx context.Context, admin client.Client, content []byte) error {
+// WaitForServices completes migrations and non-controller rollouts before granting controller access.
+func WaitForServices(ctx context.Context, admin client.Client, content []byte) error {
 	objects, err := Documents(content)
 	if err != nil {
 		return err
@@ -285,7 +285,7 @@ func WaitForFreshServices(ctx context.Context, admin client.Client, content []by
 			}
 			pending = fmt.Errorf("waiting for %s %s/%s readiness", kind, live.GetNamespace(), live.GetName())
 			if live.GetUID() == "" || live.GetDeletionTimestamp() != nil {
-				return false, errors.New("fresh installation service has no UID or is being deleted")
+				return false, errors.New("installation service has no UID or is being deleted")
 			}
 			if kind == "Job" {
 				conditions, _, err := unstructured.NestedSlice(live.Object, "status", "conditions")
@@ -317,7 +317,7 @@ func WaitForFreshServices(ctx context.Context, admin client.Client, content []by
 			}
 			actual, found, err := unstructured.NestedInt64(live.Object, "spec", "replicas")
 			if err != nil || !found || actual != replicas {
-				return false, errors.New("service replica configuration changed during fresh installation")
+				return false, errors.New("service replica configuration changed during installation")
 			}
 			observed, _, err := unstructured.NestedInt64(live.Object, "status", "observedGeneration")
 			if err != nil {

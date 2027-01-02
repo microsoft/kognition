@@ -21,18 +21,29 @@ import (
 )
 
 func (operations *Kubernetes) verifyCompletedMigration(ctx context.Context, ref ObjectRef, object *unstructured.Unstructured) error {
-	if operations.Plan.ReleaseRevision < 1 || operations.Plan.PreviousManifest == nil ||
-		ref.APIVersion != "batch/v1" || ref.Kind != "Job" || ref.Namespace != operations.Manifest.Namespace {
+	if operations.Plan.ReleaseRevision < 1 || operations.Plan.PreviousManifest == nil {
+		return errors.New("completed migration cleanup requires a previous release Job in the installation namespace")
+	}
+	previous, err := ReadArtifact(*operations.Plan.PreviousManifest)
+	if err != nil {
+		return err
+	}
+	next, err := ReadArtifact(operations.Plan.Manifest)
+	if err != nil {
+		return err
+	}
+	return operations.completedMigration(ctx, ref, object, previous, next)
+}
+
+// completedMigration checks that a migration Job of previous, absent from next, finished and may be removed.
+func (operations *Kubernetes) completedMigration(ctx context.Context, ref ObjectRef, object *unstructured.Unstructured, previous, next []byte) error {
+	if ref.APIVersion != "batch/v1" || ref.Kind != "Job" || ref.Namespace != operations.Manifest.Namespace {
 		return errors.New("completed migration cleanup requires a previous release Job in the installation namespace")
 	}
 	prefix := strings.TrimSuffix(operations.Manifest.Deployment, "-k8s-controller")
 	prefix = strings.TrimSuffix(prefix[:min(len(prefix), 35)], "-")
 	if !regexp.MustCompile("^" + regexp.QuoteMeta(prefix) + "-migrations-[a-f0-9]{12}$").MatchString(ref.Name) {
 		return errors.New("completed migration cleanup requires a content-addressed migration Job")
-	}
-	previous, err := ReadArtifact(*operations.Plan.PreviousManifest)
-	if err != nil {
-		return err
 	}
 	documents, err := Documents(previous)
 	if err != nil {
@@ -48,10 +59,6 @@ func (operations *Kubernetes) verifyCompletedMigration(ctx context.Context, ref 
 	}
 	if !found {
 		return errors.New("completed migration Job is absent from the reviewed previous release")
-	}
-	next, err := ReadArtifact(operations.Plan.Manifest)
-	if err != nil {
-		return err
 	}
 	documents, err = Documents(next)
 	if err != nil {
@@ -122,8 +129,12 @@ func (operations *Kubernetes) RemoveCompletedMigrations(ctx context.Context) err
 	}); err != nil {
 		return err
 	}
-	for _, ref := range operations.Plan.CompletedMigrationJobs {
-		if err := wait.PollUntilContextTimeout(ctx, time.Second, 15*time.Second, true, func(ctx context.Context) (bool, error) {
+	return operations.migrationPodsGone(ctx, operations.Plan.CompletedMigrationJobs)
+}
+
+func (operations *Kubernetes) migrationPodsGone(ctx context.Context, references []ObjectRef) error {
+	for _, ref := range references {
+		if err := wait.PollUntilContextTimeout(ctx, time.Second, time.Minute, true, func(ctx context.Context) (bool, error) {
 			count, err := operations.migrationPods(ctx, ref)
 			return count == 0, err
 		}); err != nil {

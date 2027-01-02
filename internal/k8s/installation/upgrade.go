@@ -152,30 +152,48 @@ func newerChart(current, next []byte) error {
 
 // chartVersion reads the version of a packaged chart from its top-level Chart.yaml.
 func chartVersion(content []byte) (*version.Version, error) {
+	var found *version.Version
+	err := readChart(content, func(name string, file io.Reader) (bool, error) {
+		if path.Base(name) != "Chart.yaml" || strings.Count(name, "/") != 1 {
+			return false, nil
+		}
+		var chart struct {
+			Version string `json:"version"`
+		}
+		if err := yaml.NewYAMLOrJSONDecoder(file, 4096).Decode(&chart); err != nil {
+			return false, fmt.Errorf("read Chart.yaml: %w", err)
+		}
+		var err error
+		found, err = version.ParseSemantic(chart.Version)
+		return true, err
+	})
+	if err == nil && found == nil {
+		err = errors.New("packaged chart has no Chart.yaml")
+	}
+	return found, err
+}
+
+// readChart calls visit for each file of a packaged chart until it returns true.
+func readChart(content []byte, visit func(name string, file io.Reader) (bool, error)) error {
 	compressed, err := gzip.NewReader(bytes.NewReader(content))
 	if err != nil {
-		return nil, fmt.Errorf("read packaged chart: %w", err)
+		return fmt.Errorf("read packaged chart: %w", err)
 	}
 	archive := tar.NewReader(io.LimitReader(compressed, 64*1024*1024))
 	for {
 		header, err := archive.Next()
 		if errors.Is(err, io.EOF) {
-			return nil, errors.New("packaged chart has no Chart.yaml")
+			return nil
 		}
 		if err != nil {
-			return nil, fmt.Errorf("read packaged chart: %w", err)
+			return fmt.Errorf("read packaged chart: %w", err)
 		}
-		name := path.Clean(header.Name)
-		if path.Base(name) != "Chart.yaml" || strings.Count(name, "/") != 1 {
+		if header.Typeflag != tar.TypeReg {
 			continue
 		}
-		var chart struct {
-			Version string `json:"version"`
+		if done, err := visit(path.Clean(header.Name), archive); done || err != nil {
+			return err
 		}
-		if err := yaml.NewYAMLOrJSONDecoder(archive, 4096).Decode(&chart); err != nil {
-			return nil, fmt.Errorf("read Chart.yaml: %w", err)
-		}
-		return version.ParseSemantic(chart.Version)
 	}
 }
 

@@ -424,7 +424,7 @@ func execute(mode, path, claimUID, helmUID, helmDigest string, stdout, stderr io
 		return err
 	}
 	if mode == "fresh" {
-		if err := installation.WaitForFreshServices(ctx, admin, expected); err != nil {
+		if err := installation.WaitForServices(ctx, admin, expected); err != nil {
 			return err
 		}
 		candidate, err := activation.ParseCandidate(expected, plan.Release)
