@@ -47,8 +47,8 @@ type UpgradeRenders struct {
 }
 
 // PrepareUpgradeRelease builds the upgrade manifest. An existing Secret keeps its live data. A key that differs
-// between New and Again is generated; one that does not comes from the chart and values, and is refused if it
-// differs from both Current and the live data, because that change would silently not take effect.
+// between New and Again is generated; one that does not comes from the chart and values. Such a value is refused
+// if it differs from the live data and Current did not render it too, because it would silently not take effect.
 func PrepareUpgradeRelease(ctx context.Context, admin client.Client, release string, renders UpgradeRenders) (UpgradeRelease, error) {
 	var result UpgradeRelease
 	first, second := renders.New, renders.Again
@@ -158,8 +158,10 @@ func keepSecret(ctx context.Context, admin client.Client, key client.ObjectKey, 
 	}
 	for name, value := range data {
 		actual, found := live.Data[name]
-		before, previouslyRendered := current[name]
-		if found && previouslyRendered && bytes.Equal(value, again[name]) && !bytes.Equal(value, before) && !bytes.Equal(value, actual) {
+		before, rendered := current[name]
+		// A key that the installed chart did not render is a change too.
+		changed := !rendered || !bytes.Equal(value, before)
+		if found && bytes.Equal(value, again[name]) && changed && !bytes.Equal(value, actual) {
 			return version, fmt.Errorf("the new chart or values change Secret %s key %s, which an upgrade cannot do; a database password cannot be changed", key, name)
 		}
 	}

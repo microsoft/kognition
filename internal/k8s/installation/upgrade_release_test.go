@@ -127,6 +127,34 @@ func TestPrepareUpgradeRelease(test *testing.T) {
 	if _, err := PrepareUpgradeRelease(ctx, cluster(), "upgrade-test", differing); err == nil {
 		test.Error("renders that differ beyond Secrets were accepted")
 	}
+	// A key the installed chart did not render counts as changed: it must not be dropped for the live value.
+	without := func(kind, name, key string) []byte {
+		test.Helper()
+		objects, err := Documents(current)
+		if err != nil {
+			test.Fatal(err)
+		}
+		for _, object := range objects {
+			if object.GetKind() == kind && object.GetName() == name {
+				unstructured.RemoveNestedField(object.Object, "data", key)
+				unstructured.RemoveNestedField(object.Object, "stringData", key)
+			}
+		}
+		content, err := encodeDocuments(objects)
+		if err != nil {
+			test.Fatal(err)
+		}
+		return content
+	}
+	introduced := renders
+	introduced.Current = without("Secret", toolKeys.Name, "capability-hmac-key-id")
+	if _, err := PrepareUpgradeRelease(ctx, cluster(toolKeys), "upgrade-test", introduced); err == nil || !strings.Contains(err.Error(), "capability-hmac-key-id") {
+		test.Errorf("new key differing from the live one: %v", err)
+	}
+	introduced.Current = without("Secret", database.Name, "password")
+	if _, err := PrepareUpgradeRelease(ctx, cluster(database), "upgrade-test", introduced); err != nil {
+		test.Errorf("new key matching the live one: %v", err)
+	}
 
 	// Helm's own render is pinned to the reviewed manifest: its new random values and replica counts are replaced.
 	applied, err := UpgradeRender(upgrade.Reviewed, render(), "upgrade-test")
