@@ -512,32 +512,53 @@ func grantsController(subjects []rbacv1.Subject, namespace string, manifest Mani
 }
 
 func verifyObject(ctx context.Context, admin client.Client, expected *unstructured.Unstructured) error {
-	live := &unstructured.Unstructured{}
-	live.SetGroupVersionKind(expected.GroupVersionKind())
-	if err := admin.Get(ctx, client.ObjectKeyFromObject(expected), live); err != nil {
+	normalized, live, err := serverNormalized(ctx, admin, expected)
+	if err != nil {
 		return err
 	}
 	identity := expected.GetKind() + " " + expected.GetNamespace() + "/" + expected.GetName()
-	if live.GetDeletionTimestamp() != nil {
-		return fmt.Errorf("%s is deleting", identity)
+	for _, field := range []string{"spec", "specs", "webhooks", "rules", "subjects", "roleRef", "automountServiceAccountToken", "imagePullSecrets", "secrets"} {
+		if !reflect.DeepEqual(normalized.Object[field], live.Object[field]) {
+			return fmt.Errorf("%s differs from the intended bootstrap manifest (%s)", identity, field)
+		}
 	}
-	normalized := expected.DeepCopy()
+	if expected.GetKind() == "NetworkPolicy" || expected.GetKind() == "CiliumNetworkPolicy" {
+		if !reflect.DeepEqual(expected.GetLabels(), live.GetLabels()) || !reflect.DeepEqual(expected.GetAnnotations(), live.GetAnnotations()) {
+			return fmt.Errorf("%s baseline ownership drift", identity)
+		}
+	}
+	return verifyPolicyStatus(live)
+}
+
+// serverNormalized returns the live object and expected as the API server would store it over that object, so that
+// the two differ only where their content does. The dry-run update persists nothing.
+func serverNormalized(ctx context.Context, admin client.Client, expected *unstructured.Unstructured) (normalized, live *unstructured.Unstructured, err error) {
+	live = &unstructured.Unstructured{}
+	live.SetGroupVersionKind(expected.GroupVersionKind())
+	if err := admin.Get(ctx, client.ObjectKeyFromObject(expected), live); err != nil {
+		return nil, nil, err
+	}
+	identity := expected.GetKind() + " " + expected.GetNamespace() + "/" + expected.GetName()
+	if live.GetDeletionTimestamp() != nil {
+		return nil, nil, fmt.Errorf("%s is deleting", identity)
+	}
+	normalized = expected.DeepCopy()
 	normalized.SetResourceVersion(live.GetResourceVersion())
 	normalized.SetUID(live.GetUID())
 	if expected.GetKind() == "Service" {
 		for _, field := range []string{"clusterIP", "clusterIPs", "ipFamilies", "ipFamilyPolicy"} {
 			if _, configured, err := unstructured.NestedFieldNoCopy(expected.Object, "spec", field); err != nil {
-				return err
+				return nil, nil, err
 			} else if configured {
 				continue
 			}
 			value, found, err := unstructured.NestedFieldCopy(live.Object, "spec", field)
 			if err != nil {
-				return err
+				return nil, nil, err
 			}
 			if found {
 				if err := unstructured.SetNestedField(normalized.Object, value, "spec", field); err != nil {
-					return err
+					return nil, nil, err
 				}
 			}
 		}
@@ -546,48 +567,38 @@ func verifyObject(ctx context.Context, admin client.Client, expected *unstructur
 		webhooks, _, _ := unstructured.NestedSlice(normalized.Object, "webhooks")
 		current, _, _ := unstructured.NestedSlice(live.Object, "webhooks")
 		if len(webhooks) == 0 || len(current) != len(webhooks) {
-			return fmt.Errorf("%s requires the exact reviewed webhooks", identity)
+			return nil, nil, fmt.Errorf("%s requires the exact reviewed webhooks", identity)
 		}
 		for index := range webhooks {
 			wanted, valid := webhooks[index].(map[string]interface{})
 			actual, currentValid := current[index].(map[string]interface{})
 			if !valid || !currentValid || wanted["name"] != actual["name"] {
-				return fmt.Errorf("%s webhook identity mismatch", identity)
+				return nil, nil, fmt.Errorf("%s webhook identity mismatch", identity)
 			}
 			bundle, found, err := unstructured.NestedString(actual, "clientConfig", "caBundle")
 			decoded, decodeErr := base64.StdEncoding.DecodeString(bundle)
 			if err != nil || !found || decodeErr != nil || !x509.NewCertPool().AppendCertsFromPEM(decoded) {
-				return fmt.Errorf("%s has no valid serving CA", identity)
+				return nil, nil, fmt.Errorf("%s has no valid serving CA", identity)
 			}
 			if _, configured, err := unstructured.NestedFieldNoCopy(wanted, "clientConfig", "caBundle"); err != nil {
-				return err
+				return nil, nil, err
 			} else if !configured {
 				if err := unstructured.SetNestedField(wanted, bundle, "clientConfig", "caBundle"); err != nil {
-					return err
+					return nil, nil, err
 				}
 			}
 		}
 		if err := unstructured.SetNestedSlice(normalized.Object, webhooks, "webhooks"); err != nil {
-			return err
+			return nil, nil, err
 		}
 	}
 	if err := admin.Update(ctx, normalized, client.DryRunAll); err != nil {
-		return fmt.Errorf("normalize %s: %w", identity, err)
-	}
-	for _, field := range []string{"spec", "specs", "webhooks", "rules", "subjects", "roleRef", "automountServiceAccountToken", "imagePullSecrets", "secrets"} {
-		if !reflect.DeepEqual(normalized.Object[field], live.Object[field]) {
-			return fmt.Errorf("%s differs from the intended bootstrap manifest (%s)", identity, field)
-		}
+		return nil, nil, fmt.Errorf("normalize %s: %w", identity, err)
 	}
 	if len(live.GetOwnerReferences()) != 0 {
-		return fmt.Errorf("%s ownership drift", identity)
+		return nil, nil, fmt.Errorf("%s ownership drift", identity)
 	}
-	if expected.GetKind() == "NetworkPolicy" || expected.GetKind() == "CiliumNetworkPolicy" {
-		if !reflect.DeepEqual(expected.GetLabels(), live.GetLabels()) || !reflect.DeepEqual(expected.GetAnnotations(), live.GetAnnotations()) {
-			return fmt.Errorf("%s baseline ownership drift", identity)
-		}
-	}
-	return verifyPolicyStatus(live)
+	return normalized, live, nil
 }
 
 func verifyPolicyStatus(live *unstructured.Unstructured) error {
