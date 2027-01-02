@@ -241,12 +241,36 @@ func TestUpgradeEligibility(test *testing.T) {
 	change("annotated Service", "Service control/"+gatewayService.Name, gatewayService, func() {
 		gatewayService.Annotations = map[string]string{"service.beta.kubernetes.io/azure-load-balancer-internal": "false"}
 	})
+	change("finalizer on a ClusterIP Service", "labels, annotations or finalizers", gatewayService, func() {
+		gatewayService.Finalizers = []string{"service.kubernetes.io/load-balancer-cleanup"}
+	})
 	change("Helm ownership", "", gateway, func() {
 		gateway.Annotations = map[string]string{"meta.helm.sh/release-name": "security-test", "meta.helm.sh/release-namespace": "control", "deployment.kubernetes.io/revision": "2"}
 	})
-	change("another release's ownership", "labels or annotations", gateway, func() {
+	change("another release's ownership", "labels, annotations or finalizers", gateway, func() {
 		gateway.Annotations = map[string]string{"meta.helm.sh/release-name": "other"}
 	})
+
+	// The guard and resource admission may be scaled, but not to zero or changed otherwise.
+	scalable := 0
+	for _, evidence := range target.Objects {
+		if evidence.Kind != "Deployment" || evidence.Name == target.Deployment {
+			continue
+		}
+		scalable++
+		scaled := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: evidence.Namespace, Name: evidence.Name}}
+		change("scaled "+evidence.Name, "", scaled, func() { scaled.Spec.Replicas = ptr.To(int32(3)) })
+		change("stopped "+evidence.Name, "has no replicas", scaled, func() { scaled.Spec.Replicas = ptr.To(int32(0)) })
+		change("changed and scaled "+evidence.Name, "changed beyond its replica count", scaled, func() {
+			scaled.Spec.Replicas = ptr.To(int32(3))
+			scaled.Spec.Template.Spec.Containers[0].Args = append(scaled.Spec.Template.Spec.Containers[0].Args, "--changed")
+		})
+	}
+	if scalable == 0 {
+		test.Fatal("no admission Deployment was recorded")
+	}
+	// Scaling there and back leaves a later generation, which is no change either.
+	check("restored admission", "", state)
 
 	extra := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "extra"}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "extra"}, Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Namespace: "control", Name: api.manifest.Controller}}}
 	if err := admin.Create(ctx, extra); err != nil {
@@ -302,6 +326,20 @@ func TestUpgradeEligibility(test *testing.T) {
 	check("foreign webhook CA", "not the CA of the serving certificate", state)
 	setBundle(append(slices.Clone(certificate), foreign...), nil)
 	check("extra webhook CA", "not the CA of the serving certificate", state)
+	// The Secret's data is not compared, so holding the extra CA there too must not make it trusted.
+	setAuthority := func(authority []byte) {
+		test.Helper()
+		if err := admin.Get(ctx, client.ObjectKeyFromObject(serving), serving); err != nil {
+			test.Fatal(err)
+		}
+		serving.Data["ca.crt"] = authority
+		if err := admin.Update(ctx, serving); err != nil {
+			test.Fatal(err)
+		}
+	}
+	setAuthority(append(slices.Clone(certificate), foreign...))
+	check("extra CA in the bundle and the Secret", "does not verify the serving certificate", state)
+	setAuthority(certificate)
 	setBundle(certificate, map[string]string{"changed": "true"})
 	check("relabelled webhook", "metadata changed", state)
 	setBundle(certificate, webhooks.Items[0].GetLabels())
