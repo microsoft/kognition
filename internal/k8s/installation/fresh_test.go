@@ -292,7 +292,7 @@ spec: {}
 			admin := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(deployment, job).Build()
 			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 			defer cancel()
-			err := WaitForFreshServices(ctx, admin, manifest)
+			err := WaitForServices(ctx, admin, manifest)
 			if scenario == "ready" && err != nil {
 				t.Fatal(err)
 			}

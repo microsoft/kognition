@@ -20,6 +20,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"os"
 	"slices"
@@ -43,15 +44,24 @@ import (
 
 func packagedChart(test *testing.T, version string) []byte {
 	test.Helper()
-	content := []byte("apiVersion: v2\nname: kognition\nversion: " + version + "\n")
+	return packagedChartWith(test, version, nil)
+}
+
+// packagedChartWith packages a chart with only a Chart.yaml and the given files.
+func packagedChartWith(test *testing.T, version string, files map[string]string) []byte {
+	test.Helper()
 	var buffer bytes.Buffer
 	compressed := gzip.NewWriter(&buffer)
 	archive := tar.NewWriter(compressed)
-	if err := archive.WriteHeader(&tar.Header{Name: "kognition/Chart.yaml", Mode: 0o600, Size: int64(len(content))}); err != nil {
-		test.Fatal(err)
-	}
-	if _, err := archive.Write(content); err != nil {
-		test.Fatal(err)
+	contents := map[string]string{"kognition/Chart.yaml": "apiVersion: v2\nname: kognition\nversion: " + version + "\n"}
+	maps.Copy(contents, files)
+	for name, content := range contents {
+		if err := archive.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Size: int64(len(content))}); err != nil {
+			test.Fatal(err)
+		}
+		if _, err := archive.Write([]byte(content)); err != nil {
+			test.Fatal(err)
+		}
 	}
 	if err := errors.Join(archive.Close(), compressed.Close()); err != nil {
 		test.Fatal(err)
@@ -82,6 +92,21 @@ func servingCertificate(test *testing.T, name string) (certificate, key []byte) 
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: encodedKey})
 }
 
+// helmOwned adds the metadata Helm puts on the objects of a release.
+func helmOwned(object *unstructured.Unstructured) {
+	labels, annotations := object.GetLabels(), object.GetAnnotations()
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	labels["app.kubernetes.io/managed-by"] = "Helm"
+	annotations["meta.helm.sh/release-name"], annotations["meta.helm.sh/release-namespace"] = "security-test", "control"
+	object.SetLabels(labels)
+	object.SetAnnotations(annotations)
+}
+
 // installRelease creates the release objects that the activation setup did not, as a Helm install would.
 func installRelease(test *testing.T, ctx context.Context, admin client.Client, rendered string) {
 	test.Helper()
@@ -97,6 +122,7 @@ func installRelease(test *testing.T, ctx context.Context, admin client.Client, r
 		if mapping.Scope.Name() == meta.RESTScopeNameNamespace && object.GetNamespace() == "" {
 			object.SetNamespace("control")
 		}
+		helmOwned(object)
 		if err := admin.Create(ctx, object); err != nil && !apierrors.IsAlreadyExists(err) {
 			test.Fatalf("install %s %s: %v", object.GetKind(), object.GetName(), err)
 		}
